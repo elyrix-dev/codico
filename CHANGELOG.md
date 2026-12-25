@@ -7,6 +7,7 @@ All notable changes to Codico will be documented in this file.
 ### Fixed
 
 - **Standalone CLI: the extension's instruction files are read.** A project set up for the VS Code extension keeps its instructions in `.codico-instructions.md` or `.github/codico-instructions.md`. The CLI read neither, so in such a project it worked without them and said nothing. It now reads both, after `AGENTS.md` and `.codico/instructions.md`, and `/rules` lists them and can turn them off.
+- The README and the CLI guide said to delete `%APPDATA%\npm\codico.ps1` when PowerShell says "running scripts is disabled on this system". npm writes that file again on every install and every `codico update`, and deleting it does not help when PowerShell refuses `npm` itself, the first command of the install. They now give `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, run once, or `npm.cmd` and `codico.cmd` without changing the setting.
 
 ## 0.19.2 - 2026-12-24
 

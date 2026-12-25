@@ -178,7 +178,7 @@ The SDK reads API keys from the environment, not the ones saved with `codico aut
 
 ## Troubleshooting
 
-- **PowerShell says "running scripts is disabled on this system":** delete `%APPDATA%\npm\codico.ps1`, so PowerShell uses `codico.cmd` instead.
+- **PowerShell says "running scripts is disabled on this system"** (for `npm` or `codico`): run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. Windows PowerShell runs no scripts by default, and `npm` and `codico` start through one (`npm.ps1`, `codico.ps1`). This allows scripts on your computer; scripts downloaded from the internet still need a signature. To leave the setting alone, type `npm.cmd` and `codico.cmd` instead.
 - **A model doesn't answer:** run `codico doctor`. It checks the model, keys, git and search tools.
 - **Something else:** [open an issue](https://github.com/elyrix-dev/codico/issues).
 

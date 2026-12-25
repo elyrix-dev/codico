@@ -17,7 +17,13 @@ npm run compile
 npm link          # makes the `codico` command available
 ```
 
-On Windows PowerShell with script execution disabled (the default), `codico` may fail with "running scripts is disabled": delete `%APPDATA%\npm\codico.ps1` so PowerShell uses `codico.cmd` instead, or run `node bin/codico.js` directly.
+On Windows, PowerShell runs no scripts until you allow it, and both `npm` and `codico` start through one (`npm.ps1`, `codico.ps1`), so `npm install` or `codico` can fail with "running scripts is disabled on this system". Allow it once for your account; scripts downloaded from the internet still need a signature:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+To leave the setting alone, type `npm.cmd` and `codico.cmd` instead, or use Command Prompt.
 
 `codico doctor` checks Node, the selected model, provider keys, git, ripgrep and browser support, and says how to fix what is missing.
 
