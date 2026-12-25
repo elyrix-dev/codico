@@ -110,9 +110,12 @@ git diff | codico "Review these changes"
 codico agent "Summarise src/" --json
 codico agent "Fix the failing tests" --worktree --auto --timeout 900
 codico schedule add "0 9 * * 1-5" "Summarise yesterday's commits"
+codico automate --allow-commands --publish   # GitHub issues labelled "codico" become draft pull requests
 ```
 
 `codico agent` runs one task and exits. Where nobody can approve, changes are refused unless you pass `--auto`, or `--allow-edits` or `--allow-commands` with `--yes`. `--worktree` keeps your checkout as it is. Scheduled tasks run while `codico schedule run` is running.
+
+`codico automate` turns labelled GitHub issues and CI failures into draft pull requests, each worked on in a branch of its own, and goes back to them when CI fails or a reviewer asks for changes. `codico automate workflow --model <id>` writes the GitHub Actions workflow that runs it on GitHub's own events.
 
 In CI, give the key as an environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `CEREBRAS_API_KEY` or `OPENROUTER_API_KEY`.
 

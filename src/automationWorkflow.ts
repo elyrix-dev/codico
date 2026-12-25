@@ -31,12 +31,45 @@ export interface WorkflowOptions {
     model: string;
     /** The repository Codico's release is downloaded from. */
     codicoRepo: string;
+    /**
+     * What runs the automations: VS Code with the extension (the default), or the standalone CLI from npm
+     * (`codico_cli` at this version), which needs neither VS Code nor a display.
+     */
+    runner?: { kind: 'vscode' } | { kind: 'cli'; version: string };
+}
+
+/** The steps that install and run Codico with the standalone CLI: Node.js, and `codico_cli` from npm. */
+function cliSteps(options: WorkflowOptions, key: string | undefined, ci: boolean, version: string): string {
+    return `      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # What Codico remembers between runs: its jobs, their conversations and worktrees
+      - uses: actions/cache@v4
+        with:
+          path: \${{ runner.temp }}/codico-state
+          key: codico-state-\${{ github.run_id }}
+          restore-keys: codico-state-
+
+      - name: Codico
+        env:
+          GITHUB_TOKEN: \${{ secrets.CODICO_GITHUB_TOKEN || github.token }}
+${key ? `          ${key}: \${{ secrets.${key} }}\n` : ''}          # Everything Codico keeps, the jobs' conversations included, goes in the cached folder
+          CODICO_CONFIG: \${{ runner.temp }}/codico-state/home/config.json
+        run: |
+          npx --yes codico_cli@${version} automate \\
+            --state-dir "$RUNNER_TEMP/codico-state" \\
+            --label ${quote(options.label)}${ci ? '' : ' --no-ci'} \\
+            --model ${quote(options.model)} \\
+            --allow-commands --publish
+`;
 }
 
 /** The workflow file. */
 export function workflowYaml(options: WorkflowOptions): string {
     const key = keySecretFor(options.model);
     const ci = options.ciWorkflows.length > 0;
+    const runner = options.runner ?? { kind: 'vscode' };
     return `# Codico automations: issues labelled "${options.label}"${ci ? ' and CI failures on the default branch' : ''} become draft pull requests;
 # CI failures and requested changes on those pull requests are worked on by the same agent, with its conversation.
 #
@@ -81,7 +114,12 @@ jobs:
           fetch-depth: 0
           token: \${{ secrets.CODICO_GITHUB_TOKEN || github.token }}
 
-      - name: VS Code and Codico
+${runner.kind === 'cli' ? cliSteps(options, key, ci, runner.version) : vscodeSteps(options, key, ci)}`;
+}
+
+/** The steps that install and run Codico with VS Code: the editor and the extension's latest release, under xvfb. */
+function vscodeSteps(options: WorkflowOptions, key: string | undefined, ci: boolean): string {
+    return `      - name: VS Code and Codico
         run: |
           mkdir -p "$RUNNER_TEMP/vscode" "$RUNNER_TEMP/codico"
           curl -fsSL "https://update.code.visualstudio.com/latest/linux-x64/stable" | tar -xz -C "$RUNNER_TEMP/vscode" --strip-components=1

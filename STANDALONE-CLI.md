@@ -457,6 +457,48 @@ web page).
 access to pull requests, and read access to issues; the push itself uses git's own credentials. A saved token is never
 put into the environment, so the commands, servers and hooks Codico starts do not see it. Repositories on github.com only.
 
+### Automations: issues and CI failures become pull requests
+
+```sh
+codico automate --allow-commands                    # once: what is due now, then exit
+codico automate --allow-commands --publish --watch 120   # on and on, publishing without asking
+codico automate workflow --model direct:deepseek/deepseek-chat   # the same on GitHub's own events
+```
+
+The extension's automations, without VS Code. Each run reads GitHub and does what is due:
+
+- **New work.** An open issue with the label (`codico`, or `--label`), and a new CI failure on the default branch (a
+  workflow whose latest run failed after one that passed), each become a job. Its agent works in a git worktree and
+  branch of its own, started from GitHub's default branch, with the issue or the end of the failing log quoted as
+  outside text. It is told to reproduce, fix and verify, and not to push. One job works at a time.
+- **Publishing.** With `--publish`, a finished job's work is committed, its branch pushed and a draft pull request
+  opened that resolves the issue (or names the failed run). Without it, the work waits, the run ends with code 2, and
+  a later run with `--publish` publishes it. A job that changed nothing ends without a pull request.
+- **Following its pull requests.** When CI fails on the latest commit, a reviewer requests changes or a new review
+  thread opens, the same agent resumes with its conversation, and the fix is pushed to the same pull request. It then
+  answers each review comment in its thread (`--no-replies` turns that off); threads are left for the reviewer to
+  resolve. Only the repository's owners, members and collaborators steer a job. Merged or closed, the job is done;
+  after five resumes it stops for you.
+
+Nobody is there to approve, so what jobs may do is given on the command line: `--allow-edits` (change files in their
+worktree) or `--allow-commands` (also run commands, in the sandbox where the system has one), with `--model`,
+`--max-steps`, `--effort`, `--timeout`, `--allow-web` and `--allow-hooks` for their runs. The rest is declined. Each
+job is a `codico agent` run, and its conversation a saved session, continued when it resumes.
+
+Jobs, their worktrees and their logs stay in the state folder (`--state-dir`, by default
+`~/.codico/automate/<repository>-<hash>`), so each run goes on from the last. The token is the one of
+[Pull requests and GitHub](#pull-requests-and-github). Exit codes: 0 nothing needs you, 1 the run failed (GitHub could
+not be read), 2 a job needs a person (work to publish, a failure, too many resumes). `codico automate --help` lists every
+option.
+
+**On GitHub.** `codico automate workflow --model <id>` writes `.github/workflows/codico.yml`. On an issue labelled, a CI
+run finished, a review submitted or checks finished, and every hour in case one was missed, it runs
+`npx codico_cli@<this version> automate --publish --allow-commands`, with the state folder cached between runs: no VS
+Code, no display. Commit it, then add two repository secrets: the model's key, and `CODICO_GITHUB_TOKEN`, a
+fine-grained token (contents, pull requests and issues: write; actions: read). With the workflow's own token, GitHub
+does not start your CI on Codico's pull requests, so there would be no CI result to act on. A model that runs only on
+your computer (`ollama/…`) or through a login (`claude-code/…`, `chatgpt/…`) cannot be used there.
+
 ### API keys, local models, MCP servers and skills
 
 ```sh
@@ -694,16 +736,16 @@ lexical symbol search, local TypeScript diagnostics, and authenticated Claude Co
 
 The npm package `codico_cli` (source in `packages/cli`) provides an independent `codico` executable and Node.js SDK.
 Build a local tarball with `npm run package:cli`; publishing to the npm registry requires a separate release.
-The packaged CLI also accepts `codico run` as a standalone one-shot alias; the repository's original
-`codico run` and `codico automate` remain editor-backed for backward compatibility.
+The packaged CLI also accepts `codico run` as a one-shot alias, and runs `codico automate` without an editor
+([Automations](#automations-issues-and-ci-failures-become-pull-requests)); in a clone of this repository,
+`node bin/codico.js run` and `automate` remain the editor-backed versions, for backward compatibility.
 
 CLI sessions persist to `~/.codico/sessions` in workspace-specific private directories. Use `--no-session`
 to opt out. External tools and MCP subprocesses execute with the current user's operating-system rights.
 All potentially mutating actions require an explicit opt-in and approval, except that `--yes` bypasses
 individual approvals for enabled tools; do not use it on untrusted workspaces or hosts.
 
-**Remaining gaps:** The standalone CLI does not replicate VS Code's interactive debugger, chat-app connectors, or
-the editor-backed automation watcher (`codico schedule` covers timed tasks). Definitions, references, hover and renames
+**Remaining gaps:** The standalone CLI does not replicate VS Code's interactive debugger. Definitions, references, hover and renames
 come from a language server where one is installed ([Language servers](#language-servers)); without one, `lsp_symbol`
 falls back to a lexical search. Therefore, this is not complete VS Code feature parity.
 
