@@ -471,9 +471,10 @@ token as a header instead (`--header "Authorization: Bearer …"`).
 
 ### Instructions, rules and hooks
 
-Codico reads `AGENTS.md` and `.codico/instructions.md`, the rule files other AI coding tools keep in a project
-(`.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`), every `.md` file in `.codico/rules/`, and for every
-project `~/.codico/AGENTS.md` and `~/.codico/rules/`. A rule file can apply only to some files:
+Codico reads `AGENTS.md` and `.codico/instructions.md`, the VS Code extension's `.codico-instructions.md` and
+`.github/codico-instructions.md`, the rule files other AI coding tools keep in a project (`.cursorrules`,
+`.windsurfrules`, `.github/copilot-instructions.md`), every `.md` file in `.codico/rules/`, and for every project
+`~/.codico/AGENTS.md` and `~/.codico/rules/`. A rule file can apply only to some files:
 
 ```markdown
 ---

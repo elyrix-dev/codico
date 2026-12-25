@@ -2,6 +2,12 @@
 
 All notable changes to Codico will be documented in this file.
 
+## Unreleased
+
+### Fixed
+
+- **Standalone CLI: the extension's instruction files are read.** A project set up for the VS Code extension keeps its instructions in `.codico-instructions.md` or `.github/codico-instructions.md`. The CLI read neither, so in such a project it worked without them and said nothing. It now reads both, after `AGENTS.md` and `.codico/instructions.md`, and `/rules` lists them and can turn them off.
+
 ## 0.19.2 - 2026-12-24
 
 ### Fixed
