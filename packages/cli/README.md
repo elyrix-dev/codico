@@ -92,6 +92,7 @@ In Agent mode, press `a` on a command to always allow it in this folder, such as
 | `/undo` or `/rewind` | go back |
 | `/timeline` | see each request's steps in time, and go back to one |
 | `/web` | let Codico search the web and read docs (free: DuckDuckGo, or your own SearXNG) |
+| `/pr` | share your branch's pull request; `/pr create` opens one, `/pr comments` works through its review |
 | `/effort` | set how hard the model thinks |
 | `/resume` | open an earlier conversation |
 | `/` or `?` | see every command or shortcut |
@@ -123,6 +124,7 @@ In CI, give the key as an environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API
 - **MCP servers:** add local or remote ones with `codico mcp add`, then manage and sign in from `/mcp`.
 - **Skills and agents:** install skills with `codico skill add owner/repo`, or write your own in `.codico/skills` and `.codico/agents`.
 - **Web and browser:** turn them on with `--allow-web` and `--allow-browser` (which needs Chrome or Chromium).
+- **GitHub:** `/pr create` opens a pull request for your branch, `/pr comments` works through its review comments, and `/github <words>` searches the repository's issues. Save a token with `codico auth set github <token>`, or sign in to the GitHub CLI.
 
 ## Node.js SDK
 

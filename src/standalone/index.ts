@@ -46,6 +46,8 @@ export { parseRule, codicoHome } from './projectContext';
 export { historyCommand, sessionHtml, readableTurns } from './commands/history';
 export { mcpCommand } from './commands/mcpCommand';
 export { authCommand, applyCredentials, loadCredentials } from './commands/auth';
+export { prCommand } from './commands/pr';
+export { githubToken, repositoryOf, pullRequestContext, planPullRequest, publishPullRequest, reviewCommentsTask, searchGitHub, GitHubError, NO_TOKEN } from './github';
 export { CliHooks } from './hooks';
 export { typedRequests } from './sessions';
 export { summarize } from './sessions';

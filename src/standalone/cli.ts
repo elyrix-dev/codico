@@ -35,11 +35,13 @@ import { Footer } from './tui/footer';
 import { CommandContext } from './commands/context';
 import { historyCommand } from './commands/history';
 import { mcpCommand } from './commands/mcpCommand';
-import { authCommand, applyCredentials, PROVIDER_KEYS } from './commands/auth';
+import { authCommand, applyCredentials, PROVIDER_KEYS, SERVICE_KEYS } from './commands/auth';
 import { localCommand } from './commands/local';
 import { skillCommand } from './commands/skills';
 import { jobsCommand, scheduleCommand, startJob } from './commands/jobs';
 import { updateCommand } from './commands/update';
+import { prCommand } from './commands/pr';
+import { GitHubError, planPullRequest, publishPullRequest, pullRequestContext, reviewCommentsTask, searchGitHub } from './github';
 import { codicoHome } from './projectContext';
 import { Checkpoints } from './checkpoints';
 import { CliHooks } from './hooks';
@@ -87,7 +89,8 @@ export const HELP = [
 '                                    Saved conversations of this folder (export as HTML or Markdown)',
 '  codico mcp [list|add|remove|login|logout]',
 '                                    MCP servers of this project (local commands or http URLs)',
-'  codico auth [list|set|remove]     Save provider API keys (~/.codico/credentials.json)',
+'  codico auth [list|set|remove]     Save provider API keys and a GitHub token (~/.codico/credentials.json)',
+'  codico pr [show|create|comments]  The pull request of this branch on GitHub: see it, open one, or its review comments',
 '  codico local [list|recommend|bench|pull|rm|use]   Models on this computer (Ollama)',
 '  codico setup                      Choose how Codico runs: an API key, a local model, a login',
 '  codico skill [list|add|remove]    Install skills from a git repository (owner/repo)',
@@ -146,6 +149,7 @@ export const HELP = [
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /verbose',
 '  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
+'  /pr [create|comments] /github <words>',
 '',
 'Project instructions: AGENTS.md, .codico/instructions.md and .codico/agents|skills.',
 'MCP startup and calls require approval, independent of file/shell permissions.',
@@ -156,7 +160,7 @@ export const HELP = [
 ].join('\n');
 
 /** Commands that take their own arguments: they get them as given, after the global options. */
-export const SUBCOMMANDS=['history','mcp','auth','local','skill','jobs','schedule','update'] as const;
+export const SUBCOMMANDS=['history','mcp','auth','local','skill','jobs','schedule','update','pr'] as const;
 export type Subcommand=typeof SUBCOMMANDS[number];
 
 export interface CliOptions {
@@ -393,6 +397,8 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/undo',description:'Put files back as they were before the last request'},
     {name:'/redo',description:'Take back the last /undo'},
     {name:'/web',description:'Let Codico search the web and read pages, or not, for this session (/web on, /web off)'},
+    {name:'/pr',description:'This branch\'s pull request on GitHub, for your next message (/pr create opens one, /pr comments works through its review)'},
+    {name:'/github',description:'Search this repository\'s issues and pull requests on GitHub; the results join your next message',arg:'Search GitHub for what?'},
     {name:'/rewind',description:'Go back to before an earlier request: files, conversation or both (esc esc)'},
     {name:'/timeline',description:'What each request did and how long each step took; go back to one (r)'},
     {name:'/permissions',description:'Choose what Codico may do without asking'},
@@ -640,6 +646,11 @@ async function readAll(stream:NodeJS.ReadableStream,limit=2_000_000):Promise<str
     return text;
 }
 
+/** What to say when a GitHub command fails: its own reason, or that GitHub could not be reached. */
+function githubProblem(error:unknown):string{
+    return error instanceof GitHubError?error.message:`GitHub could not be reached: ${(error as Error).message}`;
+}
+
 /** Choose from a list in the terminal outside a chat (a subcommand): raw keys only while it is open. */
 async function choose<T>(options:SelectOptions<T>,p:Paint):Promise<T|undefined>{
     if(!stdin.isTTY){return undefined;}
@@ -698,7 +709,8 @@ export async function main(argv:string[]):Promise<number> {
                 case 'jobs':return await jobsCommand(opts.args,ctx);
                 case 'update':return await updateCommand(opts.args,ctx);
                 case 'auth':return await authCommand(opts.args,ctx,providers=>choose({title:'Which provider?',maxVisible:12,
-                    choices:providers.map(name=>({value:name,label:name,hint:PROVIDER_KEYS[name]}))},p));
+                    choices:providers.map(name=>({value:name,label:name,hint:PROVIDER_KEYS[name]??SERVICE_KEYS[name]}))},p));
+                case 'pr':return await prCommand(opts.args,ctx,(title,choices)=>choose({title,choices},p));
                 case 'schedule':{
                     const stop=new AbortController();
                     process.once('SIGINT',()=>stop.abort());
@@ -1412,6 +1424,8 @@ export async function main(argv:string[]):Promise<number> {
         };
         agent=makeAgent(session?.history??[]);
         let shellContext='';
+        /** shellContext, or the next request itself, holds text from GitHub: in that request, remembered commands ask again. */
+        let nextFromOutside=false;
         /** Lines typed during a turn that run after it: /commands, long messages, messages that came too late. */
         const queuedInputs:string[]=[];
         /** Command output sent to the agent mid-turn (handed back as context if the turn ended first). */
@@ -1453,7 +1467,8 @@ export async function main(argv:string[]):Promise<number> {
             lastFailure=undefined;
             failedNow.clear();
             question=undefined;
-            readOutside=false;
+            readOutside=nextFromOutside;
+            nextFromOutside=false;
             const typed=pendingTyped;
             pendingTyped=undefined;
             const label=requestLabel(prompt,typed);
@@ -2987,6 +3002,79 @@ export async function main(argv:string[]):Promise<number> {
                 agent=makeAgent(agent!.history);
                 if(wanted){say(`  ${p.green(SYMBOLS.check)} Web on: Codico can search (${web!.describe()}) and read pages. ${p.gray('Each request asks first; a on one allows them for this session.')}`);}
                 else{say(`  ${p.green(SYMBOLS.check)} Web off: Codico cannot search or read pages.`);}
+                continue;
+            }
+            if(command==='/pr'){
+                // GitHub, at the person's word: what comes from there joins the conversation as quoted outside text.
+                const action=restWords[0]??'show';
+                if(!['show','create','comments'].includes(action)||restWords.length>1){say(p.yellow('  /pr shares this branch\'s pull request with your next message; /pr create opens one; /pr comments works through its review comments.'));continue;}
+                if(action==='comments'&&opts.permissions==='read'){warn(pe.yellow(`  /pr comments changes the code: switch to Agent first (${keymap.shown('mode')||'/mode'})`));continue;}
+                let task='';
+                try{
+                    if(action==='show'){
+                        renderer.spinner.start('Reading the pull request');
+                        const found=await pullRequestContext(opts.cwd);
+                        renderer.spinner.stop();
+                        if(!found){say(p.gray('  No open pull request for this branch. /pr create opens one.'));continue;}
+                        const {summary}=found;
+                        shellContext=(shellContext?shellContext+'\n\n':'')+found.text;
+                        nextFromOutside=true;
+                        say(`  ${p.green(SYMBOLS.check)} Pull request #${summary.number} · ${summary.title} ${p.gray(`· ${summary.state} · ${summary.files.length} file${summary.files.length===1?'':'s'} · will be shared with your next message`)}`);
+                        say(p.gray(`    ${hyperlink(summary.url,summary.url)}`));
+                    }else if(action==='create'){
+                        renderer.spinner.start('Preparing the pull request');
+                        const plan=await planPullRequest(opts.cwd);
+                        renderer.spinner.stop();
+                        say(`  ${p.bold(`Pull request on ${plan.repo.owner}/${plan.repo.repo}`)}: ${plan.branch} → ${plan.base}`);
+                        say(`  ${plan.title}`);
+                        say(p.gray(`  ${plan.commits} commit${plan.commits===1?'':'s'}`));
+                        for(const line of plan.stat.split('\n')){say(p.gray('  '+line.trim()));}
+                        if(plan.uncommitted){say(p.yellow(`  ${plan.uncommitted} uncommitted change${plan.uncommitted===1?' is':'s are'} not part of it: only what is committed is published.`));}
+                        // Publishing: the code leaves the machine and people are notified. Asked every time, in every mode.
+                        const choice=await pick<'draft'|'ready'|'no'>({
+                            title:`Push ${plan.branch} to origin and open the pull request?`,
+                            choices:[
+                                {value:'draft',label:'Open it as a draft',hint:'not yet a request for review'},
+                                {value:'ready',label:'Open the pull request',hint:'reviewers are notified'},
+                                {value:'no',label:'Cancel',hint:'nothing is pushed'},
+                            ],
+                            footer:'enter to choose · esc cancels',
+                        });
+                        if(choice!=='draft'&&choice!=='ready'){say(p.gray('  Nothing was published.'));continue;}
+                        renderer.spinner.start('Pushing the branch and opening the pull request');
+                        const published=await publishPullRequest(opts.cwd,plan,choice==='draft');
+                        renderer.spinner.stop();
+                        say(published.existed
+                            ?`  ${p.green(SYMBOLS.check)} A pull request for ${plan.branch} was already open: the push went to it. ${hyperlink(published.url,published.url)}`
+                            :`  ${p.green(SYMBOLS.check)} Opened ${choice==='draft'?'a draft pull request':'the pull request'}: ${hyperlink(published.url,published.url)}`);
+                    }else{
+                        renderer.spinner.start('Reading the review comments');
+                        const found=await reviewCommentsTask(opts.cwd);
+                        renderer.spinner.stop();
+                        if(!found){say(p.gray('  No open pull request for this branch.'));continue;}
+                        if(!found.count){say(p.gray(`  Pull request #${found.pr.number} has no open review comments.`));continue;}
+                        say(`  ${p.green(SYMBOLS.check)} Pull request #${found.pr.number}: ${found.count} open review comment${found.count===1?'':'s'} ${p.gray('· Codico works through them; nothing is posted to GitHub')}`);
+                        task=found.task;
+                    }
+                }catch(error){renderer.spinner.stop();warn(pe.yellow('  '+githubProblem(error)));continue;}
+                if(task){
+                    nextFromOutside=true;
+                    await converse(await run(task));
+                }
+                continue;
+            }
+            if(command==='/github'){
+                try{
+                    renderer.spinner.start('Searching GitHub');
+                    const found=await searchGitHub(rest,opts.cwd);
+                    renderer.spinner.stop();
+                    if(!found.issues&&!found.repositories){say(p.gray(`  Nothing found on GitHub${found.scope?` in ${found.scope}`:''}${rest?` for "${truncate(rest,40)}"`:''}.`));continue;}
+                    shellContext=(shellContext?shellContext+'\n\n':'')+found.text;
+                    nextFromOutside=true;
+                    const counts=[found.issues?`${found.issues} issue${found.issues===1?'':'s'} or pull request${found.issues===1?'':'s'}`:'',found.repositories?`${found.repositories} repositor${found.repositories===1?'y':'ies'}`:''].filter(Boolean).join(' and ');
+                    say(`  ${p.green(SYMBOLS.check)} GitHub${found.scope?` · ${found.scope}`:''}: ${counts} ${p.gray('· will be shared with your next message')}`);
+                    for(const line of found.shown){say(p.gray(`    ${truncate(line,100)}`));}
+                }catch(error){renderer.spinner.stop();warn(pe.yellow('  '+githubProblem(error)));}
                 continue;
             }
             if(command==='/verbose'){opts.verbose=!opts.verbose;renderer.verbose=opts.verbose;stdout.write(`  Verbose tool output ${opts.verbose?'on':'off'}\n`);continue;}

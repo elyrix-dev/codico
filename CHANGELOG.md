@@ -4,6 +4,10 @@ All notable changes to Codico will be documented in this file.
 
 ## Unreleased
 
+### Added
+
+- **Standalone CLI: pull requests and GitHub, as in the extension.** `/pr` shares the branch's pull request with the next message: its description, commits, changed files and latest review comments. `/pr create` shows what would be published, asks (a draft, a pull request, or nothing), then pushes the branch and opens the pull request into the default branch. `/pr comments` gives the agent the pull request's open review threads to work through; nothing is posted back. `/github <words>` searches the repository's issues and pull requests. `codico pr`, `codico pr create` and `codico pr comments` do the same from a script (`codico pr comments | codico agent`). The token comes from `GH_TOKEN` or `GITHUB_TOKEN`, from `codico auth set github <token>`, or from the GitHub CLI; a saved one never goes into the environment of what Codico starts. What comes from GitHub reaches the model as quoted outside text, and remembered commands ask again in the request that carries it.
+
 ### Fixed
 
 - **Standalone CLI: the extension's instruction files are read.** A project set up for the VS Code extension keeps its instructions in `.codico-instructions.md` or `.github/codico-instructions.md`. The CLI read neither, so in such a project it worked without them and said nothing. It now reads both, after `AGENTS.md` and `.codico/instructions.md`, and `/rules` lists them and can turn them off.

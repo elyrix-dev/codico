@@ -241,6 +241,8 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/plan <task>` | Plan read-only, then approve the plan to carry it out |
 | `/plan run [file]` | Carry out a saved plan (without a file: choose one of `.codico/plans/`) |
 | `/review <task>` | Review code for bugs and risks (with the reviewing model, when one is set) |
+| `/pr [create\|comments]` | This branch's pull request on GitHub: share it with your next message, open one, or work through its review comments (see [Pull requests and GitHub](#pull-requests-and-github)) |
+| `/github [words]` | Search this repository's issues and pull requests on GitHub; the results join your next message |
 | `/team <task>` | Let several agents work on it at the same time (see [Agents that work at the same time](#agents-that-work-at-the-same-time)) |
 | `/agents` | The agents: what each does, its changes, a message, stop, bring its work in (Ctrl+G) |
 | `/models` | A model for each kind of work, and what happens when a model fails |
@@ -420,6 +422,40 @@ An id can be shortened to its first characters. Starring or renaming a conversat
 
 Continuing a conversation shows the latest part of it again, and `/rewind`, `/undo` and `/diff` know what it did before
 (the files for a week, as long as checkpoints are kept).
+
+### Pull requests and GitHub
+
+```sh
+codico pr                       # this branch's pull request: description, commits, files, latest review comments (--json)
+codico pr create                # push the branch and open a pull request into the default branch (asks; --draft, --yes)
+codico pr comments | codico agent --allow-edits --yes   # work through its open review comments, in a script
+codico auth set github <token>  # the token Codico uses for GitHub
+```
+
+In the chat:
+
+- **`/pr`** shares the pull request of the branch checked out with your next message: its description, commits,
+  changed files and latest review comments.
+- **`/pr create`** shows what would be published first: the repository, the branch and the one it goes into (the
+  repository's default branch), the title, the commits and the files they change, and how many changes are not
+  committed and so not part of it. Then it asks: a draft, a pull request, or nothing. Only then is the branch pushed to
+  `origin` and the pull request opened; its description quotes the commits. If one is already open for the branch, the
+  push goes to it. Publishing asks every time, in every mode.
+- **`/pr comments`** gives Codico the open review threads of the pull request: for each one it reads the code, decides
+  whether it asks for a change, makes it, and ends with what it did for each. Nothing is posted to GitHub: read the
+  result, then commit and push. It needs Agent or Auto.
+- **`/github <words>`** searches the issues and pull requests of this repository (all of GitHub when the folder has
+  none, and repositories too when the words name one, as `owner/name`), lists what it found, and shares it with your next
+  message. `/github` alone lists what is open.
+
+These run only when you type them: the agent has no GitHub tool. What comes from GitHub is other people's words, so it
+reaches the model as quoted outside text, and in the request that carries it, remembered commands ask again (as after a
+web page).
+
+**The token.** `GH_TOKEN` or `GITHUB_TOKEN` in the environment, else the one saved with `codico auth set github <token>`
+(or chosen in `codico auth`), else the GitHub CLI's when it is signed in (`gh auth login`). It needs read and write
+access to pull requests, and read access to issues; the push itself uses git's own credentials. A saved token is never
+put into the environment, so the commands, servers and hooks Codico starts do not see it. Repositories on github.com only.
 
 ### API keys, local models, MCP servers and skills
 
