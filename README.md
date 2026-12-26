@@ -813,7 +813,7 @@ Existing `.copilotignore` files are still read for compatibility; `.codicoignore
 ---
 
 ### Marketplace
-**Codico: Marketplace** lists community packages — skills, agents, MCP servers and hooks — from a registry, searchable by name, description, tag or publisher. A package is installed into the project (`.codico/skills`, `.codico/agents`, `.codico/hooks.json`, `.mcp.json`), so it is shared with everyone who opens it, like the project's own.
+**Codico: Marketplace** lists community packages — skills, agents, MCP servers and hooks — from a registry, searchable by name, description, tag or publisher. A package is installed into the project (`.codico/skills`, `.codico/agents`, `.codico/hooks.json`, `.mcp.json`), so it is shared with everyone who opens it, like the project's own. In the terminal, `codico marketplace` and the chat's `/marketplace` do the same, into the same files (see [the CLI guide](STANDALONE-CLI.md#the-marketplace)).
 
 - **What was reviewed is what is installed.** The registry ([ehk2509/codico-registry](https://github.com/ehk2509/codico-registry); `codico.marketplaceRegistry` to use another, such as a company's own) pins each version to a commit of the publisher's GitHub repository and a hash of its content. Codico downloads that commit and refuses it if the content differs.
 - **Publisher.** A package's id starts with its publisher's GitHub account and must come from a repository of that account; *verified* publishers are confirmed by the registry's maintainers.

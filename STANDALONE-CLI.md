@@ -271,6 +271,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/status`, `/cost` | Model, plan model, mode, what is approved without asking, changes, session, token use and cost (when the provider reports it) |
 | `/skills` | Project agents and skills |
 | `/mcp` | MCP servers: status, tools, log, restart, sign in or out, on or off for this folder |
+| `/marketplace [words]` | Community skills, agents, MCP servers and hooks: install one after its review and a security scan, update or remove it (see [The marketplace](#the-marketplace)) |
 | `/verbose` | Print tool output in full as it comes, or shortened (also `--verbose`); Ctrl+O opens it in full at any time |
 | `/help`, `/exit` | Short help; quit |
 
@@ -603,6 +604,61 @@ browser. Codico follows the MCP authorization flow: it finds the server's author
 signs in with PKCE through a one-time address on `127.0.0.1`, and keeps the tokens in `~/.codico/mcp-auth.json`
 (readable only by you), refreshing them when they expire. A server that does not let applications register needs its
 token as a header instead (`--header "Authorization: Bearer …"`).
+
+### The marketplace
+
+Community skills, agents, MCP servers and hooks come from the same registry as the extension's **Codico: Marketplace**.
+They are installed into the project the same way: into `.codico/skills`, `.codico/agents`, `.codico/hooks.json` and
+`.mcp.json`, recorded in `.codico/packages.json`. The extension and the CLI see each other's packages, and either can
+update or remove them.
+
+```sh
+codico marketplace                        # the packages: what each contains, the version installed here (✓ verified publisher)
+codico marketplace search react testing   # by name, description, tag or publisher
+codico marketplace show acme/react-kit    # its versions, and its review, without installing it
+codico marketplace install acme/react-kit # the review, then a question (acme/react-kit@1.2.0 for another version)
+codico marketplace update                 # installed packages with a newer version, each after its review
+codico marketplace remove acme/react-kit  # what it added; files you changed since are kept
+codico marketplace list --installed       # what is installed here, and its updates
+```
+
+In the chat, `/marketplace [words]` lists the same packages (typing filters them). When installed packages have a newer
+version, an "Update" line comes first. Choosing a package installs it, updates it, removes it, or shows where it comes
+from. The chat knows what a package adds at once:
+- its skills and agents are part of the next message;
+- its hooks run once approved;
+- its MCP servers start from `/mcp`.
+
+Once a day at most, the chat says when installed packages have a newer version.
+
+**Nothing is written before the review.** It shows:
+- the publisher (verified or not) and the commit the package comes from;
+- what it adds: each skill and agent, each MCP server's command line, each hook's command;
+- the permissions it declares: commands, network, environment variables;
+- the security scan of every file. The scan looks for commands that download and run code, reads of keys or
+  credentials, text written to steer the agent, hidden or encoded code, binaries, MCP servers without a fixed version,
+  and commands or addresses the package did not declare.
+
+Codico then asks. Without a terminal, `--yes` installs, updates or removes without asking (the review is printed all
+the same). When the scan found dangerous patterns, `--yes` is not enough: `--force` is needed too, and the exit code is
+3 without it. In the chat, "Cancel" then comes first.
+
+**What was reviewed is what is installed.** Each version is pinned to a commit of the publisher's GitHub repository and
+to a hash of its content. Codico downloads that commit and refuses it when its content differs, or when it does not come
+from the publisher's own account. Nothing in a package runs when it is installed.
+
+**The registry** is Codico's ([ehk2509/codico-registry](https://github.com/ehk2509/codico-registry)) unless you choose
+another, such as your company's: `codico config set marketplaceRegistry https://example.com/registry/index.json`, or
+`--registry <url>` for one command. It is your setting, never the project's: a cloned repository does not choose where
+packages come from. `CODICO_ARCHIVE_URL` names a mirror that serves `<owner>/<repo>/<commit>.tar.gz`; what it serves is
+still checked against the registry's hash.
+
+**Publishing a package.** Put a folder with a `codico-package.json` in a public GitHub repository, and commit it.
+`codico package check <folder>` validates and scans it, and prints its registry entry, with the commit and the content
+hash, on standard output (`codico package check pkg > entry.json`). Add the entry to the registry in a pull request. The
+registry's CI runs `codico registry verify index.json`: each package's latest version is downloaded at its commit, and its
+hash, manifest, publisher's account and scan are checked. Both exit with 0 when all is well, 1 for a problem and 3 for a
+high-risk scan.
 
 ### Instructions, rules and hooks
 

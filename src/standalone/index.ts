@@ -93,3 +93,4 @@ export { clipboardImage } from './clipboard';
 export { hyperlink } from './tui/ansi';
 export { todoSummary } from './tui/renderer';
 export { workspaceSettings, updateWorkspaceSettings, CONFIG_KEYS } from './config';
+export { marketplaceCommand, packageCommand, registryCommand, marketplaceSource, registryPackages, marketplaceInstaller, dailyUpdates, findPackage, packageRef, packageHint, installedLines, MARKETPLACE_HELP } from './commands/marketplace';

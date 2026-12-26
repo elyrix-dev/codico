@@ -127,6 +127,7 @@ In CI, give the key as an environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API
 - **Instructions and rules:** write `AGENTS.md`, or add files to `.codico/rules/` that can apply to some paths only.
 - **MCP servers:** add local or remote ones with `codico mcp add`, then manage and sign in from `/mcp`.
 - **Skills and agents:** install skills with `codico skill add owner/repo`, or write your own in `.codico/skills` and `.codico/agents`.
+- **Marketplace:** `codico marketplace` (or `/marketplace` in the chat) installs community skills, agents, MCP servers and hooks into the project, each after a review of what it adds and a security scan. `codico package check` gets your own package ready for the registry.
 - **Web and browser:** turn them on with `--allow-web` and `--allow-browser` (which needs Chrome or Chromium).
 - **Debugger:** with commands allowed, Codico runs your program or `npm test` under the debugger and stops where it fails, with the call stack and the variables. Node needs nothing more; Python needs `debugpy`.
 - **GitHub:** `/pr create` opens a pull request for your branch, `/pr comments` works through its review comments, and `/github <words>` searches the repository's issues. Save a token with `codico auth set github <token>`, or sign in to the GitHub CLI.

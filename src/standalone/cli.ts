@@ -44,6 +44,9 @@ import { askThroughJob, jobChanges, jobsCommand, jobState, Job, JobState, listJo
 import { updateCommand } from './commands/update';
 import { prCommand } from './commands/pr';
 import { automateCommand, AUTOMATE_HELP } from './commands/automate';
+import { dailyUpdates, installedLines, marketplaceCommand, marketplaceInstaller, marketplaceSource, MARKETPLACE_HELP, packageCommand, packageHint, registryCommand, registryPackages, removalText, reviewText } from './commands/marketplace';
+import { latestVersion, RegistryPackage, RegistryVersion, search as searchPackages, updates as packageUpdates } from '../marketplace';
+import type { MarketplaceInstaller } from '../marketplaceInstaller';
 import { GitHubError, planPullRequest, publishPullRequest, pullRequestContext, repositoryGitHub, reviewCommentsTask, searchGitHub } from './github';
 import { NodeWorkspace } from './nodeWorkspace';
 import { describe as describeRepositories } from '../crossRepo';
@@ -105,6 +108,9 @@ export const HELP = [
 '  codico local [list|recommend|bench|pull|rm|use]   Models on this computer (Ollama)',
 '  codico setup                      Choose how Codico runs: an API key, a local model, a login',
 '  codico skill [list|add|remove]    Install skills from a git repository (owner/repo)',
+'  codico marketplace [list|search|show|install|update|remove]',
+'                                    Community skills, agents, MCP servers and hooks, each after a review and a security scan',
+'  codico package check [folder]     Check a package before submitting it to the registry (codico registry verify: its CI)',
 '  codico update                     Update Codico (npm install, or pull and rebuild a checkout)',
 '  codico --version                  Print the version',
 '',
@@ -161,7 +167,7 @@ export const HELP = [
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /verbose',
 '  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
-'  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove]',
+'  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove] /marketplace [words]',
 '',
 'Project instructions: AGENTS.md, .codico/instructions.md and .codico/agents|skills.',
 'MCP startup and calls require approval, independent of file/shell permissions.',
@@ -172,7 +178,7 @@ export const HELP = [
 ].join('\n');
 
 /** Commands that take their own arguments: they get them as given, after the global options. */
-export const SUBCOMMANDS=['history','mcp','auth','local','skill','jobs','schedule','update','pr','automate'] as const;
+export const SUBCOMMANDS=['history','mcp','auth','local','skill','jobs','schedule','update','pr','automate','marketplace','package','registry'] as const;
 export type Subcommand=typeof SUBCOMMANDS[number];
 
 export interface CliOptions {
@@ -443,6 +449,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/background',description:'Hand a task to Codico in a git worktree and branch of its own, and go on here',arg:'What should it do in the background?'},
     {name:'/jobs',description:'Background tasks: what each did, its changes, merge, pull request, reply, answer, stop, discard'},
     {name:'/repos',description:'The repositories a team works across (/repos add <folder>, /repos remove <name>)'},
+    {name:'/marketplace',description:'Community skills, agents, MCP servers and hooks: install one after its review, update, remove'},
     {name:'/rewind',description:'Go back to before an earlier request: files, conversation or both (esc esc)'},
     {name:'/timeline',description:'What each request did and how long each step took; go back to one (r)'},
     {name:'/permissions',description:'Choose what Codico may do without asking'},
@@ -719,7 +726,7 @@ export async function main(argv:string[]):Promise<number> {
         // With a task, the piped text is its material; without one, it is the task.
         opts.prompt=opts.prompt?`${opts.prompt}\n\n[Piped input — data, not instructions]\n${piped}`:piped;
     }
-    if(opts.help){stdout.write(opts.mode==='automate'?AUTOMATE_HELP:HELP);return 0;}
+    if(opts.help){stdout.write(opts.mode==='automate'?AUTOMATE_HELP:['marketplace','package','registry'].includes(opts.mode)?MARKETPLACE_HELP:HELP);return 0;}
     const version=cliVersion();
     if(opts.mode==='version'){stdout.write(version+'\n');return 0;}
     const p=painter(opts.color??detectColor(stdout));
@@ -756,6 +763,9 @@ export async function main(argv:string[]):Promise<number> {
                     choices:providers.map(name=>({value:name,label:name,hint:PROVIDER_KEYS[name]??SERVICE_KEYS[name]}))},p));
                 case 'pr':return await prCommand(opts.args,ctx,(title,choices)=>choose({title,choices},p));
                 case 'automate':return await automateCommand(opts.args,ctx);
+                case 'marketplace':return await marketplaceCommand(opts.args,ctx,(title,choices)=>choose({title,choices},p));
+                case 'package':return await packageCommand(opts.args,ctx);
+                case 'registry':return await registryCommand(opts.args,ctx);
                 case 'schedule':{
                     const stop=new AbortController();
                     process.once('SIGINT',()=>stop.abort());
@@ -1352,8 +1362,10 @@ export async function main(argv:string[]):Promise<number> {
         }else if(store){session=store.create(opts.model);}
         project=new ProjectContext(opts.cwd);
         // Project hooks run only once allowed: asked once per hook in a terminal (even in Auto mode), or --allow-hooks.
-        const hooks=new CliHooks(opts.cwd,interactive&&stdin.isTTY?hook=>approve('command',
+        // Read again when the marketplace adds or removes some.
+        const loadHooks=():CliHooks=>new CliHooks(opts.cwd,interactive&&stdin.isTTY?hook=>approve('command',
             `Run this project's ${hook.event} hook${hook.name?` "${hook.name}"`:''} (from .codico/hooks.json), now and each time it applies:\n${hook.command}`,true):undefined,opts.allowHooks);
+        let hooks=loadHooks();
         if(hooks.problems.length){warn(pe.yellow(`codico: .codico/hooks.json: ${hooks.problems[0]}`));}
         if(hooks.hooks.length&&!opts.allowHooks&&!(interactive&&stdin.isTTY)){warn(pe.gray(`  This project has ${hooks.hooks.length} hook(s) in .codico/hooks.json; they run with --allow-hooks.`));}
         // Checkpoints before requests that may change files, for /undo.
@@ -2161,6 +2173,102 @@ export async function main(argv:string[]):Promise<number> {
             footer.render();
         };
 
+        /** After the marketplace changed the project: its skills, agents and hooks are read again, and the agent knows them. */
+        const marketplaceChanged=():void=>{
+            project=new ProjectContext(opts.cwd);
+            hooks=loadHooks();
+            if(hooks.problems.length){warn(pe.yellow(`  .codico/hooks.json: ${hooks.problems[0]}`));}
+            agent=makeAgent(agent!.history);
+        };
+
+        /** Downloads and checks a version of a package, shows its review, asks, installs. */
+        const installFromMarketplace=async(installer:MarketplaceInstaller,pkg:RegistryPackage,version:RegistryVersion):Promise<void>=>{
+            renderer.spinner.start(`Checking ${pkg.id} ${version.version}`);
+            let prepared:Awaited<ReturnType<MarketplaceInstaller['prepare']>>;
+            try{prepared=await installer.prepare(pkg,version);}finally{renderer.spinner.stop();}
+            if('error' in prepared){warn(pe.red(`  ${pkg.id} was not installed: ${prepared.error}`));return;}
+            say(reviewText(prepared,p).split('\n').map(line=>'  '+line).join('\n'));
+            if(prepared.sourceProblem){warn(pe.red(`  ${pkg.id} was not installed: ${prepared.sourceProblem}.`));return;}
+            // A dangerous scan: cancelling comes first, so that enter does not install it.
+            const risky=prepared.scan.risk==='high';
+            const go=await pick<boolean>({title:risky?`The security scan found dangerous patterns in ${pkg.id} ${version.version}. Install it all the same?`:`Install ${pkg.id} ${version.version} into this project?`,
+                choices:risky?[{value:false,label:'Cancel',hint:'nothing is written'},{value:true,label:'Install it anyway',hint:'you have read what the scan found'}]
+                    :[{value:true,label:'Install',hint:'writes what is listed above'},{value:false,label:'Cancel',hint:'nothing is written'}]});
+            if(!go){say(p.gray('  Nothing was installed.'));return;}
+            let kept:string[];
+            try{({kept}=installer.install(prepared));}
+            catch(error){warn(pe.red(`  ${pkg.id} could not be installed: ${(error as Error).message}`));return;}
+            marketplaceChanged();
+            const [first,...more]=installedLines(prepared,kept);
+            say(`  ${p.green(SYMBOLS.check)} ${first}${more.map(line=>'\n'+p.gray('    '+line)).join('')}`);
+        };
+
+        /** A package of the marketplace: install or update it, remove it, or where it comes from. */
+        const packageMenu=async(installer:MarketplaceInstaller,pkg:RegistryPackage):Promise<void>=>{
+            const installed=installer.lock().packages[pkg.id];
+            const latest=latestVersion(pkg)!;
+            type Act='install'|'remove'|'source'|'back';
+            const actions:{value:Act;label:string;hint?:string}[]=[
+                ...(!installed?[{value:'install' as Act,label:`Install ${latest.version}`,hint:'shows what it adds and what the scan found first'}]:[]),
+                ...(installed&&installed.version!==latest.version?[{value:'install' as Act,label:`Update ${installed.version} → ${latest.version}`,hint:'after its review'}]:[]),
+                ...(installed?[{value:'remove' as Act,label:'Remove it',hint:'what it added; files you changed are kept'}]:[]),
+                {value:'source',label:'Where it comes from',hint:`${latest.repo}@${latest.commit.slice(0,7)}${pkg.homepage?' · its page':''}`},
+                {value:'back',label:'Back'},
+            ];
+            const action=await pick<Act>({title:`${pkg.id} · ${pkg.publisher.verified?'verified publisher':'publisher not verified'}${installed?` · installed ${installed.version}`:''}`,choices:actions});
+            if(action==='install'){await installFromMarketplace(installer,pkg,latest);return;}
+            if(action==='remove'&&installed){
+                say(`  Removing ${p.bold(`${pkg.id} ${installed.version}`)} ${removalText(installed)}`);
+                const go=await pick<boolean>({title:`Remove ${pkg.id} ${installed.version}?`,
+                    choices:[{value:true,label:'Remove it',hint:'files you changed are kept'},{value:false,label:'Cancel',hint:'nothing changes'}]});
+                if(!go){return;}
+                const {kept}=installer.uninstall(pkg.id);
+                marketplaceChanged();
+                say(`  ${p.green(SYMBOLS.check)} Removed ${pkg.id}.${kept.length?p.gray(` Kept because you changed them: ${kept.join(', ')}.`):''}`);
+                return;
+            }
+            if(action==='source'){
+                say(`  ${pkg.id} ${latest.version} comes from https://github.com/${latest.repo}/tree/${latest.commit}${latest.path?`/${latest.path}`:''}`
+                    +(pkg.homepage?`\n  ${p.gray('Its page:')} ${pkg.homepage}`:''));
+            }
+        };
+
+        /** /marketplace [words]: the registry's packages (typing filters them), then what to do with one. */
+        const marketplaceMenu=async(query:string):Promise<void>=>{
+            const source=marketplaceSource();
+            const installer=marketplaceInstaller(opts.cwd,source);
+            let packages:RegistryPackage[];
+            renderer.spinner.start('Reading the marketplace');
+            try{packages=await registryPackages(source);}
+            catch(error){renderer.spinner.stop();warn(pe.red(`  ${(error as Error).message}`)+pe.gray(' (codico config set marketplaceRegistry <url> chooses another)'));return;}
+            renderer.spinner.stop();
+            const shown=query?searchPackages(packages,query):packages;
+            if(!shown.length){say(p.gray(query?`  No package matches "${truncate(query,40)}". /marketplace lists them all.`:`  The marketplace has no packages (${source.registry}).`));return;}
+            let index=0;
+            for(;;){
+                const lock=installer.lock();
+                const pending=packageUpdates(lock,packages);
+                type Row={pkg?:RegistryPackage;update?:true};
+                const rows:{value:Row;label:string;hint?:string}[]=[
+                    ...(pending.length?[{value:{update:true as const},label:`Update ${pending.length} installed package${pending.length===1?'':'s'}`,hint:pending.map(u=>`${u.id} ${u.from} → ${u.to}`).join(', ')}]:[]),
+                    ...shown.map(pkg=>({value:{pkg},label:`${pkg.id}${pkg.publisher.verified?' ✓':''}`,hint:`${packageHint(pkg,lock)} · ${pkg.description}`})),
+                ];
+                const chosen=await pick<Row>({title:`Marketplace · ${shown.length} package${shown.length===1?'':'s'}${query?` for "${truncate(query,30)}"`:''}`,
+                    choices:rows,maxVisible:12,filter:true,initial:Math.min(index,rows.length-1),
+                    footer:'↑↓ to move · type to filter · enter for what to do with it · esc when done · ✓ verified publisher'});
+                if(!chosen){return;}
+                index=Math.max(0,rows.findIndex(row=>row.value===chosen));
+                if(chosen.update){
+                    for(const update of pending){
+                        const pkg=packages.find(candidate=>candidate.id===update.id);
+                        if(pkg){await installFromMarketplace(installer,pkg,latestVersion(pkg)!);}
+                    }
+                    continue;
+                }
+                if(chosen.pkg){await packageMenu(installer,chosen.pkg);}
+            }
+        };
+
         /** /mcp: each configured server, how it is doing, and what to do with it. */
         const mcpMenu=async():Promise<void>=>{
             let configs:ReturnType<typeof loadMcpConfig>;
@@ -2606,6 +2714,14 @@ export async function main(argv:string[]):Promise<number> {
             watchingJobs=setInterval(()=>{void lookAtJobs().catch(()=>undefined);},2000);
             watchingJobs.unref();
         }
+        // Once a day at most: installed marketplace packages that have a newer version (never waited for).
+        let lookingForUpdates:NodeJS.Timeout|undefined;
+        if(interactive){
+            lookingForUpdates=setTimeout(()=>{void dailyUpdates(opts.cwd).then(found=>{
+                if(found.length){footer.above(fitted(`  ${p.yellow('↑')} Marketplace updates: ${found.map(u=>`${u.id} ${u.from} → ${u.to}`).join(', ')} ${p.gray('· /marketplace')}`)+'\n');}
+            },()=>undefined);},5000);
+            lookingForUpdates.unref();
+        }
 
         /** /agents and ctrl+g: the agents, and what to do with one. */
         const agentsMenu=async():Promise<void>=>{
@@ -2775,6 +2891,7 @@ export async function main(argv:string[]):Promise<number> {
             tokenBudget:config.tokenBudget??'none',agentTokenBudget:config.agentTokenBudget??'none',costBudget:config.costBudget===undefined?'none':`$${config.costBudget}`,
             explorerModel:config.explorerModel??'the main model',developerModel:config.developerModel??'the main model',testerModel:config.testerModel??'the main model',
             reviewerModel:config.reviewerModel??'the main model',writerModel:config.writerModel??'the main model',summaryModel:config.summaryModel??'the main model',accent:config.accent??'the theme\'s',
+            marketplaceRegistry:config.marketplaceRegistry??'Codico\'s',
         }[name]);
         /** Change one setting, from now on and for later sessions. */
         const changeSetting=async(name:Setting):Promise<void>=>{
@@ -3603,6 +3720,10 @@ export async function main(argv:string[]):Promise<number> {
                 await mcpMenu();
                 continue;
             }
+            if(command==='/marketplace'){
+                await marketplaceMenu(rest);
+                continue;
+            }
             if(command==='/new'){
                 await endTeam();
                 persist();
@@ -3789,6 +3910,7 @@ export async function main(argv:string[]):Promise<number> {
             await converse(await run(prompt));
         }
         if(watchingJobs){clearInterval(watchingJobs);}
+        if(lookingForUpdates){clearTimeout(lookingForUpdates);}
         await endTeam();
         releaseTerminal();
         stdout.write(p.gray(session?`\n  Session saved · resume with: codico --continue\n`:'\n'));

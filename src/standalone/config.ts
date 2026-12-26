@@ -66,6 +66,8 @@ export interface UserConfig {
     accent?: string;
     /** Models marked with a star: listed first, and what Alt+M goes through. */
     favoriteModels?: string[];
+    /** The marketplace's registry (an index.json): a company's own, say. Only here, never in a project: a cloned repository does not choose where packages come from. */
+    marketplaceRegistry?: string;
 }
 
 export const CONFIG_KEYS: Record<keyof UserConfig, string> = {
@@ -104,6 +106,7 @@ export const CONFIG_KEYS: Record<keyof UserConfig, string> = {
     theme: `Colours: auto (light or dark, to suit the terminal), ${THEMES.map(theme => theme.id).join(', ')}`,
     accent: 'An accent colour of your own, as #rrggbb',
     favoriteModels: 'Favourite models, with commas between them (tab in /model marks one)',
+    marketplaceRegistry: 'The marketplace\'s registry, an index.json address (https), such as your company\'s own (default: Codico\'s)',
 };
 
 export function configFile(home = os.homedir()): string {
@@ -122,6 +125,11 @@ function validate(key: string, value: unknown): unknown {
             const base = searxngBase(String(value));
             if (!base) { throw new Error('searxngUrl must be an http(s) address, such as http://localhost:8888'); }
             return base;
+        }
+        case 'marketplaceRegistry': {
+            const address = String(value).trim();
+            if (!/^https:\/\/[^\s/]+\/\S*$/i.test(address) && !/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\/\S*$/i.test(address)) { throw new Error('marketplaceRegistry must be an https address of an index.json (or http on this computer)'); }
+            return address;
         }
         case 'panelWidth': {
             const n = typeof value === 'number' ? value : Number(String(value).replace(/%$/, ''));
