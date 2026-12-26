@@ -41,7 +41,7 @@ export { commandBox, sandboxMissing } from './sandbox';
 export { LanguageServers, LanguageServer, SERVERS, findProgram, applyEdits, serverPrograms, confinedLaunch, plainLaunch } from './lsp';
 export { reviewFindings } from './agent';
 export { Team, TEAM_DEFINITION, leadPrompt, AGENT_ROLES, agentSeconds, isBusy } from './agents';
-export { cronMatches, startJob } from './commands/jobs';
+export { cronMatches, startJob, startTask, jobsCommand, jobState, listJobs, jobChanges, mergeJob, discardJob, replyToJob, askThroughJob, pendingAsk, answerAsk } from './commands/jobs';
 export { parseRule, codicoHome } from './projectContext';
 export { historyCommand, sessionHtml, readableTurns } from './commands/history';
 export { mcpCommand } from './commands/mcpCommand';
@@ -55,7 +55,7 @@ export { githubToken, repositoryOf, pullRequestContext, planPullRequest, publish
 export { CliHooks } from './hooks';
 export { typedRequests } from './sessions';
 export { summarize } from './sessions';
-export { requestLabel, fileLink } from './cli';
+export { requestLabel, fileLink, jobFlags } from './cli';
 export { APPROVAL_KINDS, approvalKind, allowedBy, isReadOnlyCommand, commandWords } from './permissions';
 export { notificationFor, showNotification } from './notify';
 export { signIn, discover, parseChallenge, probeChallenge, storedToken, forgetToken, accessToken, canonicalResource, McpAuthRequired } from './mcpAuth';

@@ -158,7 +158,8 @@ export class SessionStore {
     readonly root: string;
     readonly workspace: string;
 
-    constructor(workspace: string, baseDir: string = path.join(os.homedir(), '.codico', 'sessions')) {
+    /** Sessions are kept with the rest of Codico's files: where CODICO_CONFIG says (a CI cache), else in ~/.codico. */
+    constructor(workspace: string, baseDir: string = path.join(path.dirname(process.env.CODICO_CONFIG || path.join(os.homedir(), '.codico', 'config.json')), 'sessions')) {
         this.workspace = fs.realpathSync(workspace);
         const digest = createHash('sha256').update(process.platform === 'win32' ? this.workspace.toLowerCase() : this.workspace).digest('hex').slice(0, 24);
         this.root = path.join(baseDir, digest);

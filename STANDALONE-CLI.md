@@ -245,6 +245,8 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/github [words]` | Search this repository's issues and pull requests on GitHub; the results join your next message |
 | `/team <task>` | Let several agents work on it at the same time (see [Agents that work at the same time](#agents-that-work-at-the-same-time)) |
 | `/agents` | The agents: what each does, its changes, a message, stop, bring its work in (Ctrl+G) |
+| `/background <task>` | Hand a task to Codico in a git worktree and branch of its own, and keep working (see [Background tasks](#background-tasks-jobs-and-schedules)) |
+| `/jobs` | The background tasks: answer what one asks, see what it did, review, merge, open a pull request, reply, stop, discard |
 | `/models` | A model for each kind of work, and what happens when a model fails |
 | `/diff [last\|git] [paths] [--print\|--editor]` | What changed in the files: in this conversation, in the last request, or uncommitted in git. Opens in full screen; `--print` puts it in the transcript, `--editor` opens the files side by side in VS Code |
 | `/find [words]` | Search the conversation, and move through it |
@@ -384,13 +386,44 @@ skips it (for a CI runner that leaves standard input open).
 | `--allow-desktop` | Let Codico read and use other applications' windows; each step asks (see Desktop control) |
 | `--allow-web` | Let Codico search the web and read pages; each request asks (`/web` does the same in the chat) |
 
-### Background jobs and schedules
+### Background tasks, jobs and schedules
+
+Hand a task to Codico and keep working: **`/background <task>`** in the chat starts it in a git worktree and branch
+of its own (`codico/<task>-<id>`, under `~/.codico/worktrees`), so it cannot disturb your files. It starts from your
+last commit; changes not committed are not part of it, and you are told so. First you choose what it may do without
+asking:
+
+- **Edit files; ask before commands** (recommended): it edits in its worktree freely, and each command waits for your
+  answer.
+- **Edit and run commands without asking**: commands run in the sandbox, where the system has one.
+- **Ask before everything.**
+
+A task runs as a Codico of its own, so it goes on when the chat closes. While the chat is open, it says above the box
+when a task asks something, is done or fails (with a desktop notification when `notify` is on). **`/jobs`** lists the
+tasks of the repository, and for each:
+
+- **Answer what it asks**, when it waits for an approval;
+- **See what it did**: what it was asked, and its answers;
+- **Review its changes**, everything since it started, committed or not, in the diff view;
+- **Merge it** into the branch checked out here: its work is committed on its branch, then merged. If it conflicts with
+  what changed here meanwhile, the merge is undone and nothing changes;
+- **Open a pull request** for its branch, as `/pr create` does;
+- **Reply**: it goes on with its conversation, in its worktree, with the same permissions;
+- **Stop** it, or **discard** it: its worktree and branch are removed.
+
+The same from a shell:
 
 ```sh
-codico agent "Update the dependencies and run the tests" --auto --background
-codico jobs                     # running and finished jobs
-codico jobs show <id>           # what a job did and answered
-codico jobs stop <id>
+codico agent "Update the dependencies" --background --worktree --auto   # a task on a branch of its own
+codico agent "Summarise src/" --background                              # a job in this folder
+codico jobs                     # tasks and jobs, running or finished, and what they ask
+codico jobs show <id>           # what it was asked and answered, run after run
+codico jobs diff <id>           # a task's changes since it started
+codico jobs merge <id>          # into the branch checked out here
+codico jobs pr <id>             # push its branch and open a pull request (--draft, --yes)
+codico jobs reply <id> "Also update the changelog"
+codico jobs answer <id> yes     # or no: what a task started with /background asks
+codico jobs stop <id>  ·  codico jobs discard <id>
 
 codico schedule add "0 9 * * 1-5" "Summarise yesterday's commits" --allow-commands --yes
 codico schedule list
@@ -398,10 +431,10 @@ codico schedule remove <id>
 codico schedule run             # the scheduler: keep it running (a terminal, or started at login)
 ```
 
-A job runs this same command line without a person, logging to `~/.codico/jobs`: it may change files or run commands
-only with the permission options it was given (`--auto`, or `--allow-edits`/`--allow-commands` with `--yes`); otherwise
-it reads and answers. Schedules use the five cron fields (minute, hour, day of month, month, day of week; `*`, lists,
-ranges and steps) and run as jobs while `codico schedule run` is running.
+A job started from a shell runs its command line without a person, logging to `~/.codico/jobs`: it may change files or
+run commands only with the permission options it was given (`--auto`, or `--allow-edits`/`--allow-commands` with
+`--yes`); otherwise it reads and answers. Schedules use the five cron fields (minute, hour, day of month, month, day of
+week; `*`, lists, ranges and steps) and run as jobs while `codico schedule run` is running.
 
 ### Saved conversations
 

@@ -34,12 +34,13 @@ import { replayItems, replayText } from './replay';
 import { Choice, select, selectMany, SelectOptions } from './tui/select';
 import { Footer } from './tui/footer';
 import { CommandContext } from './commands/context';
+import { repositoryRoot } from '../backgroundGit';
 import { historyCommand } from './commands/history';
 import { mcpCommand } from './commands/mcpCommand';
 import { authCommand, applyCredentials, PROVIDER_KEYS, SERVICE_KEYS } from './commands/auth';
 import { localCommand } from './commands/local';
 import { skillCommand } from './commands/skills';
-import { jobsCommand, scheduleCommand, startJob } from './commands/jobs';
+import { askThroughJob, jobChanges, jobsCommand, jobState, Job, JobState, listJobs, mergeJob, discardJob, replyToJob, answerAsk, scheduleCommand, startJob, startTask, stopJob, taskReadyToPublish } from './commands/jobs';
 import { updateCommand } from './commands/update';
 import { prCommand } from './commands/pr';
 import { automateCommand, AUTOMATE_HELP } from './commands/automate';
@@ -84,7 +85,8 @@ export const HELP = [
 '  git diff | codico "review this"   Piped input: the material for a task, or the task itself',
 '  codico agent "<task>" --background',
 '                                    Run a task as a background job; follow it with codico jobs',
-'  codico jobs [list|show|stop] [id] Background jobs',
+'  codico jobs [list|show|diff|merge|pr|reply|answer|stop|discard] [id]',
+'                                    Background jobs and tasks: follow them, review and merge their work',
 '  codico schedule [list|add|remove|run]',
 '                                    Run tasks on a schedule (cron); codico schedule run is the scheduler',
 '  codico history [list|show|replay|export|rename|star|search|delete] [id]',
@@ -136,6 +138,7 @@ export const HELP = [
 '  --allow-hooks                     Run the project hooks (.codico/hooks.json) without asking each',
 '  --worktree                        Work in a new git worktree; the checkout stays as it is',
 '  --background                      With agent: run as a background job and return at once',
+'                                    (with --worktree: a task on a branch of its own, to review and merge)',
 '  --team                            With agent: lead other agents, each in a copy of the project',
 '  --no-stdin                        Do not read piped input',
 '  --no-color                        Disable colors (NO_COLOR is also honored)',
@@ -155,7 +158,7 @@ export const HELP = [
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /verbose',
 '  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
-'  /pr [create|comments] /github <words>',
+'  /pr [create|comments] /github <words> /background <task> /jobs',
 '',
 'Project instructions: AGENTS.md, .codico/instructions.md and .codico/agents|skills.',
 'MCP startup and calls require approval, independent of file/shell permissions.',
@@ -232,6 +235,35 @@ export interface CliOptions {
 }
 
 export const DEFAULT_MODEL='ollama/qwen2.5-coder:7b';
+
+/** The options of a run, without its task: what a background job runs again with, when it gets a reply. */
+export function jobFlags(opts:CliOptions):string[]{
+    const flags=['--model',opts.model];
+    if(opts.planModel&&opts.planModelExplicit){flags.push('--plan-model',opts.planModel);}
+    if(opts.effortExplicit){flags.push('--effort',opts.effort);}
+    if(opts.ollamaUrlExplicit){flags.push('--ollama-url',opts.ollamaUrl);}
+    if(opts.maxStepsExplicit){flags.push('--max-steps',String(opts.maxSteps));}
+    if(opts.auto){flags.push('--auto');}
+    else{
+        if(opts.permissions!=='read'){flags.push('--allow-edits');}
+        if(opts.permissions==='all'){flags.push('--allow-commands');}
+        if(opts.yes){flags.push('--yes');}
+    }
+    if(opts.plan){flags.push('--plan');}
+    if(opts.allowWeb){flags.push('--allow-web');}
+    if(opts.allowMcp){flags.push('--allow-mcp');}
+    if(opts.mcpConfig){flags.push('--mcp-config',opts.mcpConfig);}
+    if(opts.allowBrowser){flags.push('--allow-browser');}
+    if(opts.browserLocal){flags.push('--browser-local');}
+    if(opts.browserPath){flags.push('--browser-path',opts.browserPath);}
+    if(opts.allowHooks){flags.push('--allow-hooks');}
+    if(opts.timeoutSeconds){flags.push('--timeout',String(opts.timeoutSeconds));}
+    if(opts.commandTimeoutSeconds){flags.push('--command-timeout',String(opts.commandTimeoutSeconds));}
+    if(opts.system){flags.push('--system',opts.system);}
+    if(opts.compaction==='off'){flags.push('--compaction','off');}
+    if(opts.noSession){flags.push('--no-session');}
+    return flags;
+}
 
 /** `stdinPrompt`: piped input will supply the task, so `codico agent` may come without one. */
 export function parseCliArgs(argv:string[],parse:{stdinPrompt?:boolean}={}):CliOptions {
@@ -405,6 +437,8 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/web',description:'Let Codico search the web and read pages, or not, for this session (/web on, /web off)'},
     {name:'/pr',description:'This branch\'s pull request on GitHub, for your next message (/pr create opens one, /pr comments works through its review)'},
     {name:'/github',description:'Search this repository\'s issues and pull requests on GitHub; the results join your next message',arg:'Search GitHub for what?'},
+    {name:'/background',description:'Hand a task to Codico in a git worktree and branch of its own, and go on here',arg:'What should it do in the background?'},
+    {name:'/jobs',description:'Background tasks: what each did, its changes, merge, pull request, reply, answer, stop, discard'},
     {name:'/rewind',description:'Go back to before an earlier request: files, conversation or both (esc esc)'},
     {name:'/timeline',description:'What each request did and how long each step took; go back to one (r)'},
     {name:'/permissions',description:'Choose what Codico may do without asking'},
@@ -712,7 +746,7 @@ export async function main(argv:string[]):Promise<number> {
                 case 'mcp':return await mcpCommand(opts.args,ctx);
                 case 'local':return await localCommand(opts.args,ctx);
                 case 'skill':return await skillCommand(opts.args,ctx);
-                case 'jobs':return await jobsCommand(opts.args,ctx);
+                case 'jobs':return await jobsCommand(opts.args,ctx,(title,choices)=>choose({title,choices},p));
                 case 'update':return await updateCommand(opts.args,ctx);
                 case 'auth':return await authCommand(opts.args,ctx,providers=>choose({title:'Which provider?',maxVisible:12,
                     choices:providers.map(name=>({value:name,label:name,hint:PROVIDER_KEYS[name]??SERVICE_KEYS[name]}))},p));
@@ -729,11 +763,20 @@ export async function main(argv:string[]):Promise<number> {
 
     // A background job runs this same command line, detached, and this process returns at once.
     if(opts.background){
-        const cliArgs=argv.filter(a=>a!=='--background');
-        if(!['agent','run'].includes(cliArgs[0])){cliArgs.unshift('agent');}
-        const job=startJob(opts.prompt.slice(0,200),opts.cwd,cliArgs,process.argv[1],undefined,piped||undefined);
-        stdout.write(opts.json?JSON.stringify({type:'job',id:job.id})+'\n'
-            :`${p.green('✓')} Started background job ${p.bold(job.id)}. Follow it with: codico jobs show ${job.id}\n`);
+        let job;
+        if(opts.worktree){
+            // A background task: a worktree and branch of its own, made here, so that its work can be reviewed and merged.
+            const started=await startTask({task:opts.prompt,cwd:opts.cwd,args:['agent',...jobFlags(opts),opts.prompt],flags:jobFlags(opts),input:piped||undefined});
+            if('error' in started){stderr.write(`codico: ${started.error}\n`);return 1;}
+            job=started.job;
+            if(!opts.json&&started.uncommitted){stdout.write(p.yellow(`  ${started.uncommitted} uncommitted change${started.uncommitted===1?' is':'s are'} not part of it: it starts from the last commit.`)+'\n');}
+        }else{
+            const cliArgs=argv.filter(a=>a!=='--background');
+            if(!['agent','run'].includes(cliArgs[0])){cliArgs.unshift('agent');}
+            job=startJob(opts.prompt.slice(0,200),opts.cwd,cliArgs,process.argv[1],undefined,piped||undefined,{job:{flags:jobFlags(opts)}});
+        }
+        stdout.write(opts.json?JSON.stringify({type:'job',id:job.id,...(job.worktree?{branch:job.worktree.branch,worktree:job.worktree.path}:{})})+'\n'
+            :`${p.green('✓')} Started background ${job.worktree?`task ${p.bold(job.id)} on ${job.worktree.branch}`:`job ${p.bold(job.id)}`}. Follow it with: codico jobs show ${job.id}\n`);
         if(!opts.json&&!opts.auto&&!opts.yes){stdout.write(p.gray('  Without --auto (or --yes with --allow-edits/--allow-commands) it can read and answer but not change anything.')+'\n');}
         return 0;
     }
@@ -799,6 +842,11 @@ export async function main(argv:string[]):Promise<number> {
     setLinks();
     /** Kinds of action approved without asking: saved for the folder (/permissions), or "a" on an approval. */
     const approvals=new Set<ApprovalKind>((workspaceSettings(opts.cwd).approvals??[]).filter(isApprovalKind));
+    /** A background task started to ask (/background): what nobody here can approve is asked through its job, and waits. */
+    const jobId=process.env.CODICO_JOB_ID;
+    const jobAsks=jobId&&/^(?:commands|all)$/.test(process.env.CODICO_JOB_ASKS??'')?process.env.CODICO_JOB_ASKS:undefined;
+    // "Edit files; ask before commands": its edits, in its own worktree, need nobody.
+    if(jobAsks==='commands'){approvals.add('edits');}
     /** Commands that run without asking in this folder ("always allow" on an approval, /permissions). */
     let commandRules=(workspaceSettings(opts.cwd).commands??[]).filter(isValidRule);
     const saveCommandRules=(rules:string[]):void=>{commandRules=rules;updateWorkspaceSettings(opts.cwd,{commands:rules});};
@@ -1085,6 +1133,7 @@ export async function main(argv:string[]):Promise<number> {
     const approve=async(kind:'write'|'command',description:string,always=false):Promise<boolean>=>{
         const category=always?undefined:approvalKind(kind,description,opts.cwd);
         if(!always&&(opts.yes||opts.auto||allowedBy(approvals,category))){return true;}
+        if(jobAsks){return askThroughJob(jobId!,{kind,description},running?.signal);}
         if(!stdin.isTTY){return false;}
         const answer=await card(kind,description,category,{why:false,edit:false});
         return answer==='y'||answer==='a';
@@ -1114,6 +1163,7 @@ export async function main(argv:string[]):Promise<number> {
         const category=approvalKind(kind,description,who?.cwd??opts.cwd);
         const rule=request.command!==undefined?ruleFor(commandRules,request.command):undefined;
         if(opts.yes||opts.auto||allowedBy(approvals,category)||(rule&&!readOutside)){return {approved:true};}
+        if(jobAsks){return {approved:await askThroughJob(jobId!,{kind,description,command:request.command},running?.signal),asked:true};}
         if(!stdin.isTTY){return {approved:false};}
         const canEdit=request.command!==undefined||(request.proposed!==undefined&&!!request.filepath);
         // A file change opens as the /diff view shows it: with line numbers, against the file as it is now.
@@ -2369,6 +2419,146 @@ export async function main(argv:string[]):Promise<number> {
             team.message(member,text);
             showFlash(`sent to ${member.name}`);
         };
+        /**
+         * /pr create, for this folder or a background task's worktree: what would be published is shown first, then
+         * asked for (a draft, a pull request, or nothing); only then is the branch pushed and the pull request opened.
+         */
+        const openPullRequestFrom=async(cwd:string):Promise<void>=>{
+            renderer.spinner.start('Preparing the pull request');
+            const plan=await planPullRequest(cwd).finally(()=>renderer.spinner.stop());
+            say(`  ${p.bold(`Pull request on ${plan.repo.owner}/${plan.repo.repo}`)}: ${plan.branch} → ${plan.base}`);
+            say(`  ${plan.title}`);
+            say(p.gray(`  ${plan.commits} commit${plan.commits===1?'':'s'}`));
+            for(const line of plan.stat.split('\n')){say(p.gray('  '+line.trim()));}
+            if(plan.uncommitted){say(p.yellow(`  ${plan.uncommitted} uncommitted change${plan.uncommitted===1?' is':'s are'} not part of it: only what is committed is published.`));}
+            // Publishing: the code leaves the machine and people are notified. Asked every time, in every mode.
+            const choice=await pick<'draft'|'ready'|'no'>({
+                title:`Push ${plan.branch} to origin and open the pull request?`,
+                choices:[
+                    {value:'draft',label:'Open it as a draft',hint:'not yet a request for review'},
+                    {value:'ready',label:'Open the pull request',hint:'reviewers are notified'},
+                    {value:'no',label:'Cancel',hint:'nothing is pushed'},
+                ],
+                footer:'enter to choose · esc cancels',
+            });
+            if(choice!=='draft'&&choice!=='ready'){say(p.gray('  Nothing was published.'));return;}
+            renderer.spinner.start('Pushing the branch and opening the pull request');
+            const published=await publishPullRequest(cwd,plan,choice==='draft').finally(()=>renderer.spinner.stop());
+            say(published.existed
+                ?`  ${p.green(SYMBOLS.check)} A pull request for ${plan.branch} was already open: the push went to it. ${hyperlink(published.url,published.url)}`
+                :`  ${p.green(SYMBOLS.check)} Opened ${choice==='draft'?'a draft pull request':'the pull request'}: ${hyperlink(published.url,published.url)}`);
+        };
+
+        /** The repository of this folder, looked up once: the background tasks /jobs lists are this repository's. */
+        let repoHere:string|undefined;
+        let repoLooked=false;
+        const samePath=(a:string,b:string):boolean=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
+        const jobsHere=async():Promise<Job[]>=>{
+            if(!repoLooked){repoHere=await repositoryRoot(opts.cwd);repoLooked=true;}
+            const root=repoHere;
+            return listJobs().filter(job=>job.worktree?!!root&&samePath(path.normalize(job.worktree.repoRoot),path.normalize(root)):samePath(path.normalize(job.cwd),path.normalize(opts.cwd))).slice(0,20);
+        };
+        const JOB_STATUS:Record<JobState['status'],string>={running:'working',waiting:'asks you',done:'done',failed:'failed',ended:'stopped'};
+        const jobMark=(state:JobState):string=>({running:p.accent('●'),waiting:p.yellow('?'),done:p.green(SYMBOLS.check),failed:p.red('✗'),ended:p.gray('·')})[state.status];
+
+        /** /jobs: the background tasks and jobs of this repository, and what to do with one. */
+        const jobsMenu=async():Promise<void>=>{
+            for(;;){
+                const states=(await jobsHere()).map(jobState);
+                if(!states.length){showFlash('no background tasks here: /background <task> starts one');return;}
+                const chosen=await pick<string>({title:'Background tasks',quiet:true,maxVisible:12,footer:'enter for what to do with one · esc when done',
+                    choices:states.map(s=>({value:s.job.id,label:`${jobMark(s)} ${truncate(s.job.task.replace(/\s+/g,' '),50)}`,
+                        hint:[s.job.id,JOB_STATUS[s.status],timeAgo(s.job.started),s.job.worktree?.branch,s.job.merged?'merged':undefined,s.ask?`asks: ${truncate(s.ask.description.split('\n')[0],40)}`:undefined].filter(Boolean).join(' · ')}))});
+                if(!chosen){return;}
+                const found=states.find(s=>s.job.id===chosen);
+                if(!found){return;}
+                const state=jobState(found.job);
+                const working=state.status==='running'||state.status==='waiting';
+                const task=state.job.worktree;
+                type Choice='answer'|'see'|'changes'|'merge'|'pr'|'reply'|'stop'|'discard'|'back';
+                const action=await pick<Choice>({title:`${truncate(state.job.task.split('\n')[0],60)} (${state.job.id})`,choices:[
+                    ...(state.ask?[{value:'answer' as Choice,label:'Answer what it asks',hint:truncate(state.ask.description.split('\n')[0],60)}]:[]),
+                    {value:'see',label:'See what it did',hint:'what it was asked, and answered'},
+                    ...(task?[{value:'changes' as Choice,label:'Review its changes',hint:'since it started, committed or not'}]:[]),
+                    ...(task&&!working?[{value:'merge' as Choice,label:`Merge it into ${branch||'this branch'}`,hint:state.job.merged?'merged already':'its branch, with what it left uncommitted'},
+                        {value:'pr' as Choice,label:'Open a pull request',hint:`push ${task.branch}`}]:[]),
+                    ...(!working&&state.job.flags?[{value:'reply' as Choice,label:'Reply',hint:'it goes on with its conversation'}]:[]),
+                    ...(working?[{value:'stop' as Choice,label:'Stop it'}]:[]),
+                    {value:'discard',label:'Discard it',hint:task?`its worktree and branch ${task.branch} go`:'it is forgotten'},
+                    {value:'back',label:'Back'}]});
+                try{
+                    if(action==='answer'&&state.ask){
+                        const answer=await pick<'yes'|'no'>({title:`${state.job.id} asks: ${truncate(state.ask.description.split('\n')[0],70)}`,
+                            choices:[{value:'yes',label:'Allow'},{value:'no',label:'Deny'}],footer:'enter to choose · esc leaves it waiting'});
+                        if(answer){
+                            answerAsk(state.job.id,state.ask,answer==='yes');
+                            say(answer==='yes'?`  ${p.green(SYMBOLS.check)} Allowed: ${truncate(state.ask.description.split('\n')[0],80)}`:`  ${p.yellow('✗')} Denied: ${truncate(state.ask.description.split('\n')[0],80)}`);
+                        }
+                    }else if(action==='see'){
+                        const lines=state.runs.flatMap((run,i)=>[
+                            ...(i?[{text:''},{text:`❯ ${run.asked}`,style:p.accent}]:[{text:run.asked,style:p.bold}]),
+                            {text:''},...(run.answer||(i===state.runs.length-1&&working?'(working on it)':'(no answer)')).split('\n').map(text=>({text}))]);
+                        openPager(plainText(`${p.accent('●')} ${p.bold(`Background task ${state.job.id}`)} ${p.gray(`· ${JOB_STATUS[state.status]}${task?` · ${task.branch}`:''}`)}`,lines));
+                        await viewClosed;
+                    }else if(action==='changes'){
+                        renderer.spinner.start('Reading its changes');
+                        const changes=await jobChanges(state.job).finally(()=>renderer.spinner.stop());
+                        if(!changes.files){say(p.gray(`  ${state.job.id} has changed nothing yet.`));}
+                        else{openPager(diffView(parseUnified(changes.patch),{paint:p,title:`Background task ${state.job.id} · ${task!.branch}`}));await viewClosed;}
+                    }else if(action==='merge'){
+                        const merged=await mergeJob(state.job);
+                        say(`  ${p.green(SYMBOLS.check)} Merged ${task!.branch} into ${merged.into}: ${merged.files} file${merged.files===1?'':'s'} ${p.gray('· discard it from /jobs once its worktree is no longer needed')}`);
+                        if(sessionSnapshot){void updateSessionStats();}
+                    }else if(action==='pr'){
+                        await openPullRequestFrom(await taskReadyToPublish(state.job));
+                    }else if(action==='reply'){
+                        const text=(await ask(p.gray('  Tell it: ')))?.trim();
+                        if(text){replyToJob(state.job,text);say(`  ${p.green(SYMBOLS.check)} ${state.job.id} goes on with your reply ${p.gray('· /jobs to follow it')}`);}
+                    }else if(action==='stop'){
+                        stopJob(state.job);
+                        say(`  ${p.green(SYMBOLS.check)} Stopped ${state.job.id}`);
+                    }else if(action==='discard'){
+                        const sure=await pick<'yes'|'no'>({title:`Discard ${state.job.id}${task?' and its work':''}?`,footer:'enter to choose · esc keeps it',
+                            choices:[{value:'yes',label:'Discard it',hint:task?`its worktree and branch ${task.branch} are removed`:'it is forgotten'},{value:'no',label:'Keep it'}]});
+                        if(sure==='yes'){await discardJob(state.job);say(`  ${p.green(SYMBOLS.check)} Discarded ${state.job.id}`);}
+                    }
+                }catch(error){renderer.spinner.stop();warn(pe.yellow('  '+(error instanceof GitHubError?githubProblem(error):(error as Error).message)));}
+                if(action!=='back'&&action!==undefined){return;}
+            }
+        };
+
+        /**
+         * The background tasks of this repository, looked at every two seconds: one that asks, ends or fails is said
+         * above the box (and notified, when notifications are on). A finished one is not read again until it runs again.
+         */
+        const jobsSeen=new Map<string,{signature:string;started:string}>();
+        const final=(status:JobState['status']):boolean=>status==='done'||status==='failed'||status==='ended';
+        const lookAtJobs=async():Promise<void>=>{
+            for(const job of await jobsHere()){
+                const seen=jobsSeen.get(job.id);
+                if(seen&&seen.started===job.started&&final(seen.signature.split(':')[0] as JobState['status'])){continue;}
+                const state=jobState(job);
+                const signature=`${state.status}:${state.ask?.seq??''}`;
+                jobsSeen.set(job.id,{signature,started:job.started});
+                // A task seen for the first time (one that was there when the chat opened): what it is now is no news.
+                // Those /background starts are known from their start, so their end is said.
+                if(!seen||seen.signature===signature){continue;}
+                const what=truncate(job.task.split('\n')[0].replace(/\s+/g,' '),50);
+                const line=state.status==='waiting'&&state.ask?`  ${p.yellow('?')} Background task ${p.bold(job.id)} asks: ${truncate(state.ask.description.split('\n')[0],80)} ${p.gray('· /jobs to answer')}`
+                    :state.status==='done'?`  ${p.green(SYMBOLS.check)} Background task ${p.bold(job.id)} is done: ${what} ${p.gray(`· /jobs to see it${job.worktree?', review and merge its work':''}`)}`
+                    :final(state.status)?`  ${p.red('✗')} Background task ${p.bold(job.id)} ${state.status==='failed'?'failed':'stopped'}: ${what} ${p.gray('· /jobs')}`:undefined;
+                if(!line){continue;}
+                footer.above(fitted(line)+'\n');
+                notify(`Codico: a background task ${state.status==='waiting'?'asks you':state.status==='done'?'is done':'failed'}`,state.ask?.description.split('\n')[0]??what);
+            }
+        };
+        // Never awaited here: the chat does not wait for git or the disk before it reads what is typed.
+        let watchingJobs:NodeJS.Timeout|undefined;
+        if(interactive){
+            watchingJobs=setInterval(()=>{void lookAtJobs().catch(()=>undefined);},2000);
+            watchingJobs.unref();
+        }
+
         /** /agents and ctrl+g: the agents, and what to do with one. */
         const agentsMenu=async():Promise<void>=>{
             let index=0;
@@ -3031,31 +3221,7 @@ export async function main(argv:string[]):Promise<number> {
                         say(`  ${p.green(SYMBOLS.check)} Pull request #${summary.number} · ${summary.title} ${p.gray(`· ${summary.state} · ${summary.files.length} file${summary.files.length===1?'':'s'} · will be shared with your next message`)}`);
                         say(p.gray(`    ${hyperlink(summary.url,summary.url)}`));
                     }else if(action==='create'){
-                        renderer.spinner.start('Preparing the pull request');
-                        const plan=await planPullRequest(opts.cwd);
-                        renderer.spinner.stop();
-                        say(`  ${p.bold(`Pull request on ${plan.repo.owner}/${plan.repo.repo}`)}: ${plan.branch} → ${plan.base}`);
-                        say(`  ${plan.title}`);
-                        say(p.gray(`  ${plan.commits} commit${plan.commits===1?'':'s'}`));
-                        for(const line of plan.stat.split('\n')){say(p.gray('  '+line.trim()));}
-                        if(plan.uncommitted){say(p.yellow(`  ${plan.uncommitted} uncommitted change${plan.uncommitted===1?' is':'s are'} not part of it: only what is committed is published.`));}
-                        // Publishing: the code leaves the machine and people are notified. Asked every time, in every mode.
-                        const choice=await pick<'draft'|'ready'|'no'>({
-                            title:`Push ${plan.branch} to origin and open the pull request?`,
-                            choices:[
-                                {value:'draft',label:'Open it as a draft',hint:'not yet a request for review'},
-                                {value:'ready',label:'Open the pull request',hint:'reviewers are notified'},
-                                {value:'no',label:'Cancel',hint:'nothing is pushed'},
-                            ],
-                            footer:'enter to choose · esc cancels',
-                        });
-                        if(choice!=='draft'&&choice!=='ready'){say(p.gray('  Nothing was published.'));continue;}
-                        renderer.spinner.start('Pushing the branch and opening the pull request');
-                        const published=await publishPullRequest(opts.cwd,plan,choice==='draft');
-                        renderer.spinner.stop();
-                        say(published.existed
-                            ?`  ${p.green(SYMBOLS.check)} A pull request for ${plan.branch} was already open: the push went to it. ${hyperlink(published.url,published.url)}`
-                            :`  ${p.green(SYMBOLS.check)} Opened ${choice==='draft'?'a draft pull request':'the pull request'}: ${hyperlink(published.url,published.url)}`);
+                        await openPullRequestFrom(opts.cwd);
                     }else{
                         renderer.spinner.start('Reading the review comments');
                         const found=await reviewCommentsTask(opts.cwd);
@@ -3508,6 +3674,27 @@ export async function main(argv:string[]):Promise<number> {
                 continue;
             }
             if(command==='/agents'){await agentsMenu();continue;}
+            if(command==='/jobs'){await jobsMenu();continue;}
+            if(command==='/background'){
+                if(!rest){warn(pe.yellow('  Usage: /background <task> · Codico works on it in a git worktree and branch of its own while you go on here'));continue;}
+                const noSandbox=await sandboxMissing();
+                const mode=await pick<'commands'|'auto'|'all'>({title:'What may it do without asking you?',footer:'enter to choose · esc cancels',choices:[
+                    {value:'commands',label:'Edit files; ask before commands',hint:'recommended · its questions come to /jobs'},
+                    {value:'auto',label:'Edit and run commands without asking',hint:noSandbox?'with your account\'s rights: no sandbox here':'commands in the sandbox'},
+                    {value:'all',label:'Ask before everything',hint:'its questions come to /jobs'},
+                ]});
+                if(!mode){continue;}
+                // Its own run of Codico, with this session's model, in a worktree and branch made here.
+                const flags=['--model',currentModel(),...(opts.effortExplicit?['--effort',opts.effort]:[]),...(opts.ollamaUrlExplicit?['--ollama-url',opts.ollamaUrl]:[]),
+                    ...(mode==='auto'?['--auto']:['--allow-edits','--allow-commands']),...(opts.allowWeb?['--allow-web']:[]),...(opts.allowHooks?['--allow-hooks']:[])];
+                renderer.spinner.start('Making its worktree');
+                const started=await startTask({task:rest,cwd:opts.cwd,args:['agent',...flags],flags,input:rest,asks:mode==='auto'?undefined:mode}).finally(()=>renderer.spinner.stop());
+                if('error' in started){warn(pe.yellow('  '+started.error));continue;}
+                jobsSeen.set(started.job.id,{signature:'running:',started:started.job.started});
+                say(`  ${p.green(SYMBOLS.check)} Background task ${p.bold(started.job.id)} started on ${started.job.worktree!.branch} ${p.gray('· it works in a worktree of its own, your files here stay as they are · /jobs to follow it')}`);
+                if(started.uncommitted){say(p.yellow(`  ${started.uncommitted} uncommitted change${started.uncommitted===1?' is':'s are'} not part of it: it starts from the last commit.`));}
+                continue;
+            }
             if(command==='/models'){await modelsMenu();continue;}
             if(command==='/plan'||command==='/review'){
                 if(!rest){warn(pe.yellow(`  Usage: ${command} <task>`+(command==='/plan'?' · /plan run [file] carries out a saved plan':'')));continue;}
@@ -3528,6 +3715,7 @@ export async function main(argv:string[]):Promise<number> {
             if(opts.plan){await planFlow(prompt);continue;}
             await converse(await run(prompt));
         }
+        if(watchingJobs){clearInterval(watchingJobs);}
         await endTeam();
         releaseTerminal();
         stdout.write(p.gray(session?`\n  Session saved · resume with: codico --continue\n`:'\n'));
