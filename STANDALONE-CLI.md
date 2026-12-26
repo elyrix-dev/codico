@@ -247,6 +247,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/agents` | The agents: what each does, its changes, a message, stop, bring its work in (Ctrl+G) |
 | `/background <task>` | Hand a task to Codico in a git worktree and branch of its own, and keep working (see [Background tasks](#background-tasks-jobs-and-schedules)) |
 | `/jobs` | The background tasks: answer what one asks, see what it did, review, merge, open a pull request, reply, stop, discard |
+| `/repos [add\|remove]` | The repositories a team works across, in dependency order; add one or take one out |
 | `/models` | A model for each kind of work, and what happens when a model fails |
 | `/diff [last\|git] [paths] [--print\|--editor]` | What changed in the files: in this conversation, in the last request, or uncommitted in git. Opens in full screen; `--print` puts it in the transcript, `--editor` opens the files side by side in VS Code |
 | `/find [words]` | Search the conversation, and move through it |
@@ -350,6 +351,23 @@ agent has a role: **developer**, **tester**, **writer**, **explorer** (reads and
 `codico config set team auto`, Codico may start agents without `/team` when a task has parts that can be done at the
 same time. `codico agent --team "<task>"` does the same in a script; with `--json`, an `agent` line says how each ended.
 Agents need git to be installed.
+
+**Across repositories.** A team can change several repositories at once: a backend, the SDK it uses, a frontend.
+They are the project's own, those listed in `codico.repositories` of the project's `.vscode/settings.json` (as the VS
+Code extension reads them: `["../sdk", "../frontend"]`), and those added with **`/repos add ../sdk`** (`/repos` lists
+them, `/repos remove <name>` takes one out). The lead is told their names and the order changes go in, read from their
+manifests (`package.json` with its workspace packages, `go.mod`, `pyproject.toml`): a repository whose package another
+uses comes first.
+
+- An agent started with `repo: sdk` works in a copy of that repository, and its work is brought into that repository.
+- **Integrated tests.** `integrate` makes a fresh copy of every repository as it is now, side by side in one folder
+  (so that `../sdk` between them resolves as it does on disk), brings each agent's work into the copy of its repository
+  (one that conflicts is left out, and said), and runs the test command there, asked like any command. The
+  repositories themselves stay as they are.
+- **Linked pull requests.** `publish` puts each agent's work on a branch of its repository, made from its last commit,
+  pushes it, and opens a draft pull request, the dependency first. Each pull request then lists all of them in merge
+  order and says what it depends on. It shows the plan first (which branches, which repositories, in which order) and
+  asks every time, in every mode. One agent per repository is published; the checkouts stay as they are.
 
 ### One-shot runs and scripts
 

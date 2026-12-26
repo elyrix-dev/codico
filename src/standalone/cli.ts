@@ -44,7 +44,10 @@ import { askThroughJob, jobChanges, jobsCommand, jobState, Job, JobState, listJo
 import { updateCommand } from './commands/update';
 import { prCommand } from './commands/pr';
 import { automateCommand, AUTOMATE_HELP } from './commands/automate';
-import { GitHubError, planPullRequest, publishPullRequest, pullRequestContext, reviewCommentsTask, searchGitHub } from './github';
+import { GitHubError, planPullRequest, publishPullRequest, pullRequestContext, repositoryGitHub, reviewCommentsTask, searchGitHub } from './github';
+import { NodeWorkspace } from './nodeWorkspace';
+import { describe as describeRepositories } from '../crossRepo';
+import { dependencyOrder, repositoriesSection } from '../repositories';
 import { codicoHome } from './projectContext';
 import { Checkpoints } from './checkpoints';
 import { CliHooks } from './hooks';
@@ -58,7 +61,7 @@ import { ACTIONS, Action, Keymap, keyName, keyProblem } from './tui/keymap';
 import { THEMES, Theme, backgroundFrom, backgroundFromEnv, currentTheme, setAccent, setTheme, themeById } from './tui/theme';
 import { keyColumns, welcome, welcomeName } from './tui/welcome';
 import { PanelAgent, PanelFacts, Sidebar, agentLine, duration, overview, panelSections } from './tui/sidebar';
-import { AGENT_ROLES, Agent, AgentRole, TEAM_DEFINITION, Team, agentSeconds, isBusy, leadPrompt, whose } from './agents';
+import { AGENT_ROLES, Agent, AgentRole, Repository, TEAM_DEFINITION, Team, agentSeconds, isBusy, leadPrompt, teamRepositories, whose } from './agents';
 import { MIN_COLUMNS_FOR_PANEL, panelWidth, setPanelShare, shareAt } from './tui/fullScreen';
 import { readSecret } from './tui/secret';
 import { Question, lastQuestion, questionsAsText } from '../clarify';
@@ -158,7 +161,7 @@ export const HELP = [
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /verbose',
 '  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
-'  /pr [create|comments] /github <words> /background <task> /jobs',
+'  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove]',
 '',
 'Project instructions: AGENTS.md, .codico/instructions.md and .codico/agents|skills.',
 'MCP startup and calls require approval, independent of file/shell permissions.',
@@ -439,6 +442,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/github',description:'Search this repository\'s issues and pull requests on GitHub; the results join your next message',arg:'Search GitHub for what?'},
     {name:'/background',description:'Hand a task to Codico in a git worktree and branch of its own, and go on here',arg:'What should it do in the background?'},
     {name:'/jobs',description:'Background tasks: what each did, its changes, merge, pull request, reply, answer, stop, discard'},
+    {name:'/repos',description:'The repositories a team works across (/repos add <folder>, /repos remove <name>)'},
     {name:'/rewind',description:'Go back to before an earlier request: files, conversation or both (esc esc)'},
     {name:'/timeline',description:'What each request did and how long each step took; go back to one (r)'},
     {name:'/permissions',description:'Choose what Codico may do without asking'},
@@ -1389,9 +1393,52 @@ export async function main(argv:string[]):Promise<number> {
             const choices=(await modelChoices(model,opts.ollamaUrl)).filter(choice=>isModel(choice.value)&&choice.value!==model);
             return await pick({title:'Go on with which model?',choices:arrangeModels(choices,config.favoriteModels??[],[]),maxVisible:12,filter:true})||undefined;
         };
+        /**
+         * The repositories a team works across (the project's, codico.repositories, /repos) and what the lead is told
+         * of them: looked up in the background, never awaited where the chat reads what is typed.
+         */
+        let teamRepos:Repository[]=[];
+        let teamReposSection='';
+        const lookUpRepositories=async():Promise<void>=>{
+            teamRepos=await teamRepositories(opts.cwd,workspaceSettings(opts.cwd).repositories??[]);
+            const info=describeRepositories(teamRepos);
+            teamReposSection=teamRepos.length>1?repositoriesSection(info,dependencyOrder(info)):'';
+        };
+        const reposLooked=lookUpRepositories().catch(()=>undefined);
+        if(!interactive){await reposLooked;}
+        /** The checkpoint stores of the other repositories, made as agents need them. */
+        const repoCheckpoints=new Map<string,Checkpoints>();
         const team:Team=new Team({
             checkpoints,folder:path.join(codicoHome(),'agents'),
             most:()=>config.maxAgents??4,
+            repositories:()=>teamRepos,
+            checkpointsFor:root=>{
+                if(path.resolve(root)===path.resolve(checkpoints.cwd)){return checkpoints;}
+                let store=repoCheckpoints.get(root);
+                if(!store){store=new Checkpoints(root);repoCheckpoints.set(root,store);}
+                return store;
+            },
+            // The integrated tests run as any command: asked, and in the sandbox when nobody approved them.
+            runCommand:async(command,cwd,signal)=>{
+                const space=new NodeWorkspace(cwd,'all',async()=>true,(kind,description,request)=>review(kind,description,request));
+                space.sandbox=agent!.workspace.sandbox;
+                space.commandTimeoutMs=agent!.workspace.commandTimeoutMs;
+                const text=await space.execute({type:'run_terminal',command},signal);
+                if(/^Denied:/.test(text)){return {exitCode:null,output:text,declined:true};}
+                const code=/^Exit code: (-?\d+)/.exec(text);
+                return {exitCode:code?Number(code[1]):null,output:text.replace(/^Exit code: [^\n]*\n/,'')};
+            },
+            github:root=>repositoryGitHub(root),
+            // Publishing: the code leaves the machine and people are notified. Asked every time, in every mode.
+            approvePublish:async plan=>{
+                if(!interactive||!stdin.isTTY){return false;}
+                renderer.spinner.stop();
+                for(const line of plan.split('\n')){say(`  ${line}`);}
+                const choice=await pick<'yes'|'no'>({title:'Publish the team\'s work on GitHub?',footer:'enter to choose · esc declines',
+                    choices:[{value:'yes',label:'Push the branches and open the pull requests',hint:'as drafts'},{value:'no',label:'Not now',hint:'nothing is pushed'}]});
+                if(running&&!running.signal.aborted){renderer.spinner.start('Running');}
+                return choice==='yes';
+            },
             model:role=>modelFor(role),
             runner:(member,folder,onEvent)=>{
                 const writes=AGENT_ROLES[member.role].writes;
@@ -1425,8 +1472,9 @@ export async function main(argv:string[]):Promise<number> {
                 }
                 return {approved:answer==='y'||answer==='a'};
             },
-            allowed:file=>agent!.workspace.resolve(file),
-            brought:()=>{turnChanges++;files.current?.refresh();},
+            // Another repository's files are checked by its own rules (.codicoignore, secrets, .git).
+            allowed:(file,root)=>root?new NodeWorkspace(root,'read').resolve(file):agent!.workspace.resolve(file),
+            brought:(_names,root)=>{if(root){return;}turnChanges++;files.current?.refresh();},
             changed:()=>footer.render(),
             say:(member,what)=>{
                 if(what==='started'||member.helper){return;}
@@ -1456,7 +1504,7 @@ export async function main(argv:string[]):Promise<number> {
                 maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,mcp,browser,web,desktop,apps,debugging,onEvent:event,
                 extraInstructions:opts.system,compaction:opts.compaction,canAsk:interactive,commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,
-                team:leading()?{definition:TEAM_DEFINITION,prompt:leadPrompt(config.maxAgents??4),run:(tool,signal)=>team.run(tool,signal),unfinished:()=>team.unfinished(),nudge:()=>team.nudge()}:undefined,
+                team:leading()?{definition:TEAM_DEFINITION,prompt:leadPrompt(config.maxAgents??4)+(teamReposSection?`\n\n${teamReposSection}`:''),run:(tool,signal)=>team.run(tool,signal),unfinished:()=>team.unfinished(),nudge:()=>team.nudge()}:undefined,
                 onHelper:task=>team.helper(task),
                 summaryModel:config.summaryModel,onModelFailure:modelFailure,
             });
@@ -3675,6 +3723,31 @@ export async function main(argv:string[]):Promise<number> {
             }
             if(command==='/agents'){await agentsMenu();continue;}
             if(command==='/jobs'){await jobsMenu();continue;}
+            if(command==='/repos'){
+                // The repositories a team works across: this one, codico.repositories of .vscode/settings.json, and those added here.
+                const [action,...words]=restWords;
+                const value=words.join(' ').trim();
+                const added=workspaceSettings(opts.cwd).repositories??[];
+                if(action==='add'&&value){
+                    const root=await repositoryRoot(path.resolve(opts.cwd,value.replace(/^~(?=$|[\\/])/,os.homedir())));
+                    if(!root){warn(pe.yellow(`  ${value} is not in a git repository.`));continue;}
+                    updateWorkspaceSettings(opts.cwd,{repositories:[...added.filter(entry=>path.resolve(entry)!==path.resolve(root)),root]});
+                }else if(action==='remove'&&value){
+                    const named=teamRepos.find(repo=>repo.name===value.toLowerCase());
+                    const target=path.resolve(named?.root??path.resolve(opts.cwd,value));
+                    const kept=added.filter(entry=>path.resolve(entry)!==target);
+                    if(kept.length===added.length){warn(pe.yellow(`  ${value} was not added with /repos${named?' (codico.repositories in .vscode/settings.json lists it)':''}.`));continue;}
+                    updateWorkspaceSettings(opts.cwd,{repositories:kept});
+                }else if(action){warn(pe.yellow('  /repos lists the repositories a team works across; /repos add <folder> adds one, /repos remove <name> takes it out.'));continue;}
+                await lookUpRepositories().catch(()=>undefined);
+                if(teamRepos.length<2){say(p.gray(`  A team works in ${teamRepos.length?'this repository':'this folder'} only. /repos add ../sdk lets it work across another one too.`));continue;}
+                const info=describeRepositories(teamRepos);
+                const order=dependencyOrder(info);
+                say(`  ${p.bold('A team works across')} ${teamRepos.length} repositories ${p.gray('· /team <task> leads one')}`);
+                for(const repo of teamRepos){say(`    ${p.accent(repo.name.padEnd(16))} ${p.gray(tildify(repo.root))}`);}
+                say(p.gray(`  In dependency order: ${order.order.join(' → ')}${order.edges.length?` (${order.edges.map(edge=>`${edge.from} uses ${edge.via}`).join('; ')})`:''}`));
+                continue;
+            }
             if(command==='/background'){
                 if(!rest){warn(pe.yellow('  Usage: /background <task> · Codico works on it in a git worktree and branch of its own while you go on here'));continue;}
                 const noSandbox=await sandboxMissing();

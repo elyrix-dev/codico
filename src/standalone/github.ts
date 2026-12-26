@@ -99,6 +99,48 @@ async function openPullRequest(api: GitHubApi, token: string, repo: Repo, branch
     return pull?.number ? pull : undefined;
 }
 
+/** What publishing work needs of one repository on GitHub (a team's, across repositories). */
+export interface RepositoryGitHub {
+    /** owner/repo */
+    slug: string;
+    defaultBranch(): Promise<string | undefined>;
+    /** The open pull request of a branch, if there is one. */
+    openPull(branch: string): Promise<{ number: number; url: string } | undefined>;
+    createPull(input: { title: string; body: string; head: string; base: string; draft: boolean }): Promise<{ number: number; url: string } | { error: string }>;
+    updatePull(number: number, body: string): Promise<boolean>;
+}
+
+/** GitHub for a repository: its "origin" as configured, and the token. */
+export async function repositoryGitHub(root: string, options: GitHubOptions = {}): Promise<RepositoryGitHub | { error: string }> {
+    const remote = await git(root, ['config', '--get', 'remote.origin.url'], 10_000);
+    const repo = remote.ok ? parseGitHubRemote(remote.stdout) : undefined;
+    if (!repo) { return { error: 'its "origin" remote is not on github.com' }; }
+    const api = options.api ?? GITHUB;
+    let token: string;
+    try { token = await tokenFor(options); } catch (error) { return { error: (error as Error).message }; }
+    const base = `/repos/${repo.owner}/${repo.repo}`;
+    const request = (method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown): Promise<ApiAnswer> =>
+        githubRequest(api, method, path, token, body).catch((error: Error) => ({ status: 0, json: { message: error.message } }));
+    return {
+        slug: `${repo.owner}/${repo.repo}`,
+        defaultBranch: async () => {
+            const answer = await request('GET', base);
+            const named = (answer.json as { default_branch?: unknown } | null)?.default_branch;
+            return answer.status === 200 && typeof named === 'string' ? named : undefined;
+        },
+        openPull: async branch => {
+            const pull = await openPullRequest(api, token, repo, branch).catch(() => undefined);
+            return pull?.number && pull.html_url ? { number: pull.number, url: pull.html_url } : undefined;
+        },
+        createPull: async input => {
+            const answer = await request('POST', `${base}/pulls`, input);
+            const made = answer.json as { number?: number; html_url?: string } | null;
+            return answer.status === 201 && made?.number && made.html_url ? { number: made.number, url: made.html_url } : { error: apiMessage(answer) };
+        },
+        updatePull: async (number, body) => (await request('PATCH', `${base}/pulls/${number}`, { body })).status === 200,
+    };
+}
+
 /** The pull request of the branch checked out: what it is, with `text` to give the model (quoted outside text). */
 export interface PullRequestContext { branch: string; summary: PrSummary; text: string }
 

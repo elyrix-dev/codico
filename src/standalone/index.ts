@@ -40,7 +40,7 @@ export { ProjectCopy } from './projectCopy';
 export { commandBox, sandboxMissing } from './sandbox';
 export { LanguageServers, LanguageServer, SERVERS, findProgram, applyEdits, serverPrograms, confinedLaunch, plainLaunch } from './lsp';
 export { reviewFindings } from './agent';
-export { Team, TEAM_DEFINITION, leadPrompt, AGENT_ROLES, agentSeconds, isBusy } from './agents';
+export { Team, TEAM_DEFINITION, leadPrompt, AGENT_ROLES, agentSeconds, isBusy, teamRepositories } from './agents';
 export { cronMatches, startJob, startTask, jobsCommand, jobState, listJobs, jobChanges, mergeJob, discardJob, replyToJob, askThroughJob, pendingAsk, answerAsk } from './commands/jobs';
 export { parseRule, codicoHome } from './projectContext';
 export { historyCommand, sessionHtml, readableTurns } from './commands/history';
@@ -51,7 +51,7 @@ export { automateCommand, cliRunner, defaultStateDir } from './commands/automate
 export { CliDebugger, parseJsonc, launchFromConfiguration } from './debugger';
 export { NodeRun, PythonRun, findPython, scriptRegex, cdpCondition, showValue, shellQuote, NODE_BOOT } from './debugSessions';
 export { WebSocketClient } from './websocket';
-export { githubToken, repositoryOf, pullRequestContext, planPullRequest, publishPullRequest, reviewCommentsTask, searchGitHub, GitHubError, NO_TOKEN } from './github';
+export { githubToken, repositoryOf, repositoryGitHub, pullRequestContext, planPullRequest, publishPullRequest, reviewCommentsTask, searchGitHub, GitHubError, NO_TOKEN } from './github';
 export { CliHooks } from './hooks';
 export { typedRequests } from './sessions';
 export { summarize } from './sessions';

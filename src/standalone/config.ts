@@ -256,6 +256,8 @@ export interface WorkspaceSettings {
     commands?: string[];
     /** MCP servers turned off with /mcp. */
     disabledMcp?: string[];
+    /** Other git repositories a team works in with this one (/repos): their folders. */
+    repositories?: string[];
     updatedAt?: string;
 }
 
