@@ -22,6 +22,7 @@ import { StdioMcp, loadMcpConfig } from './mcp';
 import { CliBrowser } from './browser';
 import { CliDesktop } from './desktop';
 import { AppRunner } from '../appRunner';
+import { CliDebugger } from './debugger';
 import { CliWeb } from './web';
 import { PLAN_PROMPT, REVIEW_PROMPT } from '../agentPrompts';
 import { CONFIG_KEYS, UserConfig, configFile, firstTime, loadUserConfig, setUserConfig, workspaceMode, rememberWorkspaceMode, workspaceSettings, updateWorkspaceSettings } from './config';
@@ -1201,6 +1202,8 @@ export async function main(argv:string[]):Promise<number> {
     const webChoice=()=>({engine:config.webSearch??'auto',searxngUrl:config.searxngUrl});
     /** Dev servers started with the app tool: one for the session, whichever agent started them. */
     const apps=new AppRunner();
+    /** The debug tool's runs and breakpoints: one for the session, so that a new mode keeps them. */
+    const debugging=new CliDebugger(opts.cwd);
     let web:CliWeb|undefined;
     let mcp:StdioMcp|undefined;
     let session:SavedSession|undefined;
@@ -1400,7 +1403,7 @@ export async function main(argv:string[]):Promise<number> {
         const makeAgent=(history:ChatMessage[]):StandaloneAgent=>{
             const instance=new StandaloneAgent({
                 cwd:opts.cwd,model:currentModel(),permissions:opts.permissions,approve,review,
-                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,mcp,browser,web,desktop,apps,onEvent:event,
+                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,mcp,browser,web,desktop,apps,debugging,onEvent:event,
                 extraInstructions:opts.system,compaction:opts.compaction,canAsk:interactive,commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,
                 team:leading()?{definition:TEAM_DEFINITION,prompt:leadPrompt(config.maxAgents??4),run:(tool,signal)=>team.run(tool,signal),unfinished:()=>team.unfinished(),nudge:()=>team.nudge()}:undefined,
@@ -3545,6 +3548,7 @@ export async function main(argv:string[]):Promise<number> {
         await browser?.close();
         desktop?.stopAll();
         apps.stop();
+        await debugging.stop();
         terminal.close();
     }
 }

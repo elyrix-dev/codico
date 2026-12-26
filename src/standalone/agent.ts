@@ -28,6 +28,8 @@ import { computeLineDiff } from '../lineDiff';
 import { findMentions } from './tui/input';
 import { failoverReason } from './models';
 import { SandboxChoice, commandBox } from './sandbox';
+import { CliDebugger } from './debugger';
+import { debugLabel } from '../debugTools';
 import { LanguageServer, LanguageServers } from './lsp';
 import { AppRunner } from '../appRunner';
 import type { DesktopTool, LspTool } from '../toolParser';
@@ -86,6 +88,7 @@ function cliDefinition(tool: NativeToolDefinition): NativeToolDefinition {
     if (tool.name === 'browser_screenshot') { return BROWSER_SCREENSHOT_DEFINITION; }
     if (tool.name === 'app') { return { ...tool, description: APP_DESCRIPTION }; }
     if (tool.name === 'browser_expect') { return { ...tool, description: BROWSER_EXPECT_CLI }; }
+    if (tool.name === 'debug') { return { ...tool, description: `${tool.description} ${DEBUG_CLI}` }; }
     if (tool.name === 'browser_navigate' || tool.name === 'browser_click' || tool.name === 'browser_type') {
         const schema = tool.inputSchema as { properties?: Record<string, unknown> };
         return { ...tool, inputSchema: { ...schema, properties: { ...schema.properties, dialog: DIALOG_PROPERTY } } as NativeToolDefinition['inputSchema'] };
@@ -99,6 +102,8 @@ const APP_DESCRIPTION = 'Start the project\'s app (a dev server) in the backgrou
 const BROWSER_EXPECT_CLI = 'Check the current browser page; Codico runs the check itself, waiting up to timeout_ms (5000) for the page to update after a step. '
     + 'With selector and text: the element shows the text (or its field holds it). With text alone: the page shows it. With selector and state: visible, hidden, exists or absent. '
     + 'Errors the page reported (console errors, uncaught exceptions) are given with the result. A passing check counts as verifying the change.';
+const DEBUG_CLI = 'Here it debugs Node.js (JavaScript, and TypeScript that Node runs itself) and Python (with debugpy installed); '
+    + 'a program is a file of the workspace, and a command runs in its folder.';
 const DIALOG_PROPERTY = { description: 'The answer to a dialog this step opens: text answers a prompt(), true accepts a confirm(), false dismisses it. Without it, a prompt or confirm is dismissed and you are told what it asked.', anyOf: [{ type: 'string' }, { type: 'boolean' }] };
 
 /** The CLI's screenshot: also a comparison with a saved look of the page (browser.ts). */
@@ -340,6 +345,8 @@ export interface StandaloneConfig {
     browser?: CliBrowser;
     /** Apps started with the app tool, shared by the agents of a session (default: the agent's own). */
     apps?: AppRunner;
+    /** The debugger of the debug tool, shared by the agents of a session (default: the agent's own). */
+    debugging?: CliDebugger;
     /** Other applications' windows, read and acted on (--allow-desktop): the desktop tool. */
     desktop?: { run(tool: DesktopTool, signal: AbortSignal): Promise<string> };
     web?: CliWeb;
@@ -473,6 +480,7 @@ export class StandaloneAgent {
         this.budget = config.budget;
         this.autoReview = config.autoReview;
         if (config.apps) { this.workspace.apps = config.apps; }
+        if (config.debugging) { this.workspace.debugging = config.debugging; }
         this.workspace.onApp = origin => this.config.browser?.allowOrigin(origin);
         if (config.sandbox && config.sandbox.setting !== 'off') { const choice = config.sandbox; this.workspace.sandbox = attended => commandBox(choice, this.workspace.cwd, attended); }
     }
@@ -531,6 +539,8 @@ export class StandaloneAgent {
         } else {
             // A dev server that keeps running, to be checked in the browser (run_terminal waits for a command to end).
             tools.add('app');
+            // The program or the tests under the debugger: runtime state instead of guesses from the source.
+            tools.add('debug');
         }
         if (this.config.allowDelegation === false) { tools.delete('delegate'); }
         if (this.config.team) { tools.add('team'); }
@@ -1242,6 +1252,7 @@ export function toolArgument(tool: ToolCall): string {
     if (tool.type === 'team') { return tool.action === 'start' ? `start ${teamLabel({ ...tool, name: tool.name ?? tool.role ?? tool.roleName })}` : tool.action === 'wait' ? `wait${tool.workers?.length ? ` for ${tool.workers.join(', ')}` : ''}` : teamLabel(tool); }
     if (tool.type === 'search_files') { return tool.pattern + (tool.glob ? ` in ${tool.glob}` : ''); }
     if (tool.type === 'app') { return `${tool.action}${tool.action === 'start' && tool.url ? ` ${tool.url}` : ''}`; }
+    if (tool.type === 'debug') { return debugLabel(tool); }
     if (tool.type === 'browser_expect') { return tool.selector ? `${tool.selector}${tool.text !== undefined ? ` "${tool.text.slice(0, 60)}"` : tool.state ? ` ${tool.state}` : ''}` : `"${(tool.text ?? '').slice(0, 60)}"`; }
     if (tool.type === 'desktop') { return tool.action === 'open' ? `open ${tool.command ?? ''}` : `${tool.action}${tool.element ? ` ${tool.element}` : ''}${tool.text !== undefined ? ` "${tool.text.slice(0, 60)}"` : ''}${tool.window ? ` · ${tool.window}` : ''}`; }
     if (tool.type === 'lsp') { return `${tool.action}${tool.symbol ? ` ${tool.symbol}` : ''}${tool.newName ? ` → ${tool.newName}` : ''} · ${tool.file}${tool.line ? `:${tool.line}` : ''}`; }

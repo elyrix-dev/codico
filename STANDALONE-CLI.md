@@ -652,6 +652,31 @@ the servers it finds and says how to install one for the languages of the projec
 `npm install -g typescript`, whose version 7 serves editors itself, or `npm install -g @vtsls/language-server`);
 `/status` shows which run. The SDK takes them as `languageServers: new LanguageServers(folder, permit)`.
 
+### The debugger
+
+With commands allowed (Agent or Auto), Codico can debug instead of guessing from the source: it runs the program or
+the tests under the debugger, stops where they fail, and reads the call stack and the variables with their values.
+
+- **What it starts:** a program of the workspace (`.js`, `.mjs`, `.cjs`, and `.ts` that Node runs itself, with
+  Node; `.py` with debugpy); a command such as `npm test` or `node --test`, every Node process of which is debugged,
+  the test runner's included; or a configuration of `.vscode/launch.json`, by name (`node`, `node-terminal`, and
+  `python` or `debugpy` ones; `${workspaceFolder}` and `${env:…}` are filled in).
+- **Where it stops:** at breakpoints, which can have a condition or write a message instead of stopping (`{expression}`
+  in it is evaluated). By default it also stops where an exception is thrown, including a failing assertion that the
+  test runner catches. It stops at the program's own line, and exceptions thrown and caught inside Node or a package
+  do not stop it. Each stop is reported with its reason, the source around the line, the call stack, the variables and
+  the program's recent output.
+- **From there,** Codico continues, steps (over, into, out), pauses, evaluates an expression where it stopped, runs
+  the same thing again after a fix with the same breakpoints, or stops it.
+- **What asks:** starting a program asks like a command; in Auto mode it does not, and the program runs in the sandbox
+  where there is one. An expression that only reads runs without asking; one that could change the program's state
+  asks, and Node itself refuses side effects in what only looks like a read.
+
+Node is debugged through its own inspector: each Node process of the run opens it on a free port of this machine and
+waits for the debugger before its first line, so nothing is downloaded and breakpoints are in force from the start.
+Python needs debugpy (`python -m pip install debugpy`); `CODICO_PYTHON` names the Python to use. A run ends when
+Codico does.
+
 ### A review of each change
 
 A request that changed code ends with a review (`codico config set autoReview off` turns it off). The reviewer model
@@ -745,9 +770,9 @@ to opt out. External tools and MCP subprocesses execute with the current user's 
 All potentially mutating actions require an explicit opt-in and approval, except that `--yes` bypasses
 individual approvals for enabled tools; do not use it on untrusted workspaces or hosts.
 
-**Remaining gaps:** The standalone CLI does not replicate VS Code's interactive debugger. Definitions, references, hover and renames
-come from a language server where one is installed ([Language servers](#language-servers)); without one, `lsp_symbol`
-falls back to a lexical search. Therefore, this is not complete VS Code feature parity.
+**Remaining gaps:** Definitions, references, hover and renames come from a language server where one is installed
+([Language servers](#language-servers)); without one, `lsp_symbol` falls back to a lexical search. Therefore, this is
+not complete VS Code feature parity.
 
 For browser automation, private-network and localhost navigation are disabled by default. Pass `--allow-browser --browser-local` only for trusted local development servers; browser interactions still require approval.
 

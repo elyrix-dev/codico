@@ -1,5 +1,6 @@
 /** Portable Node.js workspace tools used by Codico outside the VS Code extension host. */
 import { AppRunner } from '../appRunner';
+import { CliDebugger } from './debugger';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -169,6 +170,8 @@ export class NodeWorkspace {
     sandbox?: (attended: boolean) => Promise<ConfinedCommand>;
     /** Apps started to be checked in the browser (the app tool): they keep running until stopped or Codico ends. */
     apps: AppRunner = new AppRunner();
+    /** The program or the tests under the debugger (the debug tool): made at its first use unless the session gives one. */
+    debugging?: CliDebugger;
     /** An app answers at this origin: the browser may open it. */
     onApp?: (origin: string) => void;
     readonly cwd: string;
@@ -582,6 +585,23 @@ export class NodeWorkspace {
                 const started = await this.apps.start({ command, url: tool.url ?? '', cwd: this.cwd, timeoutMs: Math.min(tool.timeoutSeconds ?? 90, 300) * 1000, signal, wrap: box?.wrap, ends: 'when Codico ends' });
                 if (started.origin) { this.onApp?.(started.origin); }
                 return `[app start: ${command}] ${started.text}${box?.confined ? '\n(It runs in the sandbox.)' : ''}`;
+            }
+            case 'debug': {
+                if (this.permissions !== 'all') { return 'Denied: the debugger runs the program; commands are disabled. Use --allow-commands.'; }
+                this.debugging ??= new CliDebugger(this.cwd);
+                return this.debugging.run(tool, {
+                    signal,
+                    // Starting a program and evaluating what may change state run code: asked like a command.
+                    askToRun: async (what, command) => {
+                        const answer = await this.review('command', what, { command });
+                        return { approved: answer.approved, attended: answer.asked === true };
+                    },
+                    confine: async attended => {
+                        const box = await this.sandbox?.(attended);
+                        return { wrap: box?.wrap, refusal: box?.refusal };
+                    },
+                    resolve: file => this.resolve(file),
+                });
             }
             default: return `Tool '${tool.type}' is not supported in the standalone CLI yet`;
         }
