@@ -39,6 +39,8 @@ Run it in your project folder. The first time, Codico helps you get a model: pas
 
 You need Node.js 20 or later. You don't need an editor or a Codico account. To try it without installing, run `npx codico_cli`.
 
+**Use Codico in an ACP editor.** Run `codico setup` once. In Zed or another Agent Client Protocol client, set the command to `codico` and the arguments to `["--acp"]`. The editor shows replies, tool activity and approval requests. [Editor setup and permissions](https://github.com/elyrix-dev/codico/blob/main/STANDALONE-CLI.md#use-codico-from-an-acp-editor).
+
 ## Why Codico
 
 | Feature | What you get |

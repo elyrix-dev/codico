@@ -12,6 +12,7 @@ const EXTENSION_ROOT = path.resolve(__dirname, '..');
 const EXIT = { done: 0, failed: 1, needsInput: 2, denied: 3, usage: 64 };
 
 const HELP = `Usage: codico                      Interactive standalone agent (Node.js, no VS Code)
+       codico --acp                 Agent Client Protocol over stdio for editors
        codico chat [options]       Standalone terminal chat
        codico agent "<task>"       Standalone one-shot coding task
        codico doctor               Check models, keys and tools the standalone CLI needs

@@ -174,12 +174,13 @@ class Connection {
             });
         });
     }
-    async connect(): Promise<void> {
+    async connect(signal?: AbortSignal): Promise<void> {
+        signal?.throwIfAborted();
         if (this.cfg.url) {
-            const init=await this.request('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'codico-cli',version:'1.0.0'}});
+            const init=await this.request('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'codico-cli',version:'1.0.0'}},signal);
             if (!init || typeof init !== 'object') { throw new Error('Invalid MCP initialization'); }
-            await this.post('notifications/initialized',{},undefined,true);
-            await this.listTools();
+            await this.post('notifications/initialized',{},signal,true);
+            await this.listTools(signal);
             return;
         }
         const env=buildMcpEnvironment(this.cfg.env);
@@ -207,13 +208,13 @@ class Connection {
         readline.createInterface({input:this.proc.stderr}).on('line',line=>this.log(line.slice(0,500)));
         const rl=readline.createInterface({input:this.proc.stdout});
         rl.on('line',line=>this.line(line));
-        const init=await this.request('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'codico-cli',version:'1.0.0'}});
+        const init=await this.request('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'codico-cli',version:'1.0.0'}},signal);
         if (!init || typeof init !== 'object') { throw new Error('Invalid MCP initialization'); }
         this.proc.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized',params:{}})+'\n');
-        await this.listTools();
+        await this.listTools(signal);
     }
-    private async listTools(): Promise<void> {
-        const listed=await this.request('tools/list',{}) as {tools?:unknown};
+    private async listTools(signal?: AbortSignal): Promise<void> {
+        const listed=await this.request('tools/list',{},signal) as {tools?:unknown};
         if (!Array.isArray(listed?.tools)) { throw new Error('MCP tools/list response missing tools'); }
         this.tools=listed.tools.slice(0,100).filter((t):t is {name:string;description?:string;inputSchema?:Record<string,unknown>}=>
             !!t && typeof t==='object' && typeof t.name==='string').map(t=>({
@@ -260,9 +261,10 @@ export class StdioMcp {
     }
 
     /** Start (or connect to) servers; `trusted`: the user just asked for it in /mcp, so it is not asked again. */
-    async connect(configs:StdioServerConfig[],trusted=false):Promise<string[]> {
+    async connect(configs:StdioServerConfig[],trusted=false,signal?:AbortSignal):Promise<string[]> {
         const issues:string[]=[];
         for(const cfg of configs){
+            if (signal?.aborted) { break; }
             if (this.connections.has(cfg.name)) { continue; }
             const entry=this.entry(cfg);
             if (this.disabled.has(cfg.name)&&!trusted){entry.status={...entry.status,state:'off',tools:0,error:undefined};continue;}
@@ -271,7 +273,7 @@ export class StdioMcp {
             const log=(line:string):void=>{entry.log.push(`${new Date().toISOString().slice(11,19)} ${line}`);if(entry.log.length>LOG_LINES){entry.log.shift();}};
             const c=new Connection(cfg,this.workspace,log);
             try {
-                await c.connect();
+                await c.connect(signal);
                 this.connections.set(cfg.name,c);this.tools.push(...c.tools);
                 entry.status={...entry.status,state:'connected',tools:c.tools.length,error:undefined};
                 entry.challenge=undefined;

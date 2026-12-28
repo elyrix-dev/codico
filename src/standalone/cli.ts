@@ -19,6 +19,7 @@ import { getNativeToolDefinitions } from '../nativeTools';
 import { RequestMark, SavedSession, SessionStore, carryConversation, recentFolders, restoredMarks } from './sessions';
 import { isSystemFolder, sameFolder, typedFolder } from './folders';
 import { ProjectContext } from './projectContext';
+import { runAcp } from './acp';
 import { StdioMcp, loadMcpConfig } from './mcp';
 import { CliBrowser } from './browser';
 import { CliDesktop } from './desktop';
@@ -93,6 +94,7 @@ export const HELP = [
 '',
 'Usage:',
 '  codico                            Start an interactive terminal session',
+'  codico --acp [options]            Agent Client Protocol over stdio for editors (Ask, Plan, Agent)',
 '  codico chat [options]             Interactive agent',
 '  codico agent "<task>" [options]   One-shot agent task for CI/scripts',
 '  codico run "<task>" [options]     One-shot alias in the npm CLI',
@@ -198,6 +200,7 @@ export const SUBCOMMANDS=['history','mcp','auth','local','skill','jobs','schedul
 export type Subcommand=typeof SUBCOMMANDS[number];
 
 export interface CliOptions {
+    acp?:boolean;
     mode:'chat'|'agent'|'doctor'|'config'|'version'|Subcommand;
     prompt:string;
     cwd:string;
@@ -332,6 +335,7 @@ export function parseCliArgs(argv:string[],parse:{stdinPrompt?:boolean}={}):CliO
         switch(a){
             case '-h':case '--help':opts.help=true;break;
             case '-v':case '--version':opts.mode='version';break;
+            case '--acp':opts.acp=true;break;
             case '--cwd':opts.cwd=path.resolve(value());opts.cwdExplicit=true;break;
             case '--model':opts.model=value();opts.modelExplicit=true;break;
             case '--plan-model':opts.planModel=value();opts.planModelExplicit=true;break;
@@ -391,6 +395,13 @@ export function parseCliArgs(argv:string[],parse:{stdinPrompt?:boolean}={}):CliO
                 if(a.startsWith('-')&&opts.mode!=='config'){throw new Error('Unknown option '+a);}
                 parts.push(a);
         }
+    }
+    if(opts.acp){
+        if(opts.mode!=='chat'||opts.setup||parts.length||opts.json||opts.resume||opts.worktree||opts.background||opts.team||
+            opts.auto||opts.yes||opts.allowHooks||opts.allowBrowser||opts.allowDesktop||opts.allowWeb||opts.mcpConfig||opts.browserPath||opts.browserLocal){
+            throw new Error('--acp runs alone. Use --model, --cwd, --ask, --plan or --allow-edits to configure editor sessions.');
+        }
+        return opts;
     }
     opts.prompt=parts.join(' ').trim();
     if(opts.mode==='config'){opts.args=parts;opts.prompt='';}
@@ -792,7 +803,7 @@ export async function main(argv:string[]):Promise<number> {
     // Piped input: read it before parsing, so `codico agent` may come without a task when the pipe gives it.
     const first=argv[0]??'';
     // Not for --version and --help: they would wait for input that may never end
-    const piped=!argv.includes('--no-stdin')&&!/^(?:--version|-v|--help|-h)$/.test(first)&&(first===''||first.startsWith('-')||['agent','run','chat'].includes(first))&&stdinIsPiped()
+    const piped=!argv.includes('--acp')&&!argv.includes('--no-stdin')&&!/^(?:--version|-v|--help|-h)$/.test(first)&&(first===''||first.startsWith('-')||['agent','run','chat'].includes(first))&&stdinIsPiped()
         ?(await readAll(stdin)).trim():'';
     let opts:CliOptions;
     try{opts=parseCliArgs(argv,{stdinPrompt:!!piped});}catch(error){stderr.write('codico: '+String((error as Error).message)+'\n\n'+HELP);return 64;}
@@ -816,6 +827,7 @@ export async function main(argv:string[]):Promise<number> {
     if(!opts.maxStepsExplicit&&config.maxSteps){opts.maxSteps=config.maxSteps;}
     if(!opts.effortExplicit&&config.effort){opts.effort=config.effort;}
     opts.commandTimeoutSeconds??=config.commandTimeout;
+    if(opts.acp){return runAcp(opts,config,version);}
     if(!opts.verbose&&config.verbose){opts.verbose=true;}
     let background=backgroundFromEnv(process.env.COLORFGBG);
     /** The theme chosen, or the light or dark one that suits the terminal's background. */

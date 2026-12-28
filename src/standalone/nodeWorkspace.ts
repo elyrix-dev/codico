@@ -27,6 +27,8 @@ export interface ReviewRequest {
     /** A file change: the file and its complete proposed content. */
     filepath?: string;
     proposed?: string;
+    /** Snapshot used to prepare the approval diff, absent for a new file. */
+    original?: string;
     /** A command to run. */
     command?: string;
 }
@@ -543,7 +545,7 @@ export class NodeWorkspace {
                 if (original === tool.content) { return `Unchanged ${tool.filepath}`; }
                 const diff = original === undefined ? tool.content.replace(/\n$/, '').split('\n').map(line => '+' + line).join('\n')
                     : computeLineDiff(original, tool.content, APPROVAL_DIFF_LINES);
-                const answer = await this.review('write', `Write ${tool.filepath}\n${diff}`, { filepath: tool.filepath, proposed: tool.content });
+                const answer = await this.review('write', `Write ${tool.filepath}\n${diff}`, { filepath: tool.filepath, proposed: tool.content, original });
                 if (!answer.approved) { return refusal('Denied: user did not approve file write', answer); }
                 const content = this.ownVersion(answer, tool.content);
                 if (Buffer.byteLength(content, 'utf8') > FILE_LIMIT) { return 'Edit rejected: proposed file exceeds 2 MB limit'; }
@@ -590,7 +592,7 @@ export class NodeWorkspace {
                     return `${this.hold(target, tool.filepath, disk === undefined ? original : disk, proposed)}\n${snippet.text}`;
                 }
                 const diff = computeLineDiff(original, proposed, APPROVAL_DIFF_LINES);
-                const answer = await this.review('write', `Edit ${tool.filepath}\n${diff}`, { filepath: tool.filepath, proposed });
+                const answer = await this.review('write', `Edit ${tool.filepath}\n${diff}`, { filepath: tool.filepath, proposed, original });
                 if (!answer.approved) { return refusal('Denied: user did not approve edit', answer); }
                 const content = this.ownVersion(answer, proposed);
                 if (Buffer.byteLength(content, 'utf8') > FILE_LIMIT) { return 'Edit rejected: proposed file exceeds 2 MB limit'; }

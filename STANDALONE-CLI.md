@@ -27,6 +27,48 @@ To leave the setting alone, type `npm.cmd` and `codico.cmd` instead, or use Comm
 
 `codico doctor` checks Node, the selected model, provider keys, git, ripgrep and browser support, and says how to fix what is missing.
 
+## Use Codico from an ACP editor
+
+Run `codico setup` in a terminal first to choose a model and store any credentials. Then configure your editor to launch
+`codico` with the argument `--acp`. This starts an [Agent Client Protocol v1](https://agentclientprotocol.com/)
+server on stdin and stdout. It stays open for the editor. Only protocol messages go to stdout. Diagnostics go to stderr.
+
+For [Zed](https://zed.dev/docs/ai/external-agents), add a custom agent in Agent Settings, or merge this into settings.json:
+
+```json
+{
+  "agent_servers": {
+    "Codico": {
+      "type": "custom",
+      "command": "codico",
+      "args": ["--acp"]
+    }
+  }
+}
+```
+
+If the editor cannot find the command (including Windows clients that cannot launch npm's `.cmd` shim), use
+`node` as the command and the absolute path to `packages/cli/bin/codico.js` followed by `--acp` as the arguments
+for a built checkout. For an npm install the entry point is `codico_cli/bin/codico.js` under `npm root -g`.
+The same command and arguments work in clients that let you register an external ACP agent.
+
+- **Workspace and history.** The client supplies an absolute working directory per session. Use `--cwd /path/to/project`
+  to restrict the server to that directory. Codico uses the files on disk, so save editor buffers first. Sessions
+  support listing by folder, loading with conversation replay, resuming without replay, and closing. The default list
+  uses the launch directory. `--no-session` disables saving and loading. Only one prompt can run per session at a time.
+- **Permissions.** Agent is the default. Review each edit or command in the editor. Only an explicit one-time grant
+  approves it. The editor may have its own auto-approval policy, so use a trusted client. Ask and Plan cannot edit
+  or run commands. Launch with `--ask` or `--plan` to restrict the session to those two modes, or `--allow-edits`
+  to allow approved file changes without shell access. `--yes` and `--auto` are rejected. Cancelling a turn stops
+  pending approvals and ongoing work. Changes already applied stay on disk.
+- **Context and progress.** Attach text, resource references, embedded text and images (on compatible models).
+  Links are passed as references and are never fetched automatically. Replies, tool activity and task plans appear
+  as session updates. Codico runs its own workspace tools, without requiring the client's filesystem or terminal API.
+- **Models and tools.** The usual saved defaults, `CODICO_MODEL`, `--model`, `--plan-model`, `--ollama-url` and
+  `--effort` apply. Client-supplied stdio and streamable HTTP MCP servers require approval to start and to call.
+  Use `--allow-mcp` to include servers from the project too. MCP runs only in Agent mode with command access.
+  Browser, desktop, web and project hook flags are unavailable in ACP sessions.
+
 ## Models
 
 | Model ID | Where it runs | Needs |
