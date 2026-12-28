@@ -10,8 +10,8 @@ if (!fs.existsSync(source)) {
 }
 fs.mkdirSync(path.join(cli, 'dist'), { recursive: true });
 fs.copyFileSync(source, path.join(cli, 'dist', 'standalone.js'));
-// The ACP SDK and its schema validator are bundled, so their licenses travel with the bundle.
-const notices = ['@agentclientprotocol/sdk', 'zod'].map(name =>
+// Bundled dependencies travel with their license notices.
+const notices = ['@agentclientprotocol/sdk', 'zod', 'quickjs-emscripten-core', '@jitl/quickjs-singlefile-cjs-release-sync', '@jitl/quickjs-ffi-types'].map(name =>
   name + '\n' + fs.readFileSync(path.join(root, 'node_modules', name, 'LICENSE'), 'utf8'));
 fs.writeFileSync(path.join(cli, 'dist', 'THIRD-PARTY-NOTICES.txt'), notices.join('\n\n'));
 // The package ships the repository's license, and carries the version of the release it is built

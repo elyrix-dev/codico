@@ -119,6 +119,7 @@ export async function modelChoices(current: string, ollamaUrl: string): Promise<
 
 /** Whether a model can be tried at once, without asking anything over the network: its key is there, or its program. */
 export function couldRun(model: string): boolean {
+    if (model.startsWith('plugin:')) { return false; } // Never route to third-party code as an automatic fallback.
     if (model.startsWith('ollama/')) { return true; }
     if (model.startsWith('claude-code/')) { return cliFound('claude-code'); }
     if (model.startsWith('chatgpt/')) { return cliFound('chatgpt'); }
@@ -129,6 +130,7 @@ export function couldRun(model: string): boolean {
 
 /** Why the model cannot be used right now, in plain words, or undefined if it looks usable. */
 export async function modelProblem(model: string, ollamaUrl: string): Promise<string | undefined> {
+    if (model.startsWith('plugin:')) { return /^plugin:[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*\/\S+$/.test(model) ? undefined : 'Expected plugin:package.provider/model'; }
     if (model.startsWith('ollama/')) {
         const found = await ollamaModels(ollamaUrl);
         if (found instanceof Error) { return `No local model server is answering at ${ollamaUrl} (is Ollama or your model server running?).`; }

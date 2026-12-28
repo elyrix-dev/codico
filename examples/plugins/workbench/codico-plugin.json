@@ -1,0 +1,6 @@
+{
+  "sdk": 1,
+  "id": "workbench",
+  "version": "1.0.0",
+  "description": "Offline example of all five plugin registrations"
+}

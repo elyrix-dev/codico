@@ -7,6 +7,7 @@ import { Readable, Writable } from 'node:stream';
 import type { CliOptions } from './cli';
 import { type UserConfig, workspaceSettings } from './config';
 import { isSystemFolder, sameFolder } from './folders';
+import { PluginHost } from './plugins/host';
 import { StandaloneAgent } from './agent';
 import { SessionStore, type SavedSession } from './sessions';
 import { readableTurns } from './commands/history';
@@ -154,7 +155,7 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
                 throw new Error('Session cost budget reached');
             }
             const agent = new StandaloneAgent({
-                cwd, model, project: new ProjectContext(cwd), mcp: writable ? session.mcp : undefined,
+                cwd, model, plugins: new PluginHost(cwd), project: new ProjectContext(cwd), mcp: writable ? session.mcp : undefined,
                 permissions,
                 approve: (kind, text) => turn.approve(kind, text),
                 review: async (kind, text, request) => ({ approved: await turn.approve(kind, text, request), asked: true }),

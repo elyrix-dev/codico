@@ -728,6 +728,12 @@ export function nativeToolCallToToolCall(call: NativeToolCall): ToolCall | null 
         }
         case 'browser_close':
             return { type: 'browser_close' };
+        case 'plugin_call': {
+            const tool = stringArg(args, 'tool');
+            const input = args.args;
+            return tool && input && typeof input === 'object' && !Array.isArray(input)
+                ? { type: 'plugin_call', tool, args: input as Record<string, unknown> } : null;
+        }
         case 'mcp_call': {
             const server = stringArg(args, 'server');
             const tool = stringArg(args, 'tool');
