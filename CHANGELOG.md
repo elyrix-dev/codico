@@ -20,6 +20,7 @@ All notable changes to Codico will be documented in this file.
 - **Standalone CLI: the model's whole reasoning.** The spinner only showed its last words. `/reasoning` shows all of it for the last request (`/reasoning all`: for the session), and `showReasoning` prints it in the transcript, dimmed, as it comes. A request that reasoned says where to see it on its summary line.
 - **Standalone CLI: follow-up suggestions, as in the extension.** `/next` asks the model for three requests you might make next, and sends the one you choose. With `followUps` on, they come after each answer, above the box. It is off by default, since each set is one more request to the model.
 - **Standalone CLI: tests from coverage.** `/coverage` reads the coverage report (LCOV or Istanbul), lists the files with lines no test runs, the least covered first, and asks Codico to write the tests for the one you choose. `codico coverage` lists them in a shell.
+- **Standalone CLI: commits with a message the model writes.** `/commit` commits what is staged, or the files the conversation changed, after showing the message. `autoCommit` commits the files each request changed when it ends: only them, never your other changes. `codico commit` does it for what is staged, and `--print` prints the message alone, for a hook.
 
 ### Fixed
 

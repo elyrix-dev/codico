@@ -264,6 +264,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/undo` | Put files back as they were before the last request that changed some (again: the one before) |
 | `/redo` | Take back the last `/undo` (or the files of a `/rewind`) |
 | `/rewind` | Go back to before an earlier request: files, conversation or both (Esc Esc; `/checkpoints` also works) |
+| `/commit [message]` | Commit with a message the model writes: what is staged, else what this conversation changed |
 | `/coverage [file\|report]` | Ask for tests of the lines no test runs, from the coverage report |
 | `/next` | Three requests you might make next, written by the model: choose one to send it |
 | `/reasoning [all]` | The model's whole reasoning in the last request, or in this session |
@@ -313,6 +314,17 @@ file in the transcript. `/diff last` shows the last request's changes, `/diff gi
 untracked files), and paths narrow any of them (`/diff src/api`). `--print` puts the diff in the transcript instead, and
 `--editor` opens each changed file side by side in VS Code (as it was, and as it is now). [Finding your
 way](#finding-your-way) lists the keys.
+
+### Commits
+
+`/commit` writes a commit message for what is staged. When nothing is staged, it writes one for the files this
+conversation changed that are not committed. It commits after you say yes; `/commit <message>` uses your message.
+With `codico config set autoCommit true`, each request that changed files ends with a commit of those files: only them,
+never your other changes. Git's hooks run as for any commit. `/undo` puts the files back but leaves the commit.
+
+From a shell, `codico commit` writes the message for what is staged and commits after a yes (`--yes` does not ask).
+`codico commit --print` only prints the message, for `git commit -m "$(codico commit --print)"` or a
+`prepare-commit-msg` hook. The message comes from `summaryModel` when it is set, else from the model.
 
 ### Tests for what no test runs
 

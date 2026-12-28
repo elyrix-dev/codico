@@ -269,3 +269,117 @@ test('in the chat: /coverage asks for the tests of the file chosen, from the cov
   await session.until(/Tests written\./, 'the answer', 30_000);
   assert.ok(saidIn(requests, /File: src\/math\.js[\s\S]*2: {3}if \(a < 0\) \{ throw new Error\("negative"\); \} {2}← UNCOVERED/));
 });
+
+// ── Commits ─────────────────────────────────────────────────────────────────────
+
+const CLI = path.join(__dirname, '..', 'packages', 'cli', 'bin', 'codico.js');
+const sh = (cwd, ...args) => cp.execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+function repository(dir, files) {
+  sh(dir, 'init', '-q', '-b', 'main'); sh(dir, 'config', 'user.email', 't@example.com'); sh(dir, 'config', 'user.name', 'T'); sh(dir, 'config', 'core.autocrlf', 'false');
+  for (const [name, content] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true }); fs.writeFileSync(path.join(dir, name), content); }
+  sh(dir, 'add', '-A'); sh(dir, 'commit', '-q', '-m', 'first');
+  return dir;
+}
+
+test('commit messages: the model\'s answer cleaned; codico commit commits what is staged, asked first, or prints the message', async t => {
+  assert.equal(m.cleanCommitMessage('```\nfeat(app): add the greeting\n```'), 'feat(app): add the greeting');
+  assert.equal(m.cleanCommitMessage('Commit message: "fix: handle empty names"'), 'fix: handle empty names');
+  assert.equal(m.cleanCommitMessage('feat: x\n\n\nWhy it was needed.\nAnd how.'), 'feat: x\n\nWhy it was needed.\nAnd how.');
+  assert.equal(m.cleanCommitMessage('   '), undefined);
+  assert.equal(m.cleanCommitMessage('x'.repeat(150)).length, 100);
+  assert.equal(m.fallbackMessage('add the  notes\nplease'), 'chore: add the notes please');
+
+  const dir = repository(tempDir(t, 'codico-commit-'), { 'app.js': 'module.exports = 1;\n', 'other.js': 'a\n' });
+  const write = async (prompt, system) => { assert.match(system, /You write git commit messages/); assert.match(prompt, /^Write the commit message for this change\.[\s\S]*\+module\.exports = 2;/); return '```\nfeat(app): bump the value\n```'; };
+  await assert.rejects(m.commitCommand([], context(dir).ctx, write), /nothing is staged: git add what goes in the commit/);
+  fs.writeFileSync(path.join(dir, 'app.js'), 'module.exports = 2;\n');
+  fs.writeFileSync(path.join(dir, 'other.js'), 'b\n');
+  sh(dir, 'add', 'app.js');
+  const printed = context(dir);
+  assert.equal(await m.commitCommand(['--print'], printed.ctx, write), 0);
+  assert.equal(printed.out.text(), 'feat(app): bump the value\n');
+  assert.equal(sh(dir, 'log', '--format=%s').trim(), 'first', '--print commits nothing');
+  await assert.rejects(m.commitCommand([], context(dir).ctx, write), /add --yes to commit without asking, or --print/);
+  let asked;
+  const declined = context(dir, { interactive: true });
+  assert.equal(await m.commitCommand([], declined.ctx, write, async (title, choices) => { asked = [title, choices.map(c => c.value)]; return 'no'; }), 0);
+  assert.deepEqual(asked, ['Commit the staged changes with this message?', ['commit', 'no']]);
+  const done = context(dir);
+  assert.equal(await m.commitCommand(['--yes'], done.ctx, write), 0);
+  assert.match(done.out.text(), /✓ Committed [0-9a-f]{7,}: feat\(app\): bump the value\n$/);
+  assert.equal(sh(dir, 'log', '-1', '--format=%s').trim(), 'feat(app): bump the value');
+  assert.equal(sh(dir, 'status', '--porcelain').trim(), 'M other.js', 'only what was staged went in');
+});
+
+test('committing the files a conversation changed: only them, new ones included, ignored ones left out, other staged changes kept staged', async t => {
+  const dir = repository(tempDir(t, 'codico-commit-files-'), { 'app.js': 'one\n', 'staged.js': 'a\n', '.gitignore': 'build/\n' });
+  fs.writeFileSync(path.join(dir, 'app.js'), 'two\n');
+  fs.writeFileSync(path.join(dir, 'NOTES.md'), 'ready\n');
+  fs.mkdirSync(path.join(dir, 'build'));
+  fs.writeFileSync(path.join(dir, 'build', 'out.js'), 'generated\n');
+  fs.writeFileSync(path.join(dir, 'staged.js'), 'b\n');
+  sh(dir, 'add', 'staged.js');
+  const files = await m.uncommittedOf(dir, ['app.js', 'NOTES.md', 'build/out.js', 'unchanged.js']);
+  assert.deepEqual(files, ['app.js', 'NOTES.md']);
+  const diff = await m.filesDiff(dir, files);
+  assert.match(diff, /-one\n\+two/);
+  assert.match(diff, /new file\n--- \/dev\/null\n\+\+\+ b\/NOTES\.md\n\+ready/);
+  const done = await m.commitFiles(dir, files, 'docs: notes, and two');
+  assert.match(done.hash, /^[0-9a-f]{7,}$/);
+  assert.deepEqual(sh(dir, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort(), ['NOTES.md', 'app.js']);
+  assert.equal(sh(dir, 'diff', '--cached', '--name-only').trim(), 'staged.js', 'what was staged stays staged');
+  // A sub-folder of the repository: paths are the folder's
+  const sub = path.join(dir, 'pkg');
+  fs.mkdirSync(sub);
+  fs.writeFileSync(path.join(sub, 'index.js'), 'x\n');
+  assert.deepEqual(await m.uncommittedOf(sub, ['index.js']), ['index.js']);
+  assert.equal(await m.inRepository(tempDir(t, 'codico-no-repo-')), false);
+});
+
+test('codico commit through the real CLI: the message from the model, printed for a hook', async t => {
+  const home = isolatedHome(t);
+  const { url } = await scriptedModel(t, ({ said }) => ({ text: /Write the commit message/.test(said) ? 'fix(app): handle empty names' : 'ok' }));
+  const dir = repository(tempDir(t, 'codico-commit-cli-'), { 'app.js': 'one\n' });
+  fs.writeFileSync(path.join(dir, 'app.js'), 'two\n');
+  sh(dir, 'add', 'app.js');
+  const printed = await new Promise(resolve => cp.execFile(process.execPath, [CLI, 'commit', '--print', '--ollama-url', url], { cwd: dir, windowsHide: true, timeout: 60_000,
+    env: { ...process.env, CODICO_CONFIG: path.join(home, '.codico', 'config.json'), CODICO_MODEL: 'ollama/test-model', NO_COLOR: '1' } }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr })));
+  assert.equal(printed.code, 0, printed.stderr);
+  assert.equal(printed.stdout, 'fix(app): handle empty names\n');
+});
+
+test('in the chat: autoCommit commits the files a request changed, and nothing else', async t => {
+  const { start, KEYS, tempDir: sessionDir } = require('./helpers/terminalSession.js');
+  const dir = repository(sessionDir(t, 'codico-autocommit-'), { 'app.js': 'one\n', 'other.js': 'a\n' });
+  fs.writeFileSync(path.join(dir, 'other.js'), 'mine, not committed\n');
+  const { url } = await scriptedModel(t, ({ said, steps }) => /Write the commit message/.test(said) ? { text: 'docs(notes): add the notes file' }
+    : steps === 0 ? { tool: ['write_file', { filepath: 'NOTES.md', content: 'ready\n' }] } : { text: 'Wrote the notes.' });
+  const home = chatHome(sessionDir, t, 'codico-autocommit-home-', { autoCommit: true });
+  const session = start(t, { url, cwd: dir, home, columns: 120, rows: 30, args: [...chatArgs(url), '--auto'] });
+  await session.shows(/Ask Codico to do something/, 'the input box', 20_000);
+  await session.type('add the notes', KEYS.enter);
+  await session.until(/Committed [0-9a-f]{7,}: docs\(notes\): add the notes file/, 'the commit', 30_000);
+  assert.equal(sh(dir, 'log', '-1', '--format=%s').trim(), 'docs(notes): add the notes file');
+  assert.equal(sh(dir, 'show', '--name-only', '--format=', 'HEAD').trim(), 'NOTES.md');
+  assert.equal(sh(dir, 'status', '--porcelain').trim(), 'M other.js');
+});
+
+test('in the chat: /commit commits what the conversation changed, with the model\'s message, after a yes', async t => {
+  const { start, KEYS, tempDir: sessionDir } = require('./helpers/terminalSession.js');
+  const dir = repository(sessionDir(t, 'codico-commit-chat-'), { 'app.js': 'one\n' });
+  const { url } = await scriptedModel(t, ({ said, steps }) => /Write the commit message/.test(said) ? { text: 'feat(app): two' }
+    : steps === 0 ? { tool: ['edit_file', { filepath: 'app.js', old_str: 'one', new_str: 'two' }] } : { text: 'Changed it.' });
+  const home = chatHome(sessionDir, t, 'codico-commit-chat-home-');
+  const session = start(t, { url, cwd: dir, home, columns: 120, rows: 30, args: [...chatArgs(url), '--auto'] });
+  await session.shows(/Ask Codico to do something/, 'the input box', 20_000);
+  await session.type('change app.js', KEYS.enter);
+  await session.until(/Changed it\./, 'the answer', 30_000);
+  assert.equal(sh(dir, 'log', '--format=%s').trim(), 'first', 'nothing is committed by itself');
+  await session.type('/commit', KEYS.enter);
+  await session.shows(/Commit with this message\?/, 'the question', 20_000);
+  assert.match(session.screen().join('\n'), /The file this conversation changed: app\.js/);
+  assert.match(session.screen().join('\n'), /feat\(app\): two/);
+  await session.send(KEYS.enter);
+  await session.until(/Committed [0-9a-f]{7,}: feat\(app\): two/, 'the commit', 20_000);
+  assert.equal(sh(dir, 'log', '-1', '--format=%s').trim(), 'feat(app): two');
+});

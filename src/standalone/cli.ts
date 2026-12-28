@@ -51,7 +51,9 @@ import { destinationText, indexCommand, INDEX_HELP, indexedText, indexModel, sea
 import { embeddingEndpoint, removeIndex, savedIndex } from './semanticIndex';
 import { accoOptimizer, accoSummary, ACCO_TIMEOUT_MS, ACCO_URL } from './acco';
 import type { ProviderRequestOptimizer } from '../accoProviderOptimizer';
+import { cleanCommitMessage, commitCommand, commitFiles, COMMIT_SYSTEM, commitPrompt, commitStaged, committedText, fallbackMessage, filesDiff, inRepository, stagedDiff, uncommittedOf } from './commands/commit';
 import { coverageCommand, coverageGaps, coverageRequest, gapText, CoverageGap } from './commands/coverage';
+import { takeOption } from './commands/context';
 import { addToMcpJson, commandLine, McpCatalogEntry } from '../mcpCatalog';
 import { followUpPrompt, followUpsFrom, FOLLOW_UP_SYSTEM } from './followUps';
 import { GitHubError, planPullRequest, publishPullRequest, pullRequestContext, repositoryGitHub, reviewCommentsTask, searchGitHub } from './github';
@@ -120,6 +122,7 @@ export const HELP = [
 '  codico package check [folder]     Check a package before submitting it to the registry (codico registry verify: its CI)',
 '  codico index [status|search|clear]',
 '                                    A semantic index: search_code also finds code by what it does (embeddings)',
+'  codico commit [--yes] [--print]   A message for the staged changes, written by the model, then the commit',
 '  codico coverage [report]          The files with lines no test runs, from a coverage report (/coverage writes tests)',
 '  codico update                     Update Codico (npm install, or pull and rebuild a checkout)',
 '  codico --version                  Print the version',
@@ -176,7 +179,7 @@ export const HELP = [
 '  /diff [last|git|--editor|--print] /undo /redo /rewind /permissions /rules /newrule',
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /index /verbose',
-'  /coverage [file] /next /reasoning [all] /duplicate',
+'  /commit [message] /coverage [file] /next /reasoning [all] /duplicate',
 '  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
 '  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove] /marketplace [words]',
 '',
@@ -189,7 +192,7 @@ export const HELP = [
 ].join('\n');
 
 /** Commands that take their own arguments: they get them as given, after the global options. */
-export const SUBCOMMANDS=['history','mcp','auth','local','skill','jobs','schedule','update','pr','automate','marketplace','package','registry','index','coverage'] as const;
+export const SUBCOMMANDS=['history','mcp','auth','local','skill','jobs','schedule','update','pr','automate','marketplace','package','registry','index','commit','coverage'] as const;
 export type Subcommand=typeof SUBCOMMANDS[number];
 
 export interface CliOptions {
@@ -462,6 +465,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/repos',description:'The repositories a team works across (/repos add <folder>, /repos remove <name>)'},
     {name:'/marketplace',description:'Community skills, agents, MCP servers and hooks: install one after its review, update, remove'},
     {name:'/index',description:'The semantic index: search_code also finds code by what it does (/index search <words>)'},
+    {name:'/commit',description:'Commit with a message the model writes: what is staged, else what this conversation changed'},
     {name:'/coverage',description:'Ask for tests of the lines no test runs, from the coverage report (/coverage <file>)'},
     {name:'/next',description:'Three requests you might make next, written by the model: choose one to send it'},
     {name:'/reasoning',description:'The model\'s whole reasoning in the last request (/reasoning all: in this session)'},
@@ -782,6 +786,13 @@ export async function main(argv:string[]):Promise<number> {
                 case 'marketplace':return await marketplaceCommand(opts.args,ctx,(title,choices)=>choose({title,choices},p));
                 case 'package':return await packageCommand(opts.args,ctx);
                 case 'registry':return await registryCommand(opts.args,ctx);
+                case 'commit':{
+                    // The message is written by the summary model (or --model), as in the chat
+                    const [model,rest]=takeOption(opts.args,'--model',true);
+                    const writer=new StandaloneAgent({cwd:opts.cwd,model:model??(opts.modelExplicit?opts.model:config.model??opts.model),ollamaUrl:opts.ollamaUrl,permissions:'read',
+                        ...(model?{}:{summaryModel:config.summaryModel}),requestOptimizer:accoOptimizer(config,opts.cwd)});
+                    return await commitCommand(rest,ctx,(prompt,system)=>writer.complete(prompt,system),(title,choices)=>choose({title,choices},p));
+                }
                 case 'coverage':return await coverageCommand(opts.args,ctx);
                 case 'index':{
                     // ctrl+c stops it; what was embedded is kept, and the next codico index goes on from there
@@ -1743,6 +1754,7 @@ export async function main(argv:string[]):Promise<number> {
                     // What this request changed in the files, counted when it edited files or ran commands.
                     if(turnChanges){files.current?.refresh();keepIndexFresh();}
                     if(mark.snapshot&&turnChanges){await reportChanges(mark.snapshot);}
+                    if(mark.snapshot&&turnChanges&&outcome==='done'&&config.autoCommit){await autoCommitTurn(mark.snapshot,typed??label);}
                     if(outcome==='done'&&!question&&config.followUps){void suggestFollowUps(true);}
                     // Long tasks notify when they end (codico config set notify true).
                     if(Date.now()-started>15_000){
@@ -2424,6 +2436,63 @@ export async function main(argv:string[]):Promise<number> {
             return chosen.id;
         };
 
+        /** /commit [message]: what is staged, else what this conversation changed and is not committed, with a message the model writes (or the one given). */
+        const commitMenu=async(given:string):Promise<void>=>{
+            if(!await inRepository(opts.cwd)){say(p.gray('  This folder is not in a git repository.'));return;}
+            let diff:string;
+            try{diff=await stagedDiff(opts.cwd);}catch(error){warn(pe.red(`  ${(error as Error).message}`));return;}
+            let files:string[]|undefined;
+            if(!diff.trim()){
+                const changed=sessionSnapshot?(await checkpoints.changesSinceId(sessionSnapshot))?.map(change=>change.path)??[]:[];
+                files=await uncommittedOf(opts.cwd,changed);
+                if(!files.length){say(p.gray('  Nothing to commit: nothing is staged, and this conversation changed no file that is not committed. Stage what goes in with !git add <files>.'));return;}
+                diff=await filesDiff(opts.cwd,files);
+            }
+            let message=given.trim()||undefined;
+            if(!message){
+                const controller=new AbortController();
+                running=controller;
+                renderer.spinner.start('Writing the commit message');
+                try{message=cleanCommitMessage(await agent!.complete(commitPrompt(diff),COMMIT_SYSTEM,controller.signal));}
+                catch(error){if(!controller.signal.aborted){warn(pe.yellow(`  No message from the model: ${(error as Error).message}`));}}
+                finally{renderer.spinner.stop();running=undefined;}
+                if(!message){say(p.gray('  Nothing was committed. /commit <message> commits with yours.'));return;}
+            }
+            for(;;){
+                say(`  ${files?`The ${files.length===1?'file':`${files.length} files`} this conversation changed: ${truncate(files.join(', '),110)}`:'The staged changes'}\n${message.split('\n').map(line=>'    '+p.bold(line)).join('\n')}`);
+                const choice=await pick<'commit'|'write'|'no'>({title:'Commit with this message?',choices:[
+                    {value:'commit',label:'Commit',hint:'git\'s hooks run as for any commit'},
+                    {value:'write',label:'Write the message yourself'},
+                    {value:'no',label:'Cancel',hint:'nothing is committed'}]});
+                if(choice==='write'){const typedMessage=(await ask(p.gray('  The commit message: ')))?.trim();if(typedMessage){message=typedMessage;}continue;}
+                if(choice!=='commit'){say(p.gray('  Nothing was committed.'));return;}
+                break;
+            }
+            const done=files?await commitFiles(opts.cwd,files,message):await commitStaged(opts.cwd,message);
+            if('error' in done){warn(pe.red(`  The commit failed: ${done.error}`));return;}
+            say(`  ${p.green(SYMBOLS.check)} Committed ${committedText(done.hash,message)}`);
+            branch=gitBranch(opts.cwd);
+        };
+
+        /** autoCommit: the files a request changed, committed when it is done, with a message the model writes (the request's words otherwise). */
+        const autoCommitTurn=async(snapshot:string,request:string):Promise<void>=>{
+            if(!await inRepository(opts.cwd)){return;}
+            const changed=(await checkpoints.changesSinceId(snapshot))?.map(change=>change.path)??[];
+            const files=await uncommittedOf(opts.cwd,changed);
+            if(!files.length){return;}
+            const diff=await checkpoints.diffSince(snapshot,files)??await filesDiff(opts.cwd,files);
+            renderer.spinner.start('Committing');
+            let message:string|undefined;
+            try{message=cleanCommitMessage(await agent!.complete(commitPrompt(diff),COMMIT_SYSTEM));}
+            catch{/* the request's own words, then */}
+            finally{renderer.spinner.stop();}
+            message??=fallbackMessage(request);
+            const done=await commitFiles(opts.cwd,files,message);
+            if('error' in done){warn(pe.yellow(`  Not committed: ${done.error}`));return;}
+            say(`  ${p.green(SYMBOLS.check)} Committed ${committedText(done.hash,message)}`+p.gray(' · /undo puts the files back; the commit stays'));
+            branch=gitBranch(opts.cwd);
+        };
+
         /** /coverage [file or report]: the request for tests of a file's uncovered lines, or undefined. */
         const coverageMenu=async(arg:string):Promise<string|undefined>=>{
             const isReport=!!arg&&/\.(?:info|dat|json)$/i.test(arg)&&fs.existsSync(path.resolve(opts.cwd,arg));
@@ -2582,7 +2651,7 @@ export async function main(argv:string[]):Promise<number> {
                 ['sandbox',(config.sandbox??'unattended')==='off'?'off':sandboxProblem?`not available: ${sandboxProblem}`:`${(config.sandbox??'unattended')==='always'?'every command':'commands that run without asking'}${config.sandboxNetwork===false?', without network':''}`],
                 ['tokens',`${formatTokens(renderer.totals.promptTokens)} in · ${formatTokens(renderer.totals.completionTokens)} out`],
                 ['web',opts.allowWeb&&web?`on · ${web.describe()}`:'off (/web turns it on)'],['browser',opts.allowBrowser?'on':'off'],['apps',apps.origins.join(', ')||'none running'],['desktop',opts.allowDesktop?'on: other windows, each step asked unless allowed':'off (--allow-desktop)'],
-                ['mcp',mcp?`${mcp.tools.length} tools`:'off'],['acco',accoSummary(config)],['verbose',opts.verbose?'on':'off'],
+                ['mcp',mcp?`${mcp.tools.length} tools`:'off'],['acco',accoSummary(config)],['commits',config.autoCommit?'after each request that changes files (autoCommit)':'when you ask (/commit)'],['verbose',opts.verbose?'on':'off'],
                 ['config',configFile()],
             ];
             stdout.write(rows.map(([k,v])=>`  ${p.gray(k.padEnd(12))}`+wrapStyled(v,Math.max(20,(stdout.columns||80)-15)).join('\n'+' '.repeat(14))).join('\n')+'\n');
@@ -3094,7 +3163,7 @@ export async function main(argv:string[]):Promise<number> {
             marketplaceRegistry:config.marketplaceRegistry??'Codico\'s',
             embeddingModel:config.embeddingModel??'one Ollama has',
             acco:!!config.acco,accoUrl:config.accoUrl??ACCO_URL,accoTimeoutMs:config.accoTimeoutMs??ACCO_TIMEOUT_MS,
-            followUps:!!config.followUps,showReasoning:!!config.showReasoning,
+            autoCommit:!!config.autoCommit,followUps:!!config.followUps,showReasoning:!!config.showReasoning,
         }[name]);
         /** Change one setting, from now on and for later sessions. */
         const changeSetting=async(name:Setting):Promise<void>=>{
@@ -3104,7 +3173,7 @@ export async function main(argv:string[]):Promise<number> {
             if(name==='theme'){await chooseTheme('');return;}
             if(name==='layout'){await chooseLayout('');return;}
             if((/Model$/.test(name)&&name!=='embeddingModel')||name==='fallback'){await modelsMenu();return;}
-            const options={effort:['low','medium','high'],links:['vscode','file','off'],team:['ask','auto'],verbose:['true','false'],notify:['true','false'],mouse:['true','false'],sandbox:['unattended','always','off'],sandboxNetwork:['true','false'],acco:['true','false'],followUps:['true','false'],showReasoning:['true','false'],languageServers:['ask','auto','off'],autoReview:['on','off'],webSearch:['auto','duckduckgo','brave','searxng']}[name as string];
+            const options={effort:['low','medium','high'],links:['vscode','file','off'],team:['ask','auto'],verbose:['true','false'],notify:['true','false'],mouse:['true','false'],sandbox:['unattended','always','off'],sandboxNetwork:['true','false'],acco:['true','false'],autoCommit:['true','false'],followUps:['true','false'],showReasoning:['true','false'],languageServers:['ask','auto','off'],autoReview:['on','off'],webSearch:['auto','duckduckgo','brave','searxng']}[name as string];
             const typed=options?await pick({title:name,quiet:true,footer:'enter to choose · esc leaves it',
                     choices:[...options.map(value=>({value,label:value,current:value===settingNow(name)})),{value:'default',label:'the usual one'}]})
                 :(await ask(p.gray(`  ${name} (now ${truncate(settingNow(name),40)}; empty leaves it, "default" is the usual one): `)))?.trim();
@@ -3930,6 +3999,10 @@ export async function main(argv:string[]):Promise<number> {
             }
             if(command==='/index'){
                 await indexMenu(rest);
+                continue;
+            }
+            if(command==='/commit'){
+                await commitMenu(rest);
                 continue;
             }
             if(command==='/coverage'){
