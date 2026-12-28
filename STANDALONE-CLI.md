@@ -572,6 +572,8 @@ codico mcp add files -- npx -y @modelcontextprotocol/server-filesystem .
 codico mcp add docs https://example.com/mcp --header "Authorization: Bearer ${DOCS_TOKEN}"
 codico mcp login docs           # sign in to a remote server in the browser (OAuth); logout forgets the tokens
 codico mcp list  ·  codico mcp remove files
+codico mcp catalog              # known servers, each checked with Codico and pinned to a version
+codico mcp add playwright       # one of them, by its name
 
 codico skill add owner/repo     # every folder with a SKILL.md in that repository (--global: for every project)
 codico skill list  ·  codico skill remove <name>
@@ -600,7 +602,7 @@ With another server (LM Studio, llama.cpp), it measures the time to the first wo
 the environment). They start with `--allow-mcp`, or from the chat: `/mcp` offers to start the folder's servers. Each
 start and each tool call asks first. `/mcp` lists every server with its state (connected, failed, not approved, needs
 sign-in, off) and, for one, shows its tools and its log (what it wrote to stderr, and its errors), restarts it, starts
-it, signs in or out, or turns it off for this folder (it then no longer starts here; `/mcp` turns it back on).
+it, signs in or out, or turns it off for this folder (it then no longer starts here; `/mcp` turns it back on). When no server is configured, `/mcp` offers the catalog, and its list has "Add a server from the catalog…".
 
 A remote server that answers 401 needs a sign-in: `/mcp` (or `codico mcp login <name>`) opens its sign-in page in the
 browser. Codico follows the MCP authorization flow: it finds the server's authorization server, registers itself there,

@@ -36,7 +36,7 @@ import { Footer } from './tui/footer';
 import { CommandContext } from './commands/context';
 import { repositoryRoot } from '../backgroundGit';
 import { historyCommand } from './commands/history';
-import { mcpCommand } from './commands/mcpCommand';
+import { configPath as mcpConfigPath, mcpCommand, MCP_CATALOG } from './commands/mcpCommand';
 import { authCommand, applyCredentials, PROVIDER_KEYS, SERVICE_KEYS } from './commands/auth';
 import { localCommand } from './commands/local';
 import { skillCommand } from './commands/skills';
@@ -51,6 +51,7 @@ import { destinationText, indexCommand, INDEX_HELP, indexedText, indexModel, sea
 import { embeddingEndpoint, removeIndex, savedIndex } from './semanticIndex';
 import { accoOptimizer, accoSummary, ACCO_TIMEOUT_MS, ACCO_URL } from './acco';
 import type { ProviderRequestOptimizer } from '../accoProviderOptimizer';
+import { addToMcpJson, commandLine, McpCatalogEntry } from '../mcpCatalog';
 import { GitHubError, planPullRequest, publishPullRequest, pullRequestContext, repositoryGitHub, reviewCommentsTask, searchGitHub } from './github';
 import { NodeWorkspace } from './nodeWorkspace';
 import { describe as describeRepositories } from '../crossRepo';
@@ -2391,15 +2392,37 @@ export async function main(argv:string[]):Promise<number> {
             }
         };
 
+        /** A server of the catalog, added to this project's .mcp.json; its name, or undefined when none was chosen. */
+        const addFromCatalog=async():Promise<string|undefined>=>{
+            const file=mcpConfigPath(opts.cwd);
+            let text:string|undefined;
+            try{text=fs.readFileSync(file,'utf8');}catch{/* none yet */}
+            let configured:Record<string,unknown>={};
+            try{configured=(JSON.parse(text??'{}') as {mcpServers?:Record<string,unknown>}).mcpServers??{};}catch{/* reported when it is written */}
+            const choices=MCP_CATALOG.filter(entry=>!configured[entry.id]).map(entry=>({value:entry,label:`${entry.name} (${entry.publisher})`,
+                hint:`${entry.description} · ${entry.tools} tools · ${commandLine(entry.command,entry.args)}`}));
+            if(!choices.length){say(p.gray('  Every server of the catalog is configured here already.'));return undefined;}
+            const chosen=await pick<McpCatalogEntry>({title:'Add an MCP server (each is pinned to a version, and asks before it starts)',choices,maxVisible:8});
+            if(!chosen){return undefined;}
+            try{fs.writeFileSync(file,addToMcpJson(text,chosen));}
+            catch(error){warn(pe.red(`  ${path.basename(file)} was not changed: ${(error as Error).message}`));return undefined;}
+            say(`  ${p.green(SYMBOLS.check)} Added ${chosen.name} to ${path.basename(file)}`+p.gray(` (needs ${chosen.requires})`));
+            return chosen.id;
+        };
+
         /** /mcp: each configured server, how it is doing, and what to do with it. */
         const mcpMenu=async():Promise<void>=>{
             let configs:ReturnType<typeof loadMcpConfig>;
             try{configs=loadMcpConfig(opts.cwd,opts.mcpConfig);}
             catch(error){warn(pe.red(`  MCP configuration: ${(error as Error).message}`));return;}
             if(!configs.length){
-                say(p.gray('  No MCP servers for this folder. Add one with ')+p.accent('codico mcp add <name> -- <command>')
-                    +p.gray(' (or --url <address> for a remote one), or write .mcp.json.'));
-                return;
+                say(p.gray('  No MCP servers for this folder yet.'));
+                if(!await addFromCatalog()){
+                    say(p.gray('  Add your own with ')+p.accent('codico mcp add <name> -- <command>')+p.gray(' (or an https address for a remote one), or write .mcp.json.'));
+                    return;
+                }
+                try{configs=loadMcpConfig(opts.cwd,opts.mcpConfig);}
+                catch(error){warn(pe.red(`  MCP configuration: ${(error as Error).message}`));return;}
             }
             const refreshTools=():void=>{agent=makeAgent(agent!.history);};
             if(!mcp){
@@ -2422,9 +2445,13 @@ export async function main(argv:string[]):Promise<number> {
                     ...statuses.map(s=>({value:s.name,label:s.name,hint:`${STATE[s.state]} · ${s.state==='connected'?`${s.tools} tool${s.tools===1?'':'s'} · `:''}${truncate(s.target,40)}${s.state==='failed'&&s.error?' · '+truncate(s.error,50):''}`})),
                     ...fresh.map(c=>({value:c.name,label:c.name,hint:`new · not started · ${truncate(c.url??c.command,40)}`})),
                 ];
-                const name=await pick<string>({title:'MCP servers',choices:[...rows,{value:'',label:'Done'}],maxVisible:12,initial:index,
+                const name=await pick<string>({title:'MCP servers',choices:[...rows,{value:'\u0000catalog',label:'Add a server from the catalog…',hint:'known servers, each pinned to a version'},{value:'',label:'Done'}],maxVisible:12,initial:index,
                     footer:'enter for what to do with a server · esc when done'});
                 if(!name){break;}
+                if(name==='\u0000catalog'){
+                    if(await addFromCatalog()){try{configs=loadMcpConfig(opts.cwd,opts.mcpConfig);}catch{/* said when /mcp opens again */}}
+                    continue;
+                }
                 index=Math.max(0,rows.findIndex(r=>r.value===name));
                 const status=statuses.find(s=>s.name===name);
                 const cfg=configs.find(c=>c.name===name);

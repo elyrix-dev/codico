@@ -99,3 +99,4 @@ export { indexCommand, updateProjectIndex, searchProjectIndex, indexModel, INDEX
 export { WorkspaceCodeSearch, readCodeText } from './codeSearch';
 export { AccoProviderOptimizer, getAccoProviderTelemetry, resetAccoProviderTelemetry, accoVersionAtLeast } from '../accoProviderOptimizer';
 export { accoOptimizer, accoSummary, accoCheck, accoHealthProblems, ACCO_URL, ACCO_VERSION } from './acco';
+export { MCP_CATALOG } from './commands/mcpCommand';

@@ -114,3 +114,37 @@ test('in the chat: /duplicate goes on in a copy of the conversation; the origina
   assert.equal(sessions.length, 2);
   assert.deepEqual([sessions.find(entry => entry.id.startsWith(copyId)).requests, sessions.find(entry => !entry.id.startsWith(copyId)).requests], [2, 1]);
 });
+
+// ── The MCP catalog ─────────────────────────────────────────────────────────────
+
+test('the MCP catalog: listed, a server of it added by its name alone, and marked as added', async t => {
+  const dir = tempDir(t, 'codico-catalog-');
+  assert.deepEqual(m.MCP_CATALOG.map(entry => entry.id), ['playwright', 'chrome-devtools', 'context7', 'memory', 'sequential-thinking']);
+  const listed = context(dir);
+  assert.equal(await m.mcpCommand(['catalog'], listed.ctx), 0);
+  assert.match(listed.out.text(), /^playwright {2}Playwright, by Microsoft\n {2}.+\n {2}npx -y @playwright\/mcp@[\d.]+ · \d+ tools, each described to the model on every request · needs /);
+  const added = context(dir);
+  assert.equal(await m.mcpCommand(['add', 'context7'], added.ctx), 0);
+  assert.match(added.out.text(), /Context7 by Upstash: npx -y @upstash\/context7-mcp@[\d.]+ \(needs .+\)\n✓ Added context7 in \.mcp\.json/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8')).mcpServers.context7, { command: 'npx', args: m.MCP_CATALOG.find(entry => entry.id === 'context7').args });
+  const rows = context(dir, { json: true });
+  await m.mcpCommand(['catalog'], rows.ctx);
+  assert.deepEqual(JSON.parse(rows.out.text()).filter(row => row.added).map(row => row.id), ['context7']);
+  await assert.rejects(m.mcpCommand(['add', 'nothing-like-it'], context(dir).ctx), /or the name of one of the catalog \(playwright, chrome-devtools, context7, memory, sequential-thinking\)/);
+});
+
+test('in the chat: /mcp offers the catalog when no server is configured', async t => {
+  const { start, KEYS, tempDir: sessionDir } = require('./helpers/terminalSession.js');
+  const dir = sessionDir(t, 'codico-catalog-chat-');
+  const { url } = await scriptedModel(t, () => ({ text: 'ok' }));
+  const home = chatHome(sessionDir, t, 'codico-catalog-chat-home-');
+  const session = start(t, { url, cwd: dir, home, columns: 140, rows: 40, args: chatArgs(url) });
+  await session.shows(/Ask Codico to do something/, 'the input box', 20_000);
+  await session.type('/mcp', KEYS.enter);
+  await session.shows(/Add an MCP server \(each is pinned to a version, and asks before it starts\)/, 'the catalog', 20_000);
+  await session.send(KEYS.enter);
+  await session.until(/Added Playwright to \.mcp\.json/, 'the server added');
+  await session.shows(/configured here but not started/);
+  await session.send(KEYS.esc);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8')).mcpServers), ['playwright']);
+});
