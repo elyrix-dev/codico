@@ -117,7 +117,9 @@ test('the repositories of a team: the project, codico.repositories of .vscode/se
   fs.writeFileSync(path.join(w.app.dir, '.vscode', 'settings.json'), '{\n  // the SDK this app uses\n  "codico.repositories": ["../sdk", "../not-a-repository",],\n}\n');
   const repos = await m.teamRepositories(path.join(w.app.dir), [web]);
   assert.deepEqual(repos.map(r => r.name), ['app', 'sdk', 'web']);
-  assert.equal(path.resolve(repos[1].root).toLowerCase(), path.resolve(w.sdk.dir).toLowerCase());
+  // git names folders in full where the temporary folder may be in Windows' short form (C:\Users\RUNNER~1)
+  const native = dir => fs.realpathSync.native(dir).toLowerCase();
+  assert.equal(native(repos[1].root), native(w.sdk.dir));
   assert.deepEqual(await m.teamRepositories(w.parent), [], 'a folder that is no repository has none');
 });
 

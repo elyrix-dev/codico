@@ -11,6 +11,8 @@ const path = require('node:path');
 const http = require('node:http');
 const m = require('../dist/standalone.js');
 
+const escapeRegex = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 function tempDir(t, prefix) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -86,7 +88,7 @@ test('the latest ACCO: its version read once, the CLI named as its framework, th
   const done = m.getAccoProviderTelemetry();
   assert.deepEqual([done.attempts, done.changed, done.failOpen, done.version], [3, 3, 0, '1.24.0']);
   assert.ok(done.tokensSaved > 600 && done.tokensSaved < done.inputTokens, JSON.stringify(done));
-  assert.match(m.accoSummary({ acco: true, accoUrl: url }), new RegExp(`^on · ${url.replace(/[.]/g, '\\.')} \\(ACCO 1\\.24\\.0\\) · 3 requests, 3 made smaller, [\\d,]+ tokens saved \\(\\d+%\\) · \\d+ ms each$`));
+  assert.match(m.accoSummary({ acco: true, accoUrl: url }), new RegExp(`^on · ${escapeRegex(url)} \\(ACCO 1\\.24\\.0\\) · 3 requests, 3 made smaller, [\\d,]+ tokens saved \\(\\d+%\\) · \\d+ ms each$`));
 });
 
 test('an older ACCO is not sent what it would refuse, and is told to update; another project\'s ACCO is said, once', async t => {
@@ -192,7 +194,7 @@ test('codico doctor: ACCO answering, its version and project; older, another pro
   const fine = await acco(t, { root: project });
   const ok = await m.accoCheck({ acco: true, accoUrl: fine.url }, project);
   assert.equal(ok.status, 'ok');
-  assert.match(ok.detail, new RegExp(`^on · ACCO 1\\.24\\.0 at ${fine.url.replace(/[.]/g, '\\.')} for .+ \\(\\d+ ms\\)$`));
+  assert.match(ok.detail, new RegExp(`^on · ACCO 1\\.24\\.0 at ${escapeRegex(fine.url)} for .+ \\(\\d+ ms\\)$`));
   const old = await acco(t, { version: '1.22.1', root: project });
   assert.match((await m.accoCheck({ acco: true, accoUrl: old.url }, project)).detail, /ACCO 1\.22\.1 .*older than 1\.24\.0.*python -m pip install --upgrade acco/);
   const elsewhere = await acco(t, { root: path.join(os.tmpdir(), 'another-project') });
@@ -218,5 +220,5 @@ test('in the chat: /status says ACCO is on, and where', async t => {
   const session = start(t, { url: model, cwd: project, home, columns: 160, rows: 40 });
   await session.shows(/Ask Codico to do something/, 'the input box', 20_000);
   await session.type('/status', KEYS.enter);
-  await session.until(new RegExp(`acco +on · ${service.url.replace(/[.]/g, '\\.')} · no request through it yet`), 'the ACCO line');
+  await session.until(new RegExp(`acco +on · ${escapeRegex(service.url)} · no request through it yet`), 'the ACCO line');
 });

@@ -11,6 +11,8 @@ const cp = require('node:child_process');
 const m = require('../dist/standalone.js');
 const { fakeModel } = require('./helpers/terminalSession.js');
 
+const escapeRegex = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 const CLI = path.join(__dirname, '..', 'packages', 'cli', 'bin', 'codico.js');
 const sh = (cwd, ...args) => cp.execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
@@ -102,7 +104,7 @@ test('codico agent --background --worktree: a task on a branch of its own, whose
   assert.match(diff.out.text(), /NOTES\.md[\s\S]*\n\+ready/);
   const list = context(repo);
   await m.jobsCommand(['list'], list.ctx);
-  assert.match(list.out.text(), new RegExp(`${job.id}  done .* write the notes  ${job.worktree.branch.replace(/[/.]/g, '\\$&')}`));
+  assert.match(list.out.text(), new RegExp(`${job.id}  done .* write the notes  ${escapeRegex(job.worktree.branch)}`));
 
   const merged = context(repo);
   assert.equal(await m.jobsCommand(['merge', job.id], merged.ctx), 0);

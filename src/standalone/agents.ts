@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { commitTaskWork, git, repositoryRoot } from '../backgroundGit';
+import { commitTaskWork, git, repositoryRoot, withinRepository } from '../backgroundGit';
 import type { FileStat } from '../checkpointGit';
 import { describe as describeRepositories, linkedBody } from '../crossRepo';
 import type { NativeToolDefinition } from '../nativeTools';
@@ -338,7 +338,7 @@ export class Team {
 
     /** Where an agent's work goes in a checkout of its repository: the project's agents work in the chat's folder, which can be below the top. */
     private within(agent: Agent, checkout: string, repos: Repository[]): string {
-        return agent.root ? checkout : path.join(checkout, path.relative(repos[0].root, this.host.checkpoints.cwd));
+        return agent.root ? checkout : path.join(checkout, withinRepository(repos[0].root, this.host.checkpoints.cwd));
     }
 
     /**

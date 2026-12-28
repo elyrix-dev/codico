@@ -4,6 +4,7 @@ import * as path from 'path';
 import { latestVersion, parseRegistry, PackageManifest, readManifest, RegistryPackage, sourceProblem } from './marketplace';
 import { contentHash, packageFiles, PackageFile, readTarGz } from './packageArchive';
 import { scanPackage, ScanResult } from './packageScan';
+import { withinRepository } from './backgroundGit';
 import { githubArchive } from './marketplaceInstaller';
 import { parseGitHubRemote } from './pullRequests';
 
@@ -49,7 +50,7 @@ export function checkPackage(dir: string): CheckResult {
     const commit = git(dir, 'rev-parse', 'HEAD');
     if (!repo) { result.problems.push('the repository\'s origin is not on github.com'); }
     else if (repo.owner.toLowerCase() !== manifest.id.split('/')[0]) { result.problems.push(`the id ${manifest.id} must start with the repository owner's account (${repo.owner.toLowerCase()}/…)`); }
-    const folder = path.relative(root, path.resolve(dir)).split(path.sep).join('/');
+    const folder = withinRepository(root, dir).split(path.sep).join('/');
     result.entry = {
         id: manifest.id, description: manifest.description, publisher: { github: repo?.owner ?? manifest.id.split('/')[0], verified: false },
         contains: { skills: manifest.skills?.length ?? 0, agents: manifest.agents?.length ?? 0, mcpServers: Object.keys(manifest.mcpServers ?? {}).length, hooks: manifest.hooks?.length ?? 0 },
