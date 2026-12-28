@@ -46,6 +46,7 @@
     "bin",
     "dist",
     "index.d.ts",
+    "plugin.d.ts",
     "README.md"
   ],
   "dependencies": {

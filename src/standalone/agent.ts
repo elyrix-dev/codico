@@ -15,6 +15,7 @@ import { NodeWorkspace, CliApproval, CliPermission, CliReview } from './nodeWork
 import { semanticEvidence } from './semanticIndex';
 import type { ProviderRequestOptimizer } from '../accoProviderOptimizer';
 import { ProjectContext } from './projectContext';
+import type { PluginHost } from './plugins/host';
 import { StdioMcp } from './mcp';
 import { CliBrowser } from './browser';
 import { rememberInWorkspace } from './memory';
@@ -231,6 +232,9 @@ replacement text
 \`\`\`run_terminal
 command: npm test
 \`\`\`
+\`\`\`plugin_call
+{"tool":"package.name","args":{}}
+\`\`\`
 \`\`\`mcp_call
 server: server-name
 tool: tool-name
@@ -351,6 +355,7 @@ export interface StandaloneConfig {
     onEvent?: (event: StandaloneEvent) => void;
     project?: ProjectContext;
     mcp?: StdioMcp;
+    plugins?: PluginHost;
     browser?: CliBrowser;
     /** Apps started with the app tool, shared by the agents of a session (default: the agent's own). */
     apps?: AppRunner;
@@ -575,6 +580,7 @@ export class StandaloneAgent {
         // Diagnostics run the project's own TypeScript compiler; do not offer them where there is none.
         if (!fs.existsSync(path.join(this.workspace.cwd, 'node_modules', 'typescript', 'bin', 'tsc'))) { tools.delete('get_diagnostics'); }
         if (this.config.web) { tools.add('fetch_url'); tools.add('web_search'); }
+        if (this.config.plugins?.toolDefinition) { tools.add('plugin_call'); }
         if (this.config.mcp?.tools.length) { tools.add('mcp_call'); }
         if (this.config.browser) { for (const name of BROWSER_TOOLS) { tools.add(name); } }
         if (this.config.desktop) { tools.add('desktop'); }
@@ -587,7 +593,8 @@ export class StandaloneAgent {
 
     private definitions(): NativeToolDefinition[] {
         const available = this.available();
-        return [...getNativeToolDefinitions().filter(tool => available.has(tool.name)).map(cliDefinition), ...(this.config.team ? [this.config.team.definition] : []), ...(available.has('lsp') ? [lspDefinition(this.config.languageServers!.languages())] : []), ...(available.has('desktop') ? [DESKTOP_DEFINITION] : [])];
+        const plugin = this.config.plugins?.toolDefinition;
+        return [...(plugin ? [plugin] : []), ...getNativeToolDefinitions().filter(tool => available.has(tool.name)).map(cliDefinition), ...(this.config.team ? [this.config.team.definition] : []), ...(available.has('lsp') ? [lspDefinition(this.config.languageServers!.languages())] : []), ...(available.has('desktop') ? [DESKTOP_DEFINITION] : [])];
     }
 
     private systemPrompt(): string {
@@ -618,13 +625,17 @@ export class StandaloneAgent {
         const desktop = available.has('desktop') ? DESKTOP_PROMPT : '';
         const held = this.config.holdEdits && this.config.permissions !== 'read' ? EDITS_HELD_PROMPT : '';
         const folder = folderSection(this.workspace.cwd, !!this.config.moveFolder, this.config.movedFrom);
-        return [instructions, environmentSection(this.workspace.cwd), folder, 'Enabled tools for this session: ' + enabled, mode, held, this.config.team?.prompt ?? '', servers, desktop, questions, project, mcp, extra]
+        return [instructions, environmentSection(this.workspace.cwd), folder, 'Enabled tools for this session: ' + enabled, mode, held, this.config.team?.prompt ?? '', servers, desktop, questions, project, mcp, this.config.plugins?.prompt ?? '', extra]
             .filter(Boolean).join('\n\n');
     }
 
     private provider(history: ChatMessage[], signal: AbortSignal, tools: NativeToolDefinition[], systemOverride?: string, model = this.config.model): AsyncIterable<StreamChunk> {
         const effort = this.config.effort ?? 'medium';
         const system = systemOverride ?? this.systemPrompt();
+        if (model.startsWith('plugin:')) {
+            if (!this.config.plugins) { throw new Error('Plugin providers are disabled for this agent'); }
+            return this.config.plugins.provider(model, history, system, tools, signal);
+        }
         if (model.startsWith('claude-code/') || model.startsWith('chatgpt/')) {
             return streamAuthenticatedCli(model, history, system, signal, effort);
         }
@@ -753,7 +764,14 @@ export class StandaloneAgent {
     async run(prompt: string, signal: AbortSignal = new AbortController().signal, images: string[] = []): Promise<string> {
         // Another model may take over for this request (onModelFailure); the next one starts with this one again.
         const chosen = this.config.model;
-        try { return await this.request(prompt, signal, images); }
+        try {
+            const answer = await this.request(prompt, signal, images);
+            if (answer && this.config.permissions === 'all') {
+                await this.config.plugins?.turnEnd({ model: this.config.model, steps: this.lastSteps, changes: this.changes },
+                    signal, text => this.emit({ type: 'thinking', text }));
+            }
+            return answer;
+        }
         finally { this.config.model = chosen; }
     }
 
@@ -1003,7 +1021,7 @@ export class StandaloneAgent {
             if (scheduler.stuck) { throw new Error('No tool could run in three consecutive steps. The task may be incomplete.'); }
             // Refresh the instructions after changes, or when new files bring rules that apply to them.
             if ((this.conditionalRules && this.touched.size > touchedBefore) ||
-                requests.some(tool => typeof tool !== 'string' && ['remember', 'write_file', 'edit_file', 'mcp_call', 'run_terminal', 'team'].includes(tool.type))) {
+                requests.some(tool => typeof tool !== 'string' && ['remember', 'write_file', 'edit_file', 'mcp_call', 'plugin_call', 'run_terminal', 'team'].includes(tool.type))) {
                 system = this.systemPrompt();
             }
             // The host may end the request here, before the next model request (its token budget, as the user answers)
@@ -1199,10 +1217,11 @@ export class StandaloneAgent {
         const hosted = this.config.hostTools?.names.includes(tool.type) && this.available().has(tool.type) ? this.config.hostTools : undefined;
         // A project hook may refuse the edit or command before it runs, and report on it after.
         const guarded = async (run: () => Promise<string>): Promise<string> => {
-            const refused = await this.config.hooks?.before(tool, signal);
+            const refused = await this.config.plugins?.hook(tool, signal) || await this.config.hooks?.before(tool, signal);
             if (refused) { before = undefined; return refused; }
             const output = await run();
-            return output + (await this.config.hooks?.after(tool, output, signal) ?? '');
+            return output + (await this.config.hooks?.after(tool, output, signal) ?? '')
+                + (await this.config.plugins?.hook(tool, signal, output) ?? '');
         };
         try {
             if (tool.type === 'update_todo') {
@@ -1215,6 +1234,8 @@ export class StandaloneAgent {
             } else if (hosted) {
                 before = tool.type === 'write_file' || tool.type === 'edit_file' ? this.readForDiff(tool.filepath) : undefined;
                 result = await guarded(() => hosted.run(tool, signal));
+            } else if (tool.type === 'plugin_call' && this.config.plugins) {
+                result = await this.config.plugins.tool(tool.tool, tool.args, signal, this.config.permissions === 'all');
             } else if (tool.type === 'mcp_call' && this.config.mcp) {
                 result = await this.config.mcp.call(tool.server, tool.tool, tool.args, signal);
             } else if (this.config.web && (tool.type === 'fetch_url' || tool.type === 'web_search')) {
@@ -1230,7 +1251,7 @@ export class StandaloneAgent {
             } else if (tool.type === 'delegate' && this.config.allowDelegation !== false) {
                 const watch = this.config.onHelper?.(tool.task);
                 const helper = new StandaloneAgent({ ...this.config, ...(watch ? { model: watch.model } : {}), permissions: 'read', approve: async () => false, review: undefined, hostTools: undefined, pause: undefined,
-                    allowDelegation: false, team: undefined, onHelper: undefined, mcp: undefined, browser: undefined, web: undefined, onEvent: watch?.event, canAsk: false,
+                    allowDelegation: false, team: undefined, onHelper: undefined, plugins: undefined, mcp: undefined, browser: undefined, web: undefined, onEvent: watch?.event, canAsk: false,
                     maxSteps: Math.min(8, this.config.maxSteps ?? 8) });
                 try {
                     result = (await helper.run(tool.task, signal)).slice(0, 12000);
@@ -1291,6 +1312,7 @@ export function folderSection(cwd: string, canMove: boolean, movedFrom?: string)
 export function toolArgument(tool: ToolCall): string {
     const t = tool as unknown as Record<string, unknown>;
     if (tool.type === 'update_todo') { return `${tool.items.filter(i => i.status === 'done').length}/${tool.items.length} complete`; }
+    if (tool.type === 'plugin_call') { return tool.tool; }
     if (tool.type === 'mcp_call') { return `${tool.server}/${tool.tool}`; }
     if (tool.type === 'team') { return tool.action === 'start' ? `start ${teamLabel({ ...tool, name: tool.name ?? tool.role ?? tool.roleName })}` : tool.action === 'wait' ? `wait${tool.workers?.length ? ` for ${tool.workers.join(', ')}` : ''}` : teamLabel(tool); }
     if (tool.type === 'search_files') { return tool.pattern + (tool.glob ? ` in ${tool.glob}` : ''); }

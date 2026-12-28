@@ -213,6 +213,7 @@ export type ToolCall =
     | BrowserScreenshotTool
     | BrowserCloseTool
     | McpCallTool
+    | { type: 'plugin_call'; tool: string; args: Record<string, unknown> }
     | LspSymbolTool
     | LspTool
     | DesktopTool
@@ -240,7 +241,7 @@ export function toolFingerprint(tool: ToolCall): string {
     return `${tool.type}:${hash}`;
 }
 
-const TOOL_NAMES = 'write_file|read_file|list_directory|run_terminal|search_files|find_files|edit_file|get_diagnostics|fetch_url|web_search|remember|browser_navigate|browser_click|browser_type|browser_get_text|browser_screenshot|browser_close|mcp_call|lsp_symbol|lsp|desktop|debug_get_variables|debug_get_callstack|debug_list_breakpoints|update_todo|delegate|search_code|team|app|browser_expect|acceptance|debug';
+const TOOL_NAMES = 'write_file|read_file|list_directory|run_terminal|search_files|find_files|edit_file|get_diagnostics|fetch_url|web_search|remember|browser_navigate|browser_click|browser_type|browser_get_text|browser_screenshot|browser_close|mcp_call|plugin_call|lsp_symbol|lsp|desktop|debug_get_variables|debug_get_callstack|debug_list_breakpoints|update_todo|delegate|search_code|team|app|browser_expect|acceptance|debug';
 const TOOL_FENCE_OPEN_RE = new RegExp('(`{3,})(' + TOOL_NAMES + ')[ \\t]*\\r?\\n', 'g');
 const FENCE_LINE_RE = /^ {0,3}(`{3,})(.*)$/;
 
@@ -482,6 +483,15 @@ export function parseToolBody(toolType: string, body: string): ToolCall[] {
         }
         case 'browser_close': {
             tools.push({ type: 'browser_close' });
+            break;
+        }
+        case 'plugin_call': {
+            try {
+                const { tool, args } = JSON.parse(body);
+                if (typeof tool === 'string' && args && typeof args === 'object' && !Array.isArray(args)) {
+                    tools.push({ type: 'plugin_call', tool, args });
+                }
+            } catch { /* malformed call */ }
             break;
         }
         case 'mcp_call': {

@@ -53,6 +53,8 @@ export function evaluationToolTarget(tool: ToolCall): string {
             return clip(tool.selector ?? 'page');
         case 'browser_type':
             return clip(tool.selector);
+        case 'plugin_call':
+            return clip(tool.tool);
         case 'mcp_call':
             return clip(`${tool.server}:${tool.tool}`);
         case 'lsp_symbol':

@@ -69,6 +69,12 @@ The same command and arguments work in clients that let you register an external
   Use `--allow-mcp` to include servers from the project too. MCP runs only in Agent mode with command access.
   Browser, desktop, web and project hook flags are unavailable in ACP sessions.
 
+## Plugin SDK
+
+Build and install JavaScript packages with custom tools, model providers, slash commands, hooks and integrations.
+Run `codico plugin --help` for management commands. Installations are workspace-specific and start with no permissions.
+See [Plugin SDK v1](PLUGIN-SDK.md) for a working offline example, grants, revocation and HTTP access.
+
 ## Models
 
 | Model ID | Where it runs | Needs |
