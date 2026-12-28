@@ -114,7 +114,9 @@ export const NODE_BOOT = `(function () {
   try { inspector.open(0, '127.0.0.1', false); } catch (error) { return; }
   var url = inspector.url();
   if (!url) { return; }
-  try { require('fs').writeFileSync(require('path').join(dir, process.pid + '.url'), url); } catch (error) { inspector.close(); return; }
+  // Written under another name, then renamed: the debugger, which looks every 50 ms, never reads half of it
+  var file = require('path').join(dir, process.pid + '.url');
+  try { require('fs').writeFileSync(file + '.part', url); require('fs').renameSync(file + '.part', file); } catch (error) { inspector.close(); return; }
   inspector.waitForDebugger();
 })();
 `;
@@ -312,8 +314,12 @@ export class NodeRun implements DebugRun {
         for (const name of names) {
             const match = /^(\d+)\.url$/.exec(name);
             if (!match || this._seen.has(Number(match[1]))) { continue; }
+            let address: string;
+            try { address = fs.readFileSync(path.join(this._dir, name), 'utf8').trim(); } catch { continue; }
+            // Not all there yet: the next look reads it
+            if (!/^wss?:\/\/\S+$/.test(address)) { continue; }
             this._seen.add(Number(match[1]));
-            void this._attach(Number(match[1]), fs.readFileSync(path.join(this._dir, name), 'utf8').trim());
+            void this._attach(Number(match[1]), address);
         }
     }
 

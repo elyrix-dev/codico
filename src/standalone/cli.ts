@@ -16,7 +16,8 @@ import { openInBrowser, storedToken, forgetToken } from './mcpAuth';
 import { readableTurns } from './commands/history';
 import type { ChatMessage } from '../openRouterClient';
 import { getNativeToolDefinitions } from '../nativeTools';
-import { RequestMark, SavedSession, SessionStore, restoredMarks } from './sessions';
+import { RequestMark, SavedSession, SessionStore, carryConversation, recentFolders, restoredMarks } from './sessions';
+import { isSystemFolder, sameFolder, typedFolder } from './folders';
 import { ProjectContext } from './projectContext';
 import { StdioMcp, loadMcpConfig } from './mcp';
 import { CliBrowser } from './browser';
@@ -34,7 +35,7 @@ import { replayItems, replayText } from './replay';
 import { Choice, select, selectMany, SelectOptions } from './tui/select';
 import { Footer } from './tui/footer';
 import { CommandContext } from './commands/context';
-import { repositoryRoot, withinRepository } from '../backgroundGit';
+import { nativeFolder, repositoryRoot, withinRepository } from '../backgroundGit';
 import { historyCommand } from './commands/history';
 import { configPath as mcpConfigPath, mcpCommand, MCP_CATALOG } from './commands/mcpCommand';
 import { authCommand, applyCredentials, PROVIDER_KEYS, SERVICE_KEYS } from './commands/auth';
@@ -180,7 +181,7 @@ export const HELP = [
 '  /diff [last|git|--editor|--print] /undo /redo /rewind /permissions /rules /newrule',
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /index /verbose',
-'  /commit [message] /coverage [file] /edits [on|off] /next /reasoning [all] /duplicate',
+'  /commit [message] /coverage [file] /edits [on|off] /next /reasoning [all] /duplicate /cd [folder]',
 '  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
 '  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove] /marketplace [words]',
 '',
@@ -200,6 +201,8 @@ export interface CliOptions {
     mode:'chat'|'agent'|'doctor'|'config'|'version'|Subcommand;
     prompt:string;
     cwd:string;
+    /** The folder was given with --cwd: Codico works there, even in a folder of the system. */
+    cwdExplicit?:boolean;
     model:string;
     modelExplicit:boolean;
     /** The model that writes plans (Plan mode and /plan); the main model does the rest. */
@@ -309,7 +312,7 @@ export function parseCliArgs(argv:string[],parse:{stdinPrompt?:boolean}={}):CliO
         // A subcommand parses its own arguments; only the global options are taken out here.
         for(let i=0;i<args.length;i++){
             const a=args[i];
-            if(a==='--cwd'){const v=args[++i];if(!v){throw new Error('--cwd requires a value');}opts.cwd=path.resolve(v);}
+            if(a==='--cwd'){const v=args[++i];if(!v){throw new Error('--cwd requires a value');}opts.cwd=path.resolve(v);opts.cwdExplicit=true;}
             else if(a==='--json'){opts.json=true;}
             else if(a==='--no-color'){opts.color=false;}
             else if(a==='--ollama-url'){const v=args[++i];if(!v){throw new Error('--ollama-url requires a value');}opts.ollamaUrl=v;opts.ollamaUrlExplicit=true;}
@@ -329,7 +332,7 @@ export function parseCliArgs(argv:string[],parse:{stdinPrompt?:boolean}={}):CliO
         switch(a){
             case '-h':case '--help':opts.help=true;break;
             case '-v':case '--version':opts.mode='version';break;
-            case '--cwd':opts.cwd=path.resolve(value());break;
+            case '--cwd':opts.cwd=path.resolve(value());opts.cwdExplicit=true;break;
             case '--model':opts.model=value();opts.modelExplicit=true;break;
             case '--plan-model':opts.planModel=value();opts.planModelExplicit=true;break;
             case '--ollama-url':opts.ollamaUrl=value();opts.ollamaUrlExplicit=true;break;
@@ -472,6 +475,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/next',description:'Three requests you might make next, written by the model: choose one to send it'},
     {name:'/reasoning',description:'The model\'s whole reasoning in the last request (/reasoning all: in this session)'},
     {name:'/duplicate',description:'Go on in a copy of this conversation; the original stays as it was'},
+    {name:'/cd',description:'Move Codico to another folder; this conversation goes with it (/cd <folder>, /cd - goes back)'},
     {name:'/rewind',description:'Go back to before an earlier request: files, conversation or both (esc esc)'},
     {name:'/timeline',description:'What each request did and how long each step took; go back to one (r)'},
     {name:'/permissions',description:'Choose what Codico may do without asking'},
@@ -734,6 +738,54 @@ async function choose<T>(options:SelectOptions<T>,p:Paint):Promise<T|undefined>{
     finally{stdin.setRawMode(false);stdin.pause();}
 }
 
+/** A line typed in the terminal outside a chat; undefined when it is given up (ctrl+c, ctrl+d). */
+async function askLine(question:string):Promise<string|undefined>{
+    const line=readline.createInterface({input:stdin,output:stdout,terminal:!!stdin.isTTY});
+    const given=new Promise<undefined>(resolve=>{line.once('SIGINT',()=>line.close());line.once('close',()=>resolve(undefined));});
+    try{return (await Promise.race([line.question(question),given]))?.trim();}
+    catch{return undefined;}
+    finally{line.close();}
+}
+
+/**
+ * Where Codico should work, asked when it started in a folder of the system (as a terminal opened as administrator
+ * does, in C:\Windows\System32): a folder it worked in before, another one, or here. Undefined: it stays here.
+ */
+async function chooseStartFolder(current:string,p:Paint):Promise<string|undefined>{
+    const recent=recentFolders(8).filter(entry=>!isSystemFolder(nativeFolder(entry.folder)));
+    for(;;){
+        const chosen=await choose<string>({
+            title:`Codico started in ${current}, a folder of the system, not a project. Where should it work?`,
+            choices:[...recent.map(entry=>({value:entry.folder,label:tildify(entry.folder),hint:`last used ${timeAgo(entry.at)}`})),
+                {value:'\0other',label:'Another folder…',hint:'type its path'},
+                {value:'\0here',label:'Stay here',hint:'Ask mode: Codico reads, and changes nothing'}],
+            maxVisible:12,
+            footer:'↑↓ to move · enter to choose · /cd <folder> moves Codico later',
+        },p);
+        if(chosen===undefined||chosen==='\0here'){return undefined;}
+        if(chosen!=='\0other'){return chosen;}
+        const typed=await askLine(p.accent('  Folder: '));
+        if(!typed){continue;}
+        const found=typedFolder(typed,os.homedir());
+        if('error' in found){stdout.write(p.yellow(`  ${found.error}`)+'\n');continue;}
+        if(isSystemFolder(nativeFolder(found.folder))){stdout.write(p.yellow(`  ${found.folder} is a folder of the system too.`)+'\n');continue;}
+        return found.folder;
+    }
+}
+
+/** The command line of a chat that /cd starts again elsewhere: the same options, without its folder, conversation or worktree. */
+export function movedArgs(argv:readonly string[]):string[]{
+    const args:string[]=[];
+    for(let i=0;i<argv.length;i++){
+        const arg=argv[i];
+        if(i===0&&arg==='setup'){continue;}
+        if(arg==='--cwd'||arg==='--resume'){i++;continue;}
+        if(arg==='-c'||arg==='--continue'||arg==='--worktree'){continue;}
+        args.push(arg);
+    }
+    return args;
+}
+
 export async function main(argv:string[]):Promise<number> {
     // Keys saved with `codico auth` count as if they were in the environment (an environment key wins).
     applyCredentials();
@@ -816,6 +868,25 @@ export async function main(argv:string[]):Promise<number> {
                 }
             }
         }catch(error){stderr.write('codico: '+(error as Error).message+'\n');return 1;}
+    }
+
+    // Started in a folder of the system (a terminal opened as administrator starts in C:\Windows\System32): the chat
+    // asks where to work before anything is read there; a one-shot run changes nothing there unless --cwd names it.
+    if(!opts.cwdExplicit&&(opts.mode==='chat'||opts.mode==='agent')&&!opts.setup&&isSystemFolder(nativeFolder(opts.cwd))){
+        if(opts.mode==='agent'){
+            if(opts.permissions!=='read'){
+                stderr.write(`codico: ${opts.cwd} is a folder of the system: Codico changes nothing there unless --cwd names it. `
+                    +'Run Codico from your project\'s folder, or give the folder: codico agent --cwd <folder> "<task>"\n');
+                return 64;
+            }
+        }else{
+            const chosen=stdin.isTTY&&stdout.isTTY?await chooseStartFolder(opts.cwd,p):undefined;
+            if(chosen){opts.cwd=chosen;}
+            else{
+                opts.permissions='read';opts.auto=false;opts.plan=false;opts.permissionsExplicit=true;
+                stdout.write(p.gray(`  Codico reads ${opts.cwd} and changes nothing there. /cd <folder> moves it to your project.`)+'\n');
+            }
+        }
     }
 
     // A background job runs this same command line, detached, and this process returns at once.
@@ -1026,6 +1097,8 @@ export async function main(argv:string[]):Promise<number> {
     });
     /** The prompt label of the box (set once the chat starts). */
     let currentPrompt=():string=>p.accent(SYMBOLS.prompt)+' ';
+    /** Other colours (/theme, or the background the terminal named late): the box is drawn again in them, its prompt too. */
+    const restyled=():void=>{if(lineReader){footer.render();}else{footer.setPrompt(currentPrompt());}};
 
     /** Open the proposed file in an editor; the saved text is the person's version. */
     const editInEditor=(file:string,content:string):{content?:string;error?:string}=>{
@@ -1376,6 +1449,40 @@ export async function main(argv:string[]):Promise<number> {
         if(e.type==='text'&&/^Stopped after \d+ model requests/.test(e.text??'')){return;}
         renderer.handle(e);
     };
+    /** What the chat holds is let go, once: when it ends, or before /cd starts it again in another folder. */
+    let shutting:Promise<void>|undefined;
+    const shutDown=():Promise<void>=>shutting??=(async()=>{
+        renderer.spinner.stop();
+        releaseTerminal();
+        keys?.dispose();
+        void languageServers?.killAll();
+        await mcp?.close();
+        await browser?.close();
+        desktop?.stopAll();
+        apps.stop();
+        await debugging.stop();
+        terminal.close();
+    })();
+    /**
+     * /cd: a new chat in the folder, in this terminal, with the conversation (`resume`) when there is one. This one has
+     * let everything go and waits for it to end; its exit code is this one's.
+     */
+    const startElsewhere=(folder:string,resume:string|undefined):number=>{
+        stdout.write(p.gray(`\n  Codico goes on in ${folder}${resume?', with this conversation':''}.`)+'\n\n');
+        // ctrl+c is the new chat's to read: this process only waits
+        const wait=():void=>undefined;
+        process.on('SIGINT',wait);
+        // The keys are the new chat's too. A paused input still has a read waiting, which would take them first (and on
+        // Windows, where the input is a pipe, keep the new chat from starting): it is stopped.
+        const input=(stdin as unknown as {_handle?:{reading?:boolean;readStop?:()=>number}})._handle;
+        if(input){input.reading=false;input.readStop?.();}
+        try{
+            const ran=spawnSync(process.execPath,[...process.execArgv,process.argv[1],...movedArgs(argv),'--cwd',folder,...(resume?['--resume',resume]:[])],
+                {stdio:'inherit',windowsHide:false});
+            if(ran.error){stderr.write(`codico: Codico could not start in ${folder}: ${ran.error.message}\n`);return 1;}
+            return ran.status??1;
+        }finally{process.removeListener('SIGINT',wait);}
+    };
     try{
         // Without a theme of the person's choice, the terminal is asked for its background: light text on white is
         // hard to read. Its answer comes while the rest gets ready, and is waited for before the first thing drawn.
@@ -1389,7 +1496,7 @@ export async function main(argv:string[]):Promise<number> {
                     if(!found){return;}
                     // Also when it comes late (a slow connection): what is drawn from then on suits it.
                     background=found;
-                    if((config.theme??'auto')==='auto'){applyTheme(undefined);}
+                    if((config.theme??'auto')==='auto'){applyTheme(undefined);restyled();}
                     clearTimeout(timer);
                     resolve();
                 };
@@ -1574,7 +1681,8 @@ export async function main(argv:string[]):Promise<number> {
             const instance=new StandaloneAgent({
                 cwd:opts.cwd,model:currentModel(),permissions:opts.permissions,approve,review,requestOptimizer:requestOptimizer(),holdEdits,
                 maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,mcp,browser,web,desktop,apps,debugging,onEvent:event,
-                extraInstructions:opts.system,compaction:opts.compaction,canAsk:interactive,commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
+                extraInstructions:opts.system,compaction:opts.compaction,canAsk:interactive,moveFolder:interactive,movedFrom:session?.movedFrom,
+                commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,
                 team:leading()?{definition:TEAM_DEFINITION,prompt:leadPrompt(config.maxAgents??4)+(teamReposSection?`\n\n${teamReposSection}`:''),run:(tool,signal)=>team.run(tool,signal),unfinished:()=>team.unfinished(),nudge:()=>team.nudge()}:undefined,
                 onHelper:task=>team.helper(task),
@@ -2343,6 +2451,8 @@ export async function main(argv:string[]):Promise<number> {
         let quietIndexing:{controller:AbortController;done:Promise<void>}|undefined;
         let indexAgain=false;
         let chatOver=false;
+        /** /cd: the chat ends here and starts again in this folder, with this conversation (its copy there). */
+        let moving:{folder:string;session?:string}|undefined;
         const keepIndexFresh=():void=>{
             const root=agent?.workspace.cwd;
             const existing=root?savedIndex(root):undefined;
@@ -3149,7 +3259,7 @@ export async function main(argv:string[]):Promise<number> {
             if(idlePrompt&&!running){injected=command;idlePrompt.abort();}
             else{queuedInputs.push(command);showFlash('runs when Codico is done');}
         };
-        const setTo=(theme:Theme|undefined):void=>{applyTheme(theme?.id);footer.render();};
+        const setTo=(theme:Theme|undefined):void=>{applyTheme(theme?.id);restyled();};
         /** /theme: the colours, tried on as the list moves. */
         const chooseTheme=async(name:string):Promise<void>=>{
             const wanted=name.toLowerCase();
@@ -3162,7 +3272,7 @@ export async function main(argv:string[]):Promise<number> {
                 choices:[{value:'auto',label:'Automatic',hint:'light or dark, to suit the terminal',current:(config.theme??'auto')==='auto'},
                     ...THEMES.map(theme=>({value:theme.id,label:theme.label,hint:theme.hint,current:config.theme===theme.id}))],
                 onMove:choice=>applyTheme(choice.value),preview:sample});
-            if(!chosen){setTheme(before);footer.render();return;}
+            if(!chosen){setTheme(before);restyled();return;}
             saveSetting('theme',chosen==='auto'?undefined:chosen);
             setTo(themeById(chosen));
             say(`  ${p.green(SYMBOLS.check)} ${chosen==='auto'?`Colours follow the terminal (now: ${currentTheme().label})`:`Theme: ${p.bold(currentTheme().label)}`}`);
@@ -4121,6 +4231,44 @@ export async function main(argv:string[]):Promise<number> {
                     ...entry.text.split('\n').map(line=>({text:line}))])));
                 continue;
             }
+            if(command==='/cd'){
+                // Another folder: typed (relative to this one, ~ for home, - for where the conversation was before), or chosen
+                let target:string|undefined;
+                if(rest==='-'){
+                    target=session?.movedFrom;
+                    if(!target){say(p.gray('  This conversation has not moved: there is no folder to go back to.'));continue;}
+                }else if(rest){
+                    const found=typedFolder(rest,opts.cwd);
+                    if('error' in found){warn(pe.yellow(`  ${found.error}`));continue;}
+                    target=found.folder;
+                }else{
+                    const recent=recentFolders(20).filter(entry=>!sameFolder(entry.folder,opts.cwd));
+                    const chosen=await pick({title:`Codico works in ${tildify(opts.cwd)}. Where should it go on?`,maxVisible:12,filter:true,
+                        choices:[...recent.map(entry=>({value:entry.folder,label:tildify(entry.folder),hint:`last used ${timeAgo(entry.at)}`})),
+                            {value:'\0other',label:'Another folder…',hint:'type its path'}],
+                        footer:'↑↓ to move · type to filter · enter to choose · esc to cancel'});
+                    if(!chosen){continue;}
+                    if(chosen==='\0other'){
+                        const typed=(await ask(p.gray('  Which folder? ')))?.trim();
+                        if(!typed){continue;}
+                        const found=typedFolder(typed,opts.cwd);
+                        if('error' in found){warn(pe.yellow(`  ${found.error}`));continue;}
+                        target=found.folder;
+                    }else{target=chosen;}
+                }
+                if(sameFolder(target,opts.cwd)){say(p.gray(`  Codico works in ${opts.cwd} already.`));continue;}
+                if(isSystemFolder(nativeFolder(target))){warn(pe.yellow(`  ${target} is a folder of the system: Codico does not move there. To work there on purpose, start it with codico --cwd "${target}".`));continue;}
+                await endTeam();
+                persist();
+                // The conversation goes with it: a copy kept with that folder's conversations (this one stays here as it is)
+                let carried:SavedSession|undefined;
+                if(store&&session&&agent?.history.length){
+                    try{carried=carryConversation(session,target);}
+                    catch(error){warn(pe.red(`  The conversation cannot go with it: ${(error as Error).message}`));continue;}
+                }
+                moving={folder:target,session:carried?.id};
+                break;
+            }
             if(command==='/duplicate'){
                 if(!store||!session){say(p.gray('  This conversation is not saved (--no-session): there is nothing to copy.'));continue;}
                 if(!agent!.history.length){say(p.gray('  Nothing to copy yet: this conversation is empty.'));continue;}
@@ -4325,6 +4473,10 @@ export async function main(argv:string[]):Promise<number> {
         await stopQuietIndexing();
         await endTeam();
         releaseTerminal();
+        if(moving){
+            await shutDown();
+            return startElsewhere(moving.folder,moving.session);
+        }
         stdout.write(p.gray(session?`\n  Session saved · resume with: codico --continue\n`:'\n'));
         return 0;
     }catch(error){
@@ -4335,15 +4487,6 @@ export async function main(argv:string[]):Promise<number> {
         else if(!(error as {reported?:boolean}).reported){warn('codico: '+message);}
         return 1;
     }finally{
-        renderer.spinner.stop();
-        releaseTerminal();
-        keys?.dispose();
-        void languageServers?.killAll();
-        await mcp?.close();
-        await browser?.close();
-        desktop?.stopAll();
-        apps.stop();
-        await debugging.stop();
-        terminal.close();
+        await shutDown();
     }
 }

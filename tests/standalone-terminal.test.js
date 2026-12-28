@@ -431,6 +431,8 @@ test('the chat in a terminal', { concurrency: 4 }, async t => {
       const { session } = await setUp(t, { env, background: 'rgb:ffff/ffff/ffff' });
       await session.until(READY, 'the prompt');
       assert.match(session.raw(), /\x1b\]11;\?\x07/, 'the terminal was asked');
+      // On a busy computer the answer can come after the first screen: what is drawn from then on suits it, the prompt too
+      for (let i = 0; i < 200 && !/\x1b\[38;2;5;80;174m/.test(session.raw()); i++) { await new Promise(resolve => setTimeout(resolve, 25)); }
       assert.match(session.raw(), /\x1b\[38;2;5;80;174m/, 'the accent of the light theme');
       assert.doesNotMatch(session.text(), /rgb:/);
       await session.type('hello', KEYS.enter);

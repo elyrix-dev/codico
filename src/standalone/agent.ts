@@ -38,6 +38,8 @@ import type { DesktopTool, LspTool } from '../toolParser';
 import { isReadOnlyTool, nativeClarifyBlock } from '../nativeTools';
 import { isDocumentationFile } from '../agentEfficiency';
 import { teamLabel, type TeamTool } from '../teamTools';
+import { nativeFolder } from '../backgroundGit';
+import { isSystemFolder } from './folders';
 
 /** Characters per token when sizing text for a window (the editor agent's estimate). */
 const CHARS_PER_TOKEN = 3;
@@ -384,6 +386,10 @@ export interface StandaloneConfig {
      * false: nobody can, and it is told to decide for itself. Not given: it is told neither.
      */
     canAsk?: boolean;
+    /** In the chat, the person can move Codico to another folder with /cd: the model is told so, and not to try itself. */
+    moveFolder?: boolean;
+    /** The folder the conversation was in before /cd moved it here. */
+    movedFrom?: string;
     /** Seconds a command may run before it is stopped (default 120). */
     commandTimeoutSeconds?: number;
     /** Which commands run in the operating system's sandbox (default: none). */
@@ -611,7 +617,8 @@ export class StandaloneAgent {
         const servers = available.has('lsp') ? LSP_PROMPT : '';
         const desktop = available.has('desktop') ? DESKTOP_PROMPT : '';
         const held = this.config.holdEdits && this.config.permissions !== 'read' ? EDITS_HELD_PROMPT : '';
-        return [instructions, environmentSection(this.workspace.cwd), 'Enabled tools for this session: ' + enabled, mode, held, this.config.team?.prompt ?? '', servers, desktop, questions, project, mcp, extra]
+        const folder = folderSection(this.workspace.cwd, !!this.config.moveFolder, this.config.movedFrom);
+        return [instructions, environmentSection(this.workspace.cwd), folder, 'Enabled tools for this session: ' + enabled, mode, held, this.config.team?.prompt ?? '', servers, desktop, questions, project, mcp, extra]
             .filter(Boolean).join('\n\n');
     }
 
@@ -1263,6 +1270,20 @@ export function environmentSection(cwd: string, platform: NodeJS.Platform = proc
     } else {
         lines.push(`run_terminal uses ${env.SHELL || '/bin/sh'}. Prefer list_directory, find_files and read_file over shell commands to look at files.`);
     }
+    return lines.join('\n');
+}
+
+/**
+ * The folder Codico works in: the model cannot change it (a cd in a command does not move it), the person can, with
+ * /cd in the chat. A folder of the system is said to be one; a conversation that moved says where it was before.
+ */
+export function folderSection(cwd: string, canMove: boolean, movedFrom?: string): string {
+    const lines: string[] = [];
+    if (canMove) { lines.push('You cannot change the workspace folder: a cd in a command does not move you. When the user wants you to work in another folder, tell them to type /cd <folder>: the chat goes on there, with this conversation.'); }
+    if (isSystemFolder(nativeFolder(cwd))) {
+        lines.push(`The workspace is a folder of the system (${cwd}), not a project: change nothing in it unless the user asks for exactly that.${canMove ? ' If they mean a project, ask them to type /cd <the project\'s folder>.' : ''}`);
+    }
+    if (movedFrom) { lines.push(`This conversation began in ${movedFrom}: the files named before it moved here are in that folder.`); }
     return lines.join('\n');
 }
 

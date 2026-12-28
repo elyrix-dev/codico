@@ -110,6 +110,8 @@ export interface SavedSession {
     marks?: RequestMark[];
     /** What the conversation view showed, with when each part happened: /timeline and codico history replay. */
     timeline?: TimelineEntry[];
+    /** The folder the conversation was in before /cd moved it here. */
+    movedFrom?: string;
 }
 
 /** A part of a conversation as it is saved; `at`: when it happened (milliseconds), 0 when not known. */
@@ -154,12 +156,76 @@ export function summarize(session: SavedSession): SessionSummary {
     return { id: session.id, model: session.model, updatedAt: session.updatedAt, title, requests: asked.length, starred: !!session.starred };
 }
 
+/** Sessions are kept with the rest of Codico's files: where CODICO_CONFIG says (a CI cache), else in ~/.codico. */
+export function sessionsRoot(): string {
+    return path.join(path.dirname(process.env.CODICO_CONFIG || path.join(os.homedir(), '.codico', 'config.json')), 'sessions');
+}
+
+/** A folder Codico worked in, and when it last did. */
+export interface RecentFolder { folder: string; at: string }
+
+/**
+ * The folders Codico worked in, the most recent first, from the conversations kept for each: those that are still
+ * there. Of each folder, only the start of its newest conversation is read.
+ */
+export function recentFolders(limit = 8, baseDir = sessionsRoot()): RecentFolder[] {
+    let names: string[];
+    try { names = fs.readdirSync(baseDir); } catch { return []; }
+    const found: { folder: string; at: number }[] = [];
+    for (const name of names) {
+        const dir = path.join(baseDir, name);
+        let newest: { file: string; at: number } | undefined;
+        try {
+            if (!fs.lstatSync(dir).isDirectory()) { continue; }
+            for (const file of fs.readdirSync(dir)) {
+                if (!file.endsWith('.json') || !SESSION_ID.test(file.slice(0, -5))) { continue; }
+                const at = fs.statSync(path.join(dir, file)).mtimeMs;
+                if (!newest || at > newest.at) { newest = { file: path.join(dir, file), at }; }
+            }
+        } catch { continue; }
+        const folder = newest && workspaceOf(newest.file);
+        if (newest && folder && isFolder(folder)) { found.push({ folder, at: newest.at }); }
+    }
+    return found.sort((a, b) => b.at - a.at).slice(0, limit).map(entry => ({ folder: entry.folder, at: new Date(entry.at).toISOString() }));
+}
+
+const isFolder = (folder: string): boolean => { try { return fs.statSync(folder).isDirectory(); } catch { return false; } };
+
+/** The folder a saved conversation belongs to, read from the start of its file (it comes before the history). */
+function workspaceOf(file: string): string | undefined {
+    let head: string;
+    try {
+        const fd = fs.openSync(file, 'r');
+        try {
+            const buffer = Buffer.alloc(8192);
+            head = buffer.toString('utf8', 0, fs.readSync(fd, buffer, 0, buffer.length, 0));
+        } finally { fs.closeSync(fd); }
+    } catch { return undefined; }
+    const found = /"workspace":("(?:[^"\\]|\\.)*")/.exec(head);
+    if (!found) { return undefined; }
+    try {
+        const folder: unknown = JSON.parse(found[1]);
+        return typeof folder === 'string' && path.isAbsolute(folder) ? folder : undefined;
+    } catch { return undefined; }
+}
+
+/**
+ * The conversation, to go on with in another folder (/cd): a copy kept with that folder's conversations, which knows
+ * where it was before. The points to go back to stay behind with the original: they are of the other folder's files.
+ */
+export function carryConversation(session: SavedSession, folder: string, baseDir = sessionsRoot()): SavedSession {
+    const store = new SessionStore(folder, baseDir);
+    const copy: SavedSession = { ...structuredClone(session), id: randomUUID(), workspace: store.workspace, movedFrom: session.workspace };
+    delete copy.marks;
+    store.save(copy);
+    return copy;
+}
+
 export class SessionStore {
     readonly root: string;
     readonly workspace: string;
 
-    /** Sessions are kept with the rest of Codico's files: where CODICO_CONFIG says (a CI cache), else in ~/.codico. */
-    constructor(workspace: string, baseDir: string = path.join(path.dirname(process.env.CODICO_CONFIG || path.join(os.homedir(), '.codico', 'config.json')), 'sessions')) {
+    constructor(workspace: string, baseDir: string = sessionsRoot()) {
         this.workspace = fs.realpathSync(workspace);
         const digest = createHash('sha256').update(process.platform === 'win32' ? this.workspace.toLowerCase() : this.workspace).digest('hex').slice(0, 24);
         this.root = path.join(baseDir, digest);
@@ -225,6 +291,7 @@ export class SessionStore {
         }
         parsed.marks = validMarks(parsed.marks);
         parsed.timeline = validTimeline(parsed.timeline);
+        if (typeof parsed.movedFrom !== 'string' || !path.isAbsolute(parsed.movedFrom) || parsed.movedFrom.length > 4096) { delete parsed.movedFrom; }
         return trimmed(parsed as SavedSession);
     }
 

@@ -1,0 +1,200 @@
+'use strict';
+// Where Codico works. A terminal opened as administrator starts in C:\Windows\System32, and some at the root of the
+// disk: folders of the system, where the chat asks where to work and a one-shot run changes nothing unless --cwd names
+// it. /cd moves a chat to another folder, its conversation with it. The packaged CLI, a simulated terminal, a fake model.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const cp = require('node:child_process');
+const m = require('../dist/standalone.js');
+const { KEYS, fakeModel, start, tempDir } = require('./helpers/terminalSession.js');
+
+const CLI = path.join(__dirname, '..', 'packages', 'cli', 'bin', 'codico.js');
+const READY = /\? shortcuts/;
+/** A folder of the system on every system: the root of the disk the temporary folder is on. */
+const ROOT = path.parse(os.tmpdir()).root;
+const escapeRegex = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const systemPrompt = request => request.messages.find(message => message.role === 'system').content;
+
+/** A conversation saved for this folder, as the chat saves one: the folder is then one Codico worked in. */
+function workedIn(home, folder) {
+  const store = new m.SessionStore(folder, path.join(home, '.codico', 'sessions'));
+  const session = store.create('ollama/test-model');
+  session.history.push({ role: 'user', content: 'hello' }, { role: 'assistant', content: 'Hi.' });
+  store.save(session);
+  return session;
+}
+
+test('the folders of the system: Windows\' own and its programs\', the root of a disk, /, /etc, /usr/bin…; not a project', () => {
+  const env = { SystemRoot: 'C:\\WINDOWS', ProgramFiles: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)', ProgramData: 'C:\\ProgramData' };
+  for (const folder of ['C:\\Windows\\System32', 'c:\\windows', 'C:\\', 'D:\\', 'C:\\Program Files\\nodejs', 'C:\\ProgramData', '\\\\server\\share']) {
+    assert.equal(m.isSystemFolder(folder, 'win32', env), true, folder);
+  }
+  for (const folder of ['C:\\Users\\ada\\project', 'D:\\work\\app', 'C:\\Windows-tools', 'C:\\Program Files Data', '\\\\server\\share\\project']) {
+    assert.equal(m.isSystemFolder(folder, 'win32', env), false, folder);
+  }
+  for (const folder of ['/', '/etc', '/usr/bin', '/usr/lib/node_modules', '/System/Library', '/var', '/private/etc']) {
+    assert.equal(m.isSystemFolder(folder, 'linux', {}), true, folder);
+  }
+  for (const folder of ['/home/ada/project', '/usr/local/src/app', '/var/www/site', '/tmp/x', '/Users/ada/app', '/opt/app', '/etcetera']) {
+    assert.equal(m.isSystemFolder(folder, 'darwin', {}), false, folder);
+  }
+});
+
+test('a folder typed: quotes, ~, relative to the folder; one that is not there, or a file, is said', t => {
+  const base = tempDir(t, 'codico-folders-');
+  fs.mkdirSync(path.join(base, 'my app'));
+  fs.writeFileSync(path.join(base, 'notes.txt'), 'x');
+  assert.deepEqual(m.typedFolder('"my app"', base), { folder: path.join(base, 'my app') });
+  assert.deepEqual(m.typedFolder('  my app  ', base), { folder: path.join(base, 'my app') });
+  assert.deepEqual(m.typedFolder('~', base), { folder: os.homedir() });
+  assert.match(m.typedFolder('notes.txt', base).error, /is a file, not a folder/);
+  assert.match(m.typedFolder('nowhere', base).error, /There is no folder .*nowhere/);
+  assert.equal(m.sameFolder(path.join(base, 'my app', '..'), base), true);
+  assert.equal(m.sameFolder(path.join(base, 'my app'), base), false);
+});
+
+test('the folders Codico worked in, the most recent first, those still there; a conversation carried to another folder knows where it was', t => {
+  const base = tempDir(t, 'codico-sessions-');
+  const [first, second, gone] = ['first', 'second', 'gone'].map(name => tempDir(t, `codico-work-${name}-`));
+  const save = (folder, minutesAgo) => {
+    const store = new m.SessionStore(folder, base);
+    const session = store.create('ollama/test-model');
+    session.history.push({ role: 'user', content: `hello from ${path.basename(folder)}` });
+    store.save(session);
+    const when = new Date(Date.now() - minutesAgo * 60_000);
+    fs.utimesSync(path.join(store.root, `${session.id}.json`), when, when);
+    return session;
+  };
+  save(first, 60);
+  const inSecond = save(second, 1);
+  save(gone, 0);
+  fs.rmSync(gone, { recursive: true, force: true });
+  assert.deepEqual(m.recentFolders(8, base).map(entry => entry.folder), [second, first]);
+  assert.deepEqual(m.recentFolders(1, base).map(entry => entry.folder), [second]);
+  assert.deepEqual(m.recentFolders(8, path.join(base, 'none')), []);
+
+  const carried = m.carryConversation({ ...inSecond, marks: [{ label: 'hello', history: 0, at: 1 }] }, first, base);
+  const there = new m.SessionStore(first, base).load(carried.id);
+  assert.notEqual(carried.id, inSecond.id);
+  assert.equal(there.workspace, first);
+  assert.equal(there.movedFrom, second);
+  assert.deepEqual(there.history, inSecond.history);
+  assert.equal(there.marks, undefined, 'the points to go back to are of the other folder\'s files');
+  assert.deepEqual(new m.SessionStore(second, base).load(inSecond.id).history, inSecond.history, 'the original stays');
+});
+
+test('the command line of a chat started again elsewhere, and what the model is told about its folder', t => {
+  assert.deepEqual(m.movedArgs(['--model', 'x', '--cwd', 'a', '--resume', 'abcd', '-c', '--worktree', '--auto']), ['--model', 'x', '--auto']);
+  assert.deepEqual(m.movedArgs(['chat', '--allow-edits', '--continue']), ['chat', '--allow-edits']);
+  assert.deepEqual(m.movedArgs(['setup']), []);
+
+  const project = tempDir(t, 'codico-folders-');
+  const told = m.folderSection(project, true, path.join(project, 'before'));
+  assert.match(told, /You cannot change the workspace folder: a cd in a command does not move you\..*type \/cd <folder>/);
+  assert.match(told, new RegExp(`This conversation began in ${escapeRegex(path.join(project, 'before'))}`));
+  assert.doesNotMatch(told, /folder of the system/);
+  assert.equal(m.folderSection(project, false), '', 'a one-shot run is told nothing');
+  assert.match(m.folderSection(ROOT, true), /The workspace is a folder of the system .*not a project.*ask them to type \/cd <the project's folder>/);
+  assert.doesNotMatch(m.folderSection(ROOT, false), /\/cd/);
+});
+
+test('a one-shot run allowed to change files does not start in a folder of the system; one given its folder with --cwd does', t => {
+  const home = tempDir(t, 'codico-folders-home-');
+  const project = tempDir(t, 'codico-folders-project-');
+  const run = args => cp.spawnSync(process.execPath, [CLI, 'agent', '--no-stdin', '--model', 'ollama/test-model', '--ollama-url', 'http://127.0.0.1:9', ...args], {
+    cwd: ROOT, encoding: 'utf8', timeout: 60_000, windowsHide: true,
+    env: { ...process.env, HOME: home, USERPROFILE: home, CODICO_CONFIG: path.join(home, '.codico', 'config.json'), CODICO_MODEL: '' },
+  });
+  const refused = run(['--allow-edits', 'tidy this folder']);
+  assert.equal(refused.status, 64, refused.stderr);
+  assert.match(refused.stderr, /is a folder of the system: Codico changes nothing there unless --cwd names it\. Run Codico from your project's folder, or give the folder: codico agent --cwd <folder>/);
+  assert.match(run(['--auto', 'tidy this folder']).stderr, /is a folder of the system/);
+  const given = run(['--cwd', project, '--allow-edits', 'tidy this folder']);
+  assert.doesNotMatch(given.stderr, /folder of the system/, 'it goes on to the model, which is not there');
+});
+
+test('the chat started in a folder of the system asks where to work: a folder it worked in before, chosen', async t => {
+  const { url, requests } = await fakeModel(t, () => ({ text: 'A short answer.' }));
+  const home = tempDir(t, 'codico-folders-home-');
+  const project = tempDir(t, 'codico-folders-project-');
+  workedIn(home, project);
+  const session = start(t, { url, cwd: ROOT, home, columns: 140 });
+  await session.until(/a folder of the system, not a project\. Where should it work\?/, 'the question');
+  await session.shows(/Another folder…[\s\S]*Stay here/, 'the choices');
+  assert.match(session.screen().join('\n'), new RegExp(`${escapeRegex(project)} +last used`), 'the folder it worked in');
+  await session.send(KEYS.enter);
+  // As in any folder with a recent conversation
+  await session.until(/Continue your last conversation here\? \(.*"hello"\)/, 'the conversation there');
+  await session.send(KEYS.esc);
+  await session.until(READY, 'the chat');
+  await session.type('hello', KEYS.enter);
+  await session.until(/A short answer\./, 'the answer');
+  assert.match(systemPrompt(requests.at(-1)), new RegExp(`workspace ${escapeRegex(project)};`));
+  assert.doesNotMatch(systemPrompt(requests.at(-1)), /folder of the system/);
+});
+
+test('the chat started in a folder of the system: another folder typed, or there in Ask mode, where the model is told', async t => {
+  const { url, requests } = await fakeModel(t, () => ({ text: 'A short answer.' }));
+  const home = tempDir(t, 'codico-folders-home-');
+  const project = tempDir(t, 'codico-folders-project-');
+  const typed = start(t, { url, cwd: ROOT, home, columns: 140 });
+  await typed.shows(/Another folder…[\s\S]*Stay here/, 'the choices, without folders from before');
+  await typed.send(KEYS.enter);
+  await typed.until(/Folder:/, 'where to type it');
+  await typed.type(project, KEYS.enter);
+  await typed.until(READY, 'the chat');
+  await typed.type('hello', KEYS.enter);
+  await typed.until(/A short answer\./, 'the answer');
+  assert.match(systemPrompt(requests.at(-1)), new RegExp(`workspace ${escapeRegex(project)};`));
+
+  const staying = start(t, { url, cwd: ROOT, home: tempDir(t, 'codico-folders-home-'), columns: 140 });
+  await staying.shows(/Another folder…[\s\S]*Stay here/, 'the choices');
+  await staying.send(KEYS.down);
+  await staying.send(KEYS.enter);
+  await staying.until(new RegExp(`Codico reads ${escapeRegex(ROOT)} and changes nothing there\\. /cd <folder> moves it to your project\\.`), 'what it does there');
+  await staying.until(READY, 'the chat');
+  await staying.type('hello', KEYS.enter);
+  await staying.until(/ask ❯ hello[\s\S]*A short answer\./, 'the answer, in Ask mode');
+  assert.match(systemPrompt(requests.at(-1)), /read-only/);
+  assert.match(systemPrompt(requests.at(-1)), /The workspace is a folder of the system .*ask them to type \/cd <the project's folder>\./);
+});
+
+test('/cd: the chat goes on in another folder with the conversation, and /cd - goes back', async t => {
+  // Each answer names its request: a chat that goes on shows the earlier ones again
+  const { url, requests } = await fakeModel(t, ({ said }) => ({ text: `The answer to ${said}.` }));
+  const home = tempDir(t, 'codico-folders-home-');
+  const [first, second] = ['first', 'second'].map(name => tempDir(t, `codico-folders-${name}-`));
+  const session = start(t, { url, cwd: first, home, columns: 140 });
+  await session.until(READY, 'the chat');
+  await session.type('/cd nowhere-at-all', KEYS.enter);
+  await session.until(/There is no folder .*nowhere-at-all\./, 'a folder that is not there');
+  await session.type(`/cd ${first}`, KEYS.enter);
+  await session.until(/Codico works in .* already\./, 'the same folder');
+  // Quoted: a line that ends with \ goes on on the next one
+  await session.type(`/cd "${ROOT}"`, KEYS.enter);
+  await session.until(/is a folder of the system: Codico does not move there\.\s+To work there on purpose, start it with\s+codico --cwd/, 'a folder of the system');
+  await session.type('hello', KEYS.enter);
+  await session.until(/The answer to hello\./, 'the answer');
+  assert.match(systemPrompt(requests.at(-1)), /type \/cd <folder>: the chat goes on there, with this conversation\./);
+
+  await session.type(`/cd ${second}`, KEYS.enter);
+  await session.until(new RegExp(`Codico goes on in ${escapeRegex(second)}, with this conversation\\.`), 'the move');
+  await session.until(READY, 'the chat in the other folder');
+  await session.type('and now', KEYS.enter);
+  await session.until(/The answer to and now\./, 'the answer there');
+  const there = requests.at(-1);
+  assert.match(systemPrompt(there), new RegExp(`workspace ${escapeRegex(second)};`));
+  assert.match(systemPrompt(there), new RegExp(`This conversation began in ${escapeRegex(first)}:`));
+  assert.deepEqual(there.messages.filter(message => message.role === 'user').map(message => message.content), ['hello', 'and now']);
+
+  await session.type('/cd -', KEYS.enter);
+  await session.until(new RegExp(`Codico goes on in ${escapeRegex(first)}, with this conversation\\.`), 'back');
+  await session.until(READY, 'the chat back in the first folder');
+  await session.type('/exit', KEYS.enter);
+  assert.equal(await session.exited, 0, 'each chat ends with the one it started');
+  const saved = new m.SessionStore(first, path.join(home, '.codico', 'sessions')).list();
+  assert.equal(saved.length, 2, 'the conversation as it was, and as it came back');
+});

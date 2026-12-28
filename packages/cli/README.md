@@ -99,6 +99,7 @@ In Agent mode, press `a` on a command to always allow it in this folder, such as
 | `/coverage` | ask for tests of the lines no test runs, from your coverage report |
 | `/effort` | set how hard the model thinks |
 | `/resume` | open an earlier conversation |
+| `/cd` | move Codico to another folder, with the conversation |
 | `/` or `?` | see every command or shortcut |
 
 ```sh

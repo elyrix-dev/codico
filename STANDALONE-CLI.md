@@ -274,6 +274,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/newrule [what]` | Turn a correction or a preference into a rule file |
 | `/compact` | Summarise the conversation into a new session to free up context |
 | `/duplicate` | Go on in a copy of this conversation; the original stays as it was (`/fork` too) |
+| `/cd [folder\|-]` | Move Codico to another folder, with this conversation (see [Another folder](#another-folder)) |
 | `/status`, `/cost` | Model, plan model, mode, what is approved without asking, changes, session, token use and cost (when the provider reports it) |
 | `/skills` | Project agents and skills |
 | `/mcp` | MCP servers: status, tools, log, restart, sign in or out, on or off for this folder |
@@ -526,6 +527,22 @@ An id can be shortened to its first characters. Starring or renaming a conversat
 
 Continuing a conversation shows the latest part of it again, and `/rewind`, `/undo` and `/diff` know what it did before
 (the files for a week, as long as checkpoints are kept).
+
+### Another folder
+
+Codico works in the folder it started in, and cannot change it itself: a `cd` in a command does not move it. `/cd`
+does:
+
+- `/cd <folder>` names the folder (relative to the current one, `~` for your home folder), `/cd -` goes back to the
+  folder the conversation was in before, and `/cd` alone lists the folders Codico worked in, the most recent first.
+- The chat ends and starts again there, in the same terminal, with the conversation. Its copy is kept with that folder's
+  conversations; the original stays in the first folder as it was, with its points to go back to.
+- What Codico may do is that folder's own: it asks, unless the chat was started with `--auto` or `--allow-*`.
+
+A terminal opened as administrator starts in `C:\Windows\System32`, and some start at the root of the disk. When Codico
+starts in a folder of the system, the chat first asks where to work: a folder it worked in before, another one, or
+there, in Ask mode, where it changes nothing. A one-shot `codico agent` allowed to change files refuses to start in such
+a folder unless `--cwd` names it, and `/cd` does not move there.
 
 ### Pull requests and GitHub
 
