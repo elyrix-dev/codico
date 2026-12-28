@@ -281,4 +281,16 @@ export class SessionStore {
         if (!fs.existsSync(this.root)) { return; }
         fs.unlinkSync(this.file(id));
     }
+
+    /**
+     * An independent copy of a conversation, saved under a new id and named "<its name> (copy)": the same requests,
+     * answers and steps, to go on with differently while the original stays as it is. A copy is never starred.
+     */
+    duplicate(id: string): SavedSession {
+        const source = this.load(id);
+        const copy: SavedSession = { ...structuredClone(source), id: randomUUID(), title: `${summarize(source).title.slice(0, 190)} (copy)` };
+        delete copy.starred;
+        this.save(copy);
+        return copy;
+    }
 }

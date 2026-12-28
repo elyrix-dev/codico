@@ -6,6 +6,7 @@
  *   codico history rename <id> <title…>       give one a name
  *   codico history star|unstar <id>           mark one as a favourite (listed first)
  *   codico history search <words…>            the ones that mention all the words
+ *   codico history duplicate <id>             a copy of one, to go on with differently (the original stays)
  *   codico history delete <id>                delete one
  * An id can be shortened to its first characters. `--starred` lists the favourites only.
  */
@@ -14,7 +15,7 @@ import * as path from 'node:path';
 import type { ChatMessage } from '../../openRouterClient';
 import { messageText } from '../../historyCompaction';
 import { questionsAsText } from '../../clarify';
-import { SavedSession, SessionStore, SessionSummary, typedRequests } from '../sessions';
+import { SavedSession, SessionStore, SessionSummary, summarize, typedRequests } from '../sessions';
 import { CommandContext, takeOption, timeAgo } from './context';
 import { playTimeline, replayItems, untimedEntries } from '../replay';
 import { getNativeToolDefinitions } from '../../nativeTools';
@@ -169,5 +170,11 @@ export async function historyCommand(args: string[], ctx: CommandContext): Promi
         out.write(`${p.green('✓')} Deleted ${session.id.slice(0, 8)}\n`);
         return 0;
     }
-    throw new Error(`Unknown history action "${action}" (list, show, export, rename, star, unstar, search, delete)`);
+    if (action === 'duplicate' || action === 'copy') {
+        const copy = store.duplicate(pick(rest[0]).id);
+        if (ctx.json) { out.write(JSON.stringify(summarize(copy)) + '\n'); return 0; }
+        out.write(`${p.green('✓')} Copied as ${copy.id.slice(0, 8)} "${copy.title}": go on with it with codico --resume ${copy.id.slice(0, 8)}\n`);
+        return 0;
+    }
+    throw new Error(`Unknown history action "${action}" (list, show, export, rename, star, unstar, search, duplicate, delete)`);
 }

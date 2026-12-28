@@ -268,6 +268,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/rules` | The instruction and rule files, which apply now, and turning one off for this folder |
 | `/newrule [what]` | Turn a correction or a preference into a rule file |
 | `/compact` | Summarise the conversation into a new session to free up context |
+| `/duplicate` | Go on in a copy of this conversation; the original stays as it was (`/fork` too) |
 | `/status`, `/cost` | Model, plan model, mode, what is approved without asking, changes, session, token use and cost (when the provider reports it) |
 | `/skills` | Project agents and skills |
 | `/mcp` | MCP servers: status, tools, log, restart, sign in or out, on or off for this folder |
@@ -467,6 +468,7 @@ codico history show <id>
 codico history replay <id>      # play it again as it happened, faster (--speed 4, --speed 0: all at once)
 codico history export <id> -o review.html     # or a .md name for Markdown
 codico history rename <id> "Login page"
+codico history duplicate <id>   # a copy to go on with differently, the original as it was (/duplicate in the chat)
 codico history delete <id>
 codico --resume <id>            # continue one; codico -c continues the latest
 ```

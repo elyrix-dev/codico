@@ -172,6 +172,7 @@ export const HELP = [
 '  /diff [last|git|--editor|--print] /undo /redo /rewind /permissions /rules /newrule',
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /index /verbose',
+'  /duplicate',
 '  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
 '  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove] /marketplace [words]',
 '',
@@ -457,6 +458,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/repos',description:'The repositories a team works across (/repos add <folder>, /repos remove <name>)'},
     {name:'/marketplace',description:'Community skills, agents, MCP servers and hooks: install one after its review, update, remove'},
     {name:'/index',description:'The semantic index: search_code also finds code by what it does (/index search <words>)'},
+    {name:'/duplicate',description:'Go on in a copy of this conversation; the original stays as it was'},
     {name:'/rewind',description:'Go back to before an earlier request: files, conversation or both (esc esc)'},
     {name:'/timeline',description:'What each request did and how long each step took; go back to one (r)'},
     {name:'/permissions',description:'Choose what Codico may do without asking'},
@@ -478,7 +480,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/exit',description:'Quit Codico'},
 ];
 /** Names that run a command of the list under another name. */
-const COMMAND_ALIASES:Record<string,string>={'/checkpoints':'/rewind','/quit':'/exit','/clear':'/new','/panel':'/overview'};
+const COMMAND_ALIASES:Record<string,string>={'/checkpoints':'/rewind','/quit':'/exit','/clear':'/new','/panel':'/overview','/fork':'/duplicate'};
 
 /** A request as the /rewind list names it: what was typed, or what Codico's own prompt was for. */
 export function requestLabel(prompt:string,typed?:string):string{
@@ -3853,6 +3855,18 @@ export async function main(argv:string[]):Promise<number> {
             }
             if(command==='/index'){
                 await indexMenu(rest);
+                continue;
+            }
+            if(command==='/duplicate'){
+                if(!store||!session){say(p.gray('  This conversation is not saved (--no-session): there is nothing to copy.'));continue;}
+                if(!agent!.history.length){say(p.gray('  Nothing to copy yet: this conversation is empty.'));continue;}
+                await endTeam();
+                persist();
+                const original=session;
+                let copy:SavedSession;
+                try{copy=store.duplicate(original.id);}catch(error){warn(pe.red(`  The copy failed: ${(error as Error).message}`));continue;}
+                session=copy;
+                say(`  ${p.green(SYMBOLS.check)} Now in a copy of this conversation, ${p.bold(copy.id.slice(0,8))} "${truncate(copy.title??'',60)}".`+p.gray(` The original stays as it was: /resume ${original.id.slice(0,8)} goes back to it.`));
                 continue;
             }
             if(command==='/new'){

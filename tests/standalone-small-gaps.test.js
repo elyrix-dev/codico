@@ -1,0 +1,116 @@
+'use strict';
+// The smaller gaps between the CLI and the extension, one part of this file each.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const cp = require('node:child_process');
+const m = require('../dist/standalone.js');
+
+function tempDir(t, prefix) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  return dir;
+}
+
+function isolatedHome(t) {
+  const home = tempDir(t, 'codico-home-');
+  const previous = process.env.CODICO_CONFIG;
+  process.env.CODICO_CONFIG = path.join(home, '.codico', 'config.json');
+  t.after(() => { if (previous === undefined) { delete process.env.CODICO_CONFIG; } else { process.env.CODICO_CONFIG = previous; } });
+  return home;
+}
+
+function capture() {
+  let text = '';
+  return { stream: { write: s => { text += s; return true; }, isTTY: false, columns: 100 }, text: () => text };
+}
+const context = (cwd, over = {}) => { const out = capture(); const err = capture(); return { out, err, ctx: { cwd, json: false, p: m.painter(false), out: out.stream, err: err.stream, ollamaUrl: '', interactive: false, ...over } }; };
+
+/**
+ * A local model: `script({ said, steps, sent })` answers { text }, { tool: [name, arguments] }, and may add { reasoning }
+ * (streamed as the reasoning field local servers use).
+ */
+async function scriptedModel(t, script) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', async () => {
+      if (req.method === 'GET') { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ models: [{ name: 'test-model' }], data: [{ id: 'test-model' }] })); return; }
+      const sent = JSON.parse(body || '{}');
+      if (!sent.messages) { res.statusCode = 404; res.end('{}'); return; }
+      requests.push(sent);
+      const last = sent.messages.map(message => message.role).lastIndexOf('user');
+      const content = sent.messages[last].content;
+      const said = typeof content === 'string' ? content : content.filter(part => part.type === 'text').map(part => part.text).join('');
+      const steps = sent.messages.slice(last).filter(message => message.role === 'tool').length;
+      const reply = await script({ said, steps, sent });
+      res.setHeader('content-type', 'text/event-stream');
+      const send = delta => res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta }] })}\n\n`);
+      if (reply.reasoning) { send({ role: 'assistant', reasoning: reply.reasoning }); }
+      if (reply.tool) { send({ role: 'assistant', content: null, tool_calls: [{ index: 0, id: `call_${steps}`, type: 'function', function: { name: reply.tool[0], arguments: JSON.stringify(reply.tool[1]) } }] }); }
+      else { send({ role: 'assistant', content: reply.text ?? '' }); }
+      res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: reply.tool ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 10 } })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  return { url: `http://127.0.0.1:${server.address().port}`, requests };
+}
+
+const chatArgs = url => ['--model', 'ollama/test-model', '--ollama-url', url, '--allow-edits', '--allow-commands'];
+/** A home for the chat, with its settings: no review of each change, which would ask the scripted model too. */
+function chatHome(sessionDir, t, prefix, settings = {}) {
+  const home = sessionDir(t, prefix);
+  fs.mkdirSync(path.join(home, '.codico'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.codico', 'config.json'), JSON.stringify({ autoReview: 'off', ...settings }));
+  return home;
+}
+
+// ── Duplicating a conversation ──────────────────────────────────────────────────
+
+test('duplicating a conversation: a copy to go on with, named so, never starred; the original as it was', async t => {
+  const home = isolatedHome(t);
+  const dir = tempDir(t, 'codico-duplicate-');
+  const store = new m.SessionStore(dir);
+  const original = store.create('ollama/test-model');
+  original.history.push({ role: 'user', content: 'fix the parser' }, { role: 'assistant', content: 'Fixed.' });
+  original.starred = true;
+  store.save(original);
+  const copy = store.duplicate(original.id);
+  assert.notEqual(copy.id, original.id);
+  assert.equal(copy.title, 'fix the parser (copy)');
+  assert.equal(copy.starred, undefined);
+  copy.history.push({ role: 'user', content: 'and the lexer' });
+  assert.equal(store.load(original.id).history.length, 2, 'they share nothing');
+  const out = context(dir);
+  assert.equal(await m.historyCommand(['duplicate', original.id.slice(0, 8)], out.ctx), 0);
+  assert.match(out.out.text(), /^✓ Copied as [0-9a-f]{8} "fix the parser \(copy\)": go on with it with codico --resume [0-9a-f]{8}\n$/);
+  assert.equal(store.list().length, 3);
+  assert.ok(fs.existsSync(path.join(home, '.codico', 'sessions')));
+});
+
+test('in the chat: /duplicate goes on in a copy of the conversation; the original stays as it was', async t => {
+  const { start, KEYS, tempDir: sessionDir } = require('./helpers/terminalSession.js');
+  const dir = sessionDir(t, 'codico-duplicate-chat-');
+  const { url } = await scriptedModel(t, ({ said }) => ({ text: `Answered: ${said}.` }));
+  const home = chatHome(sessionDir, t, 'codico-duplicate-chat-home-');
+  const session = start(t, { url, cwd: dir, home, columns: 140, rows: 40, args: chatArgs(url) });
+  await session.shows(/Ask Codico to do something/, 'the input box', 20_000);
+  await session.type('hello', KEYS.enter);
+  await session.until(/Answered: hello\./, 'the first answer', 20_000);
+  await session.type('/duplicate', KEYS.enter);
+  const [, copyId] = await session.until(/Now in a copy of this conversation, ([0-9a-f]{8}) "hello \(copy\)"/, 'the copy', 20_000);
+  await session.type('second', KEYS.enter);
+  await session.until(/Answered: second\./, 'the answer in the copy', 20_000);
+  const store = new m.SessionStore(dir, path.join(home, '.codico', 'sessions'));
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline && !store.list().some(entry => entry.id.startsWith(copyId) && entry.requests === 2)) { await new Promise(resolve => setTimeout(resolve, 200)); }
+  const sessions = store.list();
+  assert.equal(sessions.length, 2);
+  assert.deepEqual([sessions.find(entry => entry.id.startsWith(copyId)).requests, sessions.find(entry => !entry.id.startsWith(copyId)).requests], [2, 1]);
+});
