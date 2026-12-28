@@ -2,7 +2,7 @@
 
 All notable changes to Codico will be documented in this file.
 
-## Unreleased
+## 0.20.0 - 2026-12-28
 
 ### Added
 
