@@ -21,6 +21,7 @@ All notable changes to Codico will be documented in this file.
 - **Standalone CLI: follow-up suggestions, as in the extension.** `/next` asks the model for three requests you might make next, and sends the one you choose. With `followUps` on, they come after each answer, above the box. It is off by default, since each set is one more request to the model.
 - **Standalone CLI: tests from coverage.** `/coverage` reads the coverage report (LCOV or Istanbul), lists the files with lines no test runs, the least covered first, and asks Codico to write the tests for the one you choose. `codico coverage` lists them in a shell.
 - **Standalone CLI: commits with a message the model writes.** `/commit` commits what is staged, or the files the conversation changed, after showing the message. `autoCommit` commits the files each request changed when it ends: only them, never your other changes. `codico commit` does it for what is staged, and `--print` prints the message alone, for a hook.
+- **Standalone CLI: Edits mode, as in the extension.** `/edits` holds Codico's changes instead of writing them. When the request ends, you accept all of them, go through them change by change, or reject them; only what you accept is written, and Codico hears what became of its changes. A file that changes on disk meanwhile is not overwritten.
 
 ### Fixed
 

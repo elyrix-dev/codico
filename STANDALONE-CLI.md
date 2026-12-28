@@ -264,6 +264,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/undo` | Put files back as they were before the last request that changed some (again: the one before) |
 | `/redo` | Take back the last `/undo` (or the files of a `/rewind`) |
 | `/rewind` | Go back to before an earlier request: files, conversation or both (Esc Esc; `/checkpoints` also works) |
+| `/edits [on\|off]` | Hold Codico's changes and review them when each request ends: all, change by change, or none |
 | `/commit [message]` | Commit with a message the model writes: what is staged, else what this conversation changed |
 | `/coverage [file\|report]` | Ask for tests of the lines no test runs, from the coverage report |
 | `/next` | Three requests you might make next, written by the model: choose one to send it |
@@ -314,6 +315,20 @@ file in the transcript. `/diff last` shows the last request's changes, `/diff gi
 untracked files), and paths narrow any of them (`/diff src/api`). `--print` puts the diff in the transcript instead, and
 `--editor` opens each changed file side by side in VS Code (as it was, and as it is now). [Finding your
 way](#finding-your-way) lists the keys.
+
+### Edits mode
+
+`/edits` holds Codico's changes instead of writing them. When the request ends, you see each file with the lines it
+adds and removes, and choose:
+- accept all of it;
+- go through it change by change: accept or reject each part, the rest of a file, or everything left;
+- see the whole change first;
+- reject all of it.
+
+Only what you accept is written, and Codico is told what became of its changes with your next message. While changes
+are held, Codico reads them back as written, but commands see the files as they are on disk, so it does not test them.
+A file that changes on disk meanwhile is not overwritten. `/edits off` writes changes as they come again, asking first
+as your mode says. `/undo` puts back what was written.
 
 ### Commits
 

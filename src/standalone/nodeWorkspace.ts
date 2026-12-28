@@ -177,6 +177,42 @@ export class NodeWorkspace {
     onApp?: (origin: string) => void;
     /** search_code's evidence from the project's semantic index (codico index), when it has one. */
     semantic?: SemanticEvidence;
+    /**
+     * Edits mode: file changes are held here, by absolute path, instead of written; reads see them. The person reviews
+     * them when the request ends (writeHeld). `original`: the file on disk when it was first held (null: a new file).
+     */
+    held?: Map<string, { file: string; original: string | null; proposed: string }>;
+
+    /** Edits mode: a change held instead of written (the file as it first was is kept, to show the whole change). */
+    private hold(target: string, shown: string, original: string | null, proposed: string): string {
+        const earlier = this.held!.get(target);
+        const before = earlier ? earlier.original : original;
+        if (earlier?.proposed === proposed || (!earlier && original === proposed)) { return `Unchanged ${shown}`; }
+        // Back to how it was on disk: nothing is held for it any more
+        if (before === proposed) { this.held!.delete(target); return `${shown} is as it is on disk again: nothing is held for it`; }
+        this.held!.set(target, { file: path.relative(this.cwd, target).split(path.sep).join('/'), original: before, proposed });
+        return `Held ${shown} for review (${Buffer.byteLength(proposed, 'utf8')} bytes): the person accepts or rejects it when this request ends. `
+            + 'Go on as if it were written: reading the file shows your change, but commands see the file as it is on disk.';
+    }
+
+    /** Edits mode: what is held, in the order it was first changed. */
+    heldChanges(): Array<{ absolute: string; file: string; original: string | null; proposed: string }> {
+        return [...(this.held ?? new Map()).entries()].map(([absolute, change]) => ({ absolute, ...change }));
+    }
+
+    /**
+     * Writes the accepted version of a held file and lets go of it. Not when the file changed on disk since it was
+     * held: what someone else wrote there is not overwritten.
+     */
+    async writeHeld(absolute: string, content: string, signal: AbortSignal = new AbortController().signal): Promise<'written' | 'changed'> {
+        const change = this.held?.get(absolute);
+        if (!change) { return 'changed'; }
+        const now = await readEditable(absolute).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') { return null; } throw error; });
+        this.held!.delete(absolute);
+        if (now !== change.original) { return 'changed'; }
+        await this.replaceAtomic(absolute, content, signal);
+        return 'written';
+    }
     readonly cwd: string;
     readonly permissions: CliPermission;
     private readonly approve: CliApproval;
@@ -403,7 +439,8 @@ export class NodeWorkspace {
                 const stat = await fs.promises.stat(absolute);
                 if (!stat.isFile()) { return 'Not a file'; }
                 if (stat.size > FILE_LIMIT) { return 'File too large to read (2 MB limit)'; }
-                const content = this.unsaved?.(absolute) ?? await fs.promises.readFile(absolute, { encoding: 'utf8', signal });
+                // Edits mode: a held change is what the file is, for the agent
+                const content = this.held?.get(absolute)?.proposed ?? this.unsaved?.(absolute) ?? await fs.promises.readFile(absolute, { encoding: 'utf8', signal });
                 if (content.includes('\0')) { return 'Binary file: use a text file'; }
                 const large = tool.startLine == null && tool.endLine == null && content.split('\n', 301).length > 300;
                 const view = sliceFileByLines(content.replace(/\r\n/g, '\n'), tool.startLine, tool.endLine, large ? 60 : 160);
@@ -502,6 +539,7 @@ export class NodeWorkspace {
                 try { original = await readEditable(target); }
                 catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } }
                 if (Buffer.byteLength(tool.content, 'utf8') > FILE_LIMIT) { return 'Edit rejected: proposed file exceeds 2 MB limit'; }
+                if (this.held) { return this.hold(target, tool.filepath, original ?? null, tool.content); }
                 if (original === tool.content) { return `Unchanged ${tool.filepath}`; }
                 const diff = original === undefined ? tool.content.replace(/\n$/, '').split('\n').map(line => '+' + line).join('\n')
                     : computeLineDiff(original, tool.content, APPROVAL_DIFF_LINES);
@@ -522,7 +560,9 @@ export class NodeWorkspace {
             case 'edit_file': {
                 if (this.permissions === 'read') { return 'Denied: edits are disabled. Use --allow-edits.'; }
                 const target = this.resolve(tool.filepath);
-                const original = await readEditable(target);
+                // Edits mode: an edit applies to what is held for the file
+                const disk = this.held?.has(target) ? this.held.get(target)!.original : undefined;
+                const original = this.held?.get(target)?.proposed ?? await readEditable(target);
                 // A model often copies LF text from the numbered view of a CRLF file.
                 // Keep literal matching and reject even overlapping duplicate matches.
                 const windows = original.includes('\r\n') && !/(^|[^\r])\n/.test(original);
@@ -544,6 +584,11 @@ export class NodeWorkspace {
                 const proposed = original.slice(0, offset) + replacement + original.slice(offset + oldText.length);
                 if (proposed === original) { return `Unchanged ${tool.filepath}`; }
                 if (Buffer.byteLength(proposed, 'utf8') > FILE_LIMIT) { return 'Edit rejected: proposed file exceeds 2 MB limit'; }
+                if (this.held) {
+                    const line = original.slice(0, offset).split('\n').length;
+                    const snippet = editResultSnippet(proposed.split(/\r?\n/), line - 1, replacement.split('\n').length, 3);
+                    return `${this.hold(target, tool.filepath, disk === undefined ? original : disk, proposed)}\n${snippet.text}`;
+                }
                 const diff = computeLineDiff(original, proposed, APPROVAL_DIFF_LINES);
                 const answer = await this.review('write', `Edit ${tool.filepath}\n${diff}`, { filepath: tool.filepath, proposed });
                 if (!answer.approved) { return refusal('Denied: user did not approve edit', answer); }

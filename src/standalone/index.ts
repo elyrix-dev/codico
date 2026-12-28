@@ -103,3 +103,4 @@ export { commitCommand, cleanCommitMessage, commitPrompt, fallbackMessage, stage
 export { coverageCommand, coverageGaps, coverageRequest, lineRanges, NO_COVERAGE_REPORT } from './commands/coverage';
 export { followUpPrompt, followUpsFrom } from './followUps';
 export { MCP_CATALOG } from './commands/mcpCommand';
+export { EDITS_HELD_PROMPT } from './agent';

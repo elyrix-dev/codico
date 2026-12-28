@@ -55,6 +55,7 @@ import { cleanCommitMessage, commitCommand, commitFiles, COMMIT_SYSTEM, commitPr
 import { coverageCommand, coverageGaps, coverageRequest, gapText, CoverageGap } from './commands/coverage';
 import { takeOption } from './commands/context';
 import { addToMcpJson, commandLine, McpCatalogEntry } from '../mcpCatalog';
+import { computeHunks, withHunks } from '../hunks';
 import { followUpPrompt, followUpsFrom, FOLLOW_UP_SYSTEM } from './followUps';
 import { GitHubError, planPullRequest, publishPullRequest, pullRequestContext, repositoryGitHub, reviewCommentsTask, searchGitHub } from './github';
 import { NodeWorkspace } from './nodeWorkspace';
@@ -179,7 +180,7 @@ export const HELP = [
 '  /diff [last|git|--editor|--print] /undo /redo /rewind /permissions /rules /newrule',
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /index /verbose',
-'  /commit [message] /coverage [file] /next /reasoning [all] /duplicate',
+'  /commit [message] /coverage [file] /edits [on|off] /next /reasoning [all] /duplicate',
 '  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
 '  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove] /marketplace [words]',
 '',
@@ -467,6 +468,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/index',description:'The semantic index: search_code also finds code by what it does (/index search <words>)'},
     {name:'/commit',description:'Commit with a message the model writes: what is staged, else what this conversation changed'},
     {name:'/coverage',description:'Ask for tests of the lines no test runs, from the coverage report (/coverage <file>)'},
+    {name:'/edits',description:'Hold Codico\'s changes and review them when each request ends: all, part by part, or none'},
     {name:'/next',description:'Three requests you might make next, written by the model: choose one to send it'},
     {name:'/reasoning',description:'The model\'s whole reasoning in the last request (/reasoning all: in this session)'},
     {name:'/duplicate',description:'Go on in a copy of this conversation; the original stays as it was'},
@@ -1416,6 +1418,8 @@ export async function main(argv:string[]):Promise<number> {
          * shared by its agents, made again when its settings change. What it has to say is said once.
          */
         let accoMade:{settings:string;optimizer:ProviderRequestOptimizer|undefined}|undefined;
+        /** /edits: file changes are held and reviewed when each request ends. */
+        let holdEdits=false;
         /** Suggested next requests (followUps, /next), while they are still wanted: every request reads it, one-shot ones too. */
         let followUps:{controller:AbortController;list:Promise<string[]>}|undefined;
         const requestOptimizer=():ProviderRequestOptimizer|undefined=>{
@@ -1567,7 +1571,7 @@ export async function main(argv:string[]):Promise<number> {
         const currentModel=():string=>planning&&opts.planModel?opts.planModel:reviewing&&config.reviewerModel?config.reviewerModel:opts.model;
         const makeAgent=(history:ChatMessage[]):StandaloneAgent=>{
             const instance=new StandaloneAgent({
-                cwd:opts.cwd,model:currentModel(),permissions:opts.permissions,approve,review,requestOptimizer:requestOptimizer(),
+                cwd:opts.cwd,model:currentModel(),permissions:opts.permissions,approve,review,requestOptimizer:requestOptimizer(),holdEdits,
                 maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,mcp,browser,web,desktop,apps,debugging,onEvent:event,
                 extraInstructions:opts.system,compaction:opts.compaction,canAsk:interactive,commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,
@@ -1752,9 +1756,11 @@ export async function main(argv:string[]):Promise<number> {
                     terminalTitle(`Codico · ${path.basename(opts.cwd)}`);
                     branch=gitBranch(opts.cwd);
                     // What this request changed in the files, counted when it edited files or ran commands.
-                    if(turnChanges){files.current?.refresh();keepIndexFresh();}
-                    if(mark.snapshot&&turnChanges){await reportChanges(mark.snapshot);}
-                    if(mark.snapshot&&turnChanges&&outcome==='done'&&config.autoCommit){await autoCommitTurn(mark.snapshot,typed??label);}
+                    // Edits mode: what the request proposed is reviewed now, and only what is accepted is written
+                    const reviewed=await reviewHeld();
+                    if(turnChanges||reviewed){files.current?.refresh();keepIndexFresh();}
+                    if(mark.snapshot&&(turnChanges||reviewed)){await reportChanges(mark.snapshot);}
+                    if(mark.snapshot&&(turnChanges||reviewed)&&outcome==='done'&&config.autoCommit){await autoCommitTurn(mark.snapshot,typed??label);}
                     if(outcome==='done'&&!question&&config.followUps){void suggestFollowUps(true);}
                     // Long tasks notify when they end (codico config set notify true).
                     if(Date.now()-started>15_000){
@@ -2436,6 +2442,79 @@ export async function main(argv:string[]):Promise<number> {
             return chosen.id;
         };
 
+        /**
+         * Edits mode: the changes the request proposed, reviewed when it ends: all at once, change by change, or none.
+         * Only what is accepted is written. Returns how many files were written.
+         */
+        const reviewHeld=async():Promise<number>=>{
+            const held=agent?.workspace.heldChanges()??[];
+            if(!held.length){return 0;}
+            const items=held.map(change=>({...change,hunks:computeHunks(change.original??'',change.proposed)}));
+            const count=(n:number,word:string):string=>`${n} ${word}${n===1?'':'s'}`;
+            const total=items.reduce((n,item)=>n+Math.max(1,item.hunks.length),0);
+            const sizes=items.map(item=>{
+                const lines=item.hunks.reduce((sum,hunk)=>({added:sum.added+hunk.added.length,removed:sum.removed+hunk.removed.length}),{added:0,removed:0});
+                return `    ${item.file}${item.original===null?p.gray(' (new)'):''}  ${p.green('+'+lines.added)} ${p.red('−'+lines.removed)}`;
+            });
+            say(`  ${p.bold(`${count(items.length,'file')}, ${count(total,'change')}, held for your review`)} ${p.gray('(nothing is written yet)')}\n${sizes.join('\n')}`);
+            const keep=new Map<string,Set<number>>();
+            const all=(item:typeof items[number])=>new Set(item.hunks.map(hunk=>hunk.index));
+            for(;;){
+                const how=await pick<'all'|'each'|'view'|'none'>({title:'What should be written?',footer:'esc rejects all of it',choices:[
+                    {value:'all',label:'Accept all of it',hint:'write every change'},
+                    {value:'each',label:'Go through it change by change',hint:'accept or reject each part'},
+                    {value:'view',label:'See the whole change first'},
+                    {value:'none',label:'Reject all of it',hint:'nothing is written'}]});
+                if(how==='view'){openPager(diffView(items.map(item=>diffFile(item.file,item.original??'',item.proposed)),{paint:p,title:'The changes held for review'}));await viewClosed;continue;}
+                if(how==='all'){for(const item of items){keep.set(item.absolute,all(item));}}
+                if(how==='each'){
+                    let rest:'accept'|'reject'|undefined;
+                    for(const item of items){
+                        const kept=new Set<number>();
+                        let file:'accept'|'reject'|undefined=rest;
+                        for(const [at,hunk] of item.hunks.entries()){
+                            if(!file){
+                                const lines=[...hunk.removed.slice(0,12).map(line=>p.red('-'+line)),...hunk.added.slice(0,12).map(line=>p.green('+'+line))];
+                                const more=hunk.removed.length+hunk.added.length-lines.length;
+                                say(`  ${p.bold(item.file)} ${p.gray(`change ${at+1} of ${item.hunks.length}, line ${hunk.newStart+1}`)}\n${lines.map(line=>'    '+line).join('\n')}${more>0?'\n'+p.gray(`    … ${more} more lines`):''}`);
+                                const answer=await pick<'yes'|'no'|'file'|'skip'|'rest'|'none'>({title:'Write this change?',choices:[
+                                    {value:'yes',label:'Accept it'},{value:'no',label:'Reject it'},
+                                    {value:'file',label:'Accept the rest of this file'},{value:'skip',label:'Reject the rest of this file'},
+                                    {value:'rest',label:'Accept everything left'},{value:'none',label:'Reject everything left'}]});
+                                if(answer==='yes'){kept.add(hunk.index);continue;}
+                                if(answer==='file'||answer==='rest'){file='accept';}
+                                if(answer==='skip'||answer==='none'||answer===undefined){file='reject';}
+                                if(answer==='rest'){rest='accept';}
+                                if(answer==='none'||answer===undefined){rest='reject';}
+                                if(answer==='no'){continue;}
+                            }
+                            if(file==='accept'){kept.add(hunk.index);}
+                        }
+                        keep.set(item.absolute,kept);
+                    }
+                }
+                break;
+            }
+            const written:string[]=[];const changed:string[]=[];let accepted=0;
+            for(const item of items){
+                const kept=keep.get(item.absolute)??new Set<number>();
+                accepted+=kept.size;
+                if(!kept.size){continue;}
+                const content=kept.size===item.hunks.length?item.proposed:withHunks(item.original??'',item.proposed,index=>kept.has(index));
+                try{
+                    if(await agent!.workspace.writeHeld(item.absolute,content)==='written'){written.push(item.file);}else{changed.push(item.file);}
+                }catch(error){warn(pe.red(`  ${item.file} was not written: ${(error as Error).message}`));}
+            }
+            // What is left (rejected) is let go of too
+            for(const item of agent!.workspace.heldChanges()){agent!.workspace.held?.delete(item.absolute);}
+            if(changed.length){warn(pe.yellow(`  Not written, because they changed on disk meanwhile: ${changed.join(', ')}`));}
+            say(written.length?`  ${p.green(SYMBOLS.check)} Wrote ${count(written.length,'file')} (${accepted} of ${count(total,'change')})`:p.gray('  Nothing was written.'));
+            // The model hears what became of its changes with the next message
+            const decided=items.map(item=>{const kept=keep.get(item.absolute)?.size??0;return `${item.file}: ${!written.includes(item.file)?'not written':kept===item.hunks.length?'written':`${kept} of ${item.hunks.length} changes written`}`;});
+            shellContext=(shellContext?shellContext+'\n\n':'')+`[Edits mode review of your changes] ${decided.join('; ')}.`;
+            return written.length;
+        };
+
         /** /commit [message]: what is staged, else what this conversation changed and is not committed, with a message the model writes (or the one given). */
         const commitMenu=async(given:string):Promise<void>=>{
             if(!await inRepository(opts.cwd)){say(p.gray('  This folder is not in a git repository.'));return;}
@@ -2651,7 +2730,7 @@ export async function main(argv:string[]):Promise<number> {
                 ['sandbox',(config.sandbox??'unattended')==='off'?'off':sandboxProblem?`not available: ${sandboxProblem}`:`${(config.sandbox??'unattended')==='always'?'every command':'commands that run without asking'}${config.sandboxNetwork===false?', without network':''}`],
                 ['tokens',`${formatTokens(renderer.totals.promptTokens)} in · ${formatTokens(renderer.totals.completionTokens)} out`],
                 ['web',opts.allowWeb&&web?`on · ${web.describe()}`:'off (/web turns it on)'],['browser',opts.allowBrowser?'on':'off'],['apps',apps.origins.join(', ')||'none running'],['desktop',opts.allowDesktop?'on: other windows, each step asked unless allowed':'off (--allow-desktop)'],
-                ['mcp',mcp?`${mcp.tools.length} tools`:'off'],['acco',accoSummary(config)],['commits',config.autoCommit?'after each request that changes files (autoCommit)':'when you ask (/commit)'],['verbose',opts.verbose?'on':'off'],
+                ['mcp',mcp?`${mcp.tools.length} tools`:'off'],['acco',accoSummary(config)],['edits',holdEdits?'held, reviewed when each request ends (/edits off)':'written as they come (/edits holds them for review)'],['commits',config.autoCommit?'after each request that changes files (autoCommit)':'when you ask (/commit)'],['verbose',opts.verbose?'on':'off'],
                 ['config',configFile()],
             ];
             stdout.write(rows.map(([k,v])=>`  ${p.gray(k.padEnd(12))}`+wrapStyled(v,Math.max(20,(stdout.columns||80)-15)).join('\n'+' '.repeat(14))).join('\n')+'\n');
@@ -3299,7 +3378,8 @@ export async function main(argv:string[]):Promise<number> {
         };
         footer.status=(brief:boolean):string=>{
             const mode=modeOf(opts);
-            const tag=mode==='auto'?p.yellow('⏵⏵ auto mode'):mode==='plan'?p.cyan('⏸ plan mode'):p.gray(MODE_TAG[mode]+' mode');
+            const tag=(mode==='auto'?p.yellow('⏵⏵ auto mode'):mode==='plan'?p.cyan('⏸ plan mode'):p.gray(MODE_TAG[mode]+' mode'))
+                +(holdEdits&&mode!=='ask'&&mode!=='plan'?p.accent(' · edits held for review'):'');
             if(flash){return `  ${tag} ${p.gray('·')} ${flash}`;}
             const hint=lineReader?lineHint
                 :approving?brief?'enter approve · esc deny':approvalHint
@@ -4008,6 +4088,14 @@ export async function main(argv:string[]):Promise<number> {
             if(command==='/coverage'){
                 const request=await coverageMenu(rest.trim());
                 if(request){if(opts.plan){await planFlow(request);}else{await converse(await run(request));}}
+                continue;
+            }
+            if(command==='/edits'){
+                if(rest&&rest!=='on'&&rest!=='off'){say(p.gray('  /edits on holds Codico\'s changes for review; /edits off writes them as they come.'));continue;}
+                holdEdits=rest==='on'?true:rest==='off'?false:!holdEdits;
+                agent=makeAgent(agent!.history);
+                say(holdEdits?`  ${p.green(SYMBOLS.check)} Edits mode: Codico's changes are held, and you review them when each request ends: all, change by change, or none.`+p.gray(' Commands still see the files as they are on disk. /edits off writes them as they come.')
+                    :p.gray('  Edits mode off: changes are written as they come, asking first as your mode says.'));
                 continue;
             }
             if(command==='/next'){

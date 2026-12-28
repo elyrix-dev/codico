@@ -383,3 +383,69 @@ test('in the chat: /commit commits what the conversation changed, with the model
   await session.until(/Committed [0-9a-f]{7,}: feat\(app\): two/, 'the commit', 20_000);
   assert.equal(sh(dir, 'log', '-1', '--format=%s').trim(), 'feat(app): two');
 });
+
+// ── Edits mode ──────────────────────────────────────────────────────────────────
+
+test('Edits mode in the workspace: changes held, reads see them, edits build on them; written when accepted, unless the file changed', async t => {
+  const dir = tempDir(t, 'codico-held-');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'one\ntwo\nthree\n');
+  const workspace = new m.NodeWorkspace(dir, 'edits', async () => { throw new Error('nothing is asked in Edits mode'); });
+  workspace.held = new Map();
+  const signal = new AbortController().signal;
+  assert.match(await workspace.execute({ type: 'edit_file', filepath: 'a.txt', oldStr: 'two', newStr: 'TWO' }, signal), /^Held a\.txt for review/);
+  assert.match(await workspace.execute({ type: 'edit_file', filepath: 'a.txt', oldStr: 'three', newStr: 'THREE' }, signal), /^Held a\.txt for review/);
+  assert.match(await workspace.execute({ type: 'write_file', filepath: 'new.txt', content: 'fresh\n' }, signal), /^Held new\.txt for review/);
+  assert.equal(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8'), 'one\ntwo\nthree\n', 'nothing is written');
+  assert.equal(fs.existsSync(path.join(dir, 'new.txt')), false);
+  assert.match(await workspace.execute({ type: 'read_file', filepath: 'a.txt' }, signal), /TWO[\s\S]*THREE/);
+  assert.deepEqual(workspace.heldChanges().map(change => [change.file, change.original, change.proposed]), [['a.txt', 'one\ntwo\nthree\n', 'one\nTWO\nTHREE\n'], ['new.txt', null, 'fresh\n']]);
+  // The same content again: nothing new held
+  assert.match(await workspace.execute({ type: 'write_file', filepath: 'new.txt', content: 'fresh\n' }, signal), /^Unchanged/);
+  assert.equal(await workspace.writeHeld(path.join(dir, 'new.txt'), 'fresh\n'), 'written');
+  assert.equal(fs.readFileSync(path.join(dir, 'new.txt'), 'utf8'), 'fresh\n');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'someone else\n');
+  assert.equal(await workspace.writeHeld(path.join(dir, 'a.txt'), 'one\nTWO\nTHREE\n'), 'changed');
+  assert.equal(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8'), 'someone else\n', 'not overwritten');
+  assert.deepEqual(workspace.heldChanges(), []);
+  assert.match(m.EDITS_HELD_PROMPT, /^\[Edits mode\] Your file changes are held, not written/);
+});
+
+test('in the chat: /edits holds the changes, reviewed change by change when the request ends; the model hears what was written', async t => {
+  const { start, KEYS, tempDir: sessionDir } = require('./helpers/terminalSession.js');
+  const dir = sessionDir(t, 'codico-edits-chat-');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'one\ntwo\nthree\nfour\nfive\n');
+  fs.writeFileSync(path.join(dir, 'b.txt'), 'alpha\nbeta\n');
+  const { url, requests } = await scriptedModel(t, ({ said, steps }) => {
+    if (/change the files/.test(said)) {
+      return [{ tool: ['edit_file', { filepath: 'a.txt', old_str: 'two', new_str: 'TWO' }] }, { tool: ['edit_file', { filepath: 'a.txt', old_str: 'four', new_str: 'FOUR' }] },
+        { tool: ['write_file', { filepath: 'b.txt', content: 'alpha\nBETA\n' }] }, { text: 'Changed both files.' }][steps];
+    }
+    return { text: 'You are welcome.' };
+  });
+  const home = chatHome(sessionDir, t, 'codico-edits-chat-home-');
+  const session = start(t, { url, cwd: dir, home, columns: 120, rows: 40, args: chatArgs(url) });
+  await session.shows(/Ask Codico to do something/, 'the input box', 20_000);
+  await session.type('/edits', KEYS.enter);
+  await session.until(/Edits mode: Codico's changes are held/, 'Edits mode on');
+  await session.type('change the files', KEYS.enter);
+  await session.until(/2 files, 3 changes, held for your review/, 'the review', 30_000);
+  await session.shows(/What should be written\?/);
+  await session.send(KEYS.down);
+  await session.send(KEYS.enter);
+  await session.shows(/Write this change\?/, 'the first change');
+  await session.send(KEYS.enter);
+  await session.until(/change 2 of 2/, 'the second change');
+  await session.shows(/Write this change\?/);
+  await session.send(KEYS.down);
+  await session.send(KEYS.enter);
+  await session.until(/b\.txt change 1 of 1/, 'the change of b.txt');
+  await session.shows(/Write this change\?/);
+  await session.send(KEYS.down);
+  await session.send(KEYS.enter);
+  await session.until(/Wrote 1 file \(1 of 3 changes\)/, 'what was written', 20_000);
+  assert.equal(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8'), 'one\nTWO\nthree\nfour\nfive\n');
+  assert.equal(fs.readFileSync(path.join(dir, 'b.txt'), 'utf8'), 'alpha\nbeta\n');
+  await session.type('thanks', KEYS.enter);
+  await session.until(/You are welcome\./, 'the next answer', 20_000);
+  assert.ok(saidIn(requests, /\[Edits mode review of your changes\] a\.txt: 1 of 2 changes written; b\.txt: not written\./));
+});

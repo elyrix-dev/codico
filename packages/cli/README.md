@@ -94,6 +94,7 @@ In Agent mode, press `a` on a command to always allow it in this folder, such as
 | `/web` | let Codico search the web and read docs (free: DuckDuckGo, or your own SearXNG) |
 | `/pr` | share your branch's pull request; `/pr create` opens one, `/pr comments` works through its review |
 | `/background` | hand a task to Codico on a branch of its own and keep working; `/jobs` to review and merge its work |
+| `/edits` | hold Codico's changes and review them when the request ends: all, change by change, or none |
 | `/commit` | commit what the conversation changed, with a message the model writes (`autoCommit` does it after each request) |
 | `/coverage` | ask for tests of the lines no test runs, from your coverage report |
 | `/effort` | set how hard the model thinks |
