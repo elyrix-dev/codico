@@ -94,7 +94,8 @@ function killTree(child: cp.ChildProcess | undefined): void {
 /** An argument for the shell, quoted when it needs to be. */
 export function shellQuote(arg: string): string {
     if (/^[\w@%+=:,./\\-]+$/.test(arg)) { return arg; }
-    return process.platform === 'win32' ? `"${arg.replace(/"/g, '\\"')}"` : `'${arg.replace(/'/g, `'\\''`)}'`;
+    // Windows: backslashes stay as they are, except before a quote and at the end, where they are doubled
+    return process.platform === 'win32' ? `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"` : `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
 // ── Node.js ─────────────────────────────────────────────────────────────────
