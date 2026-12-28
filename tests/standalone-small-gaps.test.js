@@ -219,3 +219,53 @@ test('in the chat: follow-up suggestions after an answer, and /next sends the on
   await session.until(/Adding the tests\./, 'the answer to the suggestion', 20_000);
   assert.ok(requests.some(sent => sent.messages.at(-1).role === 'user' && /^Add tests for the parser/.test(String(sent.messages.at(-1).content))));
 });
+
+// ── Coverage ────────────────────────────────────────────────────────────────────
+
+const saidIn = (requests, pattern) => requests.some(sent => sent.messages.some(message => pattern.test(typeof message.content === 'string' ? message.content : JSON.stringify(message.content))));
+
+test('coverage: the report found, files with lines no test runs listed least covered first, and the request for one file\'s tests', async t => {
+  assert.equal(m.lineRanges([1, 2, 3, 5, 7, 8]), '1-3, 5, 7-8');
+  const dir = tempDir(t, 'codico-coverage-');
+  assert.match((await m.coverageGaps(dir)).error, /^No coverage report found/);
+  fs.mkdirSync(path.join(dir, 'src'));
+  fs.writeFileSync(path.join(dir, 'src', 'math.js'), 'export function add(a, b) {\n  if (a < 0) {\n    throw new Error("negative");\n  }\n  return a + b;\n}\n');
+  fs.writeFileSync(path.join(dir, 'src', 'full.js'), 'export const x = 1;\n');
+  fs.writeFileSync(path.join(dir, 'src', 'half.js'), 'a\nb\n');
+  fs.mkdirSync(path.join(dir, 'coverage'));
+  fs.writeFileSync(path.join(dir, 'coverage', 'lcov.info'), [
+    'SF:src/math.js', 'DA:1,1', 'DA:2,1', 'DA:3,0', 'DA:4,0', 'DA:5,1', 'end_of_record',
+    `SF:${path.join(dir, 'src', 'full.js')}`, 'DA:1,3', 'end_of_record',
+    'SF:src/half.js', 'DA:1,1', 'DA:2,0', 'end_of_record', ''].join('\n'));
+  const found = await m.coverageGaps(dir);
+  assert.deepEqual(found.gaps.map(gap => [gap.file, gap.coveredPct, gap.uncoveredLines]), [['src/math.js', 60, [3, 4]], ['src/half.js', 50, [2]]].sort((a, b) => a[1] - b[1]));
+  const request = m.coverageRequest(dir, found.gaps.find(gap => gap.file === 'src/math.js'));
+  assert.match(request, /^Generate tests for the file below/);
+  assert.match(request, /File: src\/math\.js\nCoverage: 60%[\s\S]*Uncovered lines: 3, 4/);
+  assert.match(request, / {4}3: {5}throw new Error\("negative"\); {2}← UNCOVERED/);
+  const listed = context(dir);
+  assert.equal(await m.coverageCommand([], listed.ctx), 0);
+  assert.match(listed.out.text(), /^src\/half\.js {2}50% covered · 1 line no test runs: 2\nsrc\/math\.js {2}60% covered · 2 lines no test runs: 3-4\n/);
+  const json = context(dir, { json: true });
+  await m.coverageCommand(['coverage/lcov.info'], json.ctx);
+  assert.deepEqual(JSON.parse(json.out.text()).files.map(file => file.file), ['src/half.js', 'src/math.js']);
+});
+
+test('in the chat: /coverage asks for the tests of the file chosen, from the coverage report', async t => {
+  const { start, KEYS, tempDir: sessionDir } = require('./helpers/terminalSession.js');
+  const dir = sessionDir(t, 'codico-coverage-chat-');
+  fs.mkdirSync(path.join(dir, 'src'));
+  fs.writeFileSync(path.join(dir, 'src', 'math.js'), 'export const add = (a, b) => {\n  if (a < 0) { throw new Error("negative"); }\n  return a + b;\n};\n');
+  fs.mkdirSync(path.join(dir, 'coverage'));
+  fs.writeFileSync(path.join(dir, 'coverage', 'lcov.info'), 'SF:src/math.js\nDA:1,1\nDA:2,0\nDA:3,1\nend_of_record\n');
+  const { url, requests } = await scriptedModel(t, ({ said }) => ({ text: /^Generate tests for the file below/.test(said) ? 'Tests written.' : 'ok' }));
+  const home = chatHome(sessionDir, t, 'codico-coverage-chat-home-');
+  const session = start(t, { url, cwd: dir, home, columns: 120, rows: 30, args: chatArgs(url) });
+  await session.shows(/Ask Codico to do something/, 'the input box', 20_000);
+  await session.type('/coverage', KEYS.enter);
+  await session.shows(/Tests for which file\?/, 'the choice', 20_000);
+  assert.match(session.screen().join('\n'), /src\/math\.js +67% covered · 1 line no test runs: 2/);
+  await session.send(KEYS.enter);
+  await session.until(/Tests written\./, 'the answer', 30_000);
+  assert.ok(saidIn(requests, /File: src\/math\.js[\s\S]*2: {3}if \(a < 0\) \{ throw new Error\("negative"\); \} {2}← UNCOVERED/));
+});

@@ -264,6 +264,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/undo` | Put files back as they were before the last request that changed some (again: the one before) |
 | `/redo` | Take back the last `/undo` (or the files of a `/rewind`) |
 | `/rewind` | Go back to before an earlier request: files, conversation or both (Esc Esc; `/checkpoints` also works) |
+| `/coverage [file\|report]` | Ask for tests of the lines no test runs, from the coverage report |
 | `/next` | Three requests you might make next, written by the model: choose one to send it |
 | `/reasoning [all]` | The model's whole reasoning in the last request, or in this session |
 | `/permissions` | Choose what Codico may do without asking, for the session or as the folder's default, and the commands that are always allowed |
@@ -312,6 +313,15 @@ file in the transcript. `/diff last` shows the last request's changes, `/diff gi
 untracked files), and paths narrow any of them (`/diff src/api`). `--print` puts the diff in the transcript instead, and
 `--editor` opens each changed file side by side in VS Code (as it was, and as it is now). [Finding your
 way](#finding-your-way) lists the keys.
+
+### Tests for what no test runs
+
+Run the tests with coverage first (`npx jest --coverage`, `npx vitest run --coverage`,
+`npx c8 --reporter=lcov npm test`…). Then `/coverage` reads the report: LCOV (`coverage/lcov.info`) or Istanbul
+(`coverage-final.json`), found in the usual places, or the one you name. It lists the files with lines no test runs,
+the least covered first. Codico is then asked to write the tests for the file you choose, with its source marked where
+it is not covered. `/coverage src/parser.ts` goes straight to one file, and `codico coverage` lists them in a shell
+(`--json` for scripts).
 
 ### What to ask next, and the model's reasoning
 

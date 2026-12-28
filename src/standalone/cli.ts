@@ -51,6 +51,7 @@ import { destinationText, indexCommand, INDEX_HELP, indexedText, indexModel, sea
 import { embeddingEndpoint, removeIndex, savedIndex } from './semanticIndex';
 import { accoOptimizer, accoSummary, ACCO_TIMEOUT_MS, ACCO_URL } from './acco';
 import type { ProviderRequestOptimizer } from '../accoProviderOptimizer';
+import { coverageCommand, coverageGaps, coverageRequest, gapText, CoverageGap } from './commands/coverage';
 import { addToMcpJson, commandLine, McpCatalogEntry } from '../mcpCatalog';
 import { followUpPrompt, followUpsFrom, FOLLOW_UP_SYSTEM } from './followUps';
 import { GitHubError, planPullRequest, publishPullRequest, pullRequestContext, repositoryGitHub, reviewCommentsTask, searchGitHub } from './github';
@@ -119,6 +120,7 @@ export const HELP = [
 '  codico package check [folder]     Check a package before submitting it to the registry (codico registry verify: its CI)',
 '  codico index [status|search|clear]',
 '                                    A semantic index: search_code also finds code by what it does (embeddings)',
+'  codico coverage [report]          The files with lines no test runs, from a coverage report (/coverage writes tests)',
 '  codico update                     Update Codico (npm install, or pull and rebuild a checkout)',
 '  codico --version                  Print the version',
 '',
@@ -174,7 +176,7 @@ export const HELP = [
 '  /diff [last|git|--editor|--print] /undo /redo /rewind /permissions /rules /newrule',
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /index /verbose',
-'  /next /reasoning [all] /duplicate',
+'  /coverage [file] /next /reasoning [all] /duplicate',
 '  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
 '  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove] /marketplace [words]',
 '',
@@ -187,7 +189,7 @@ export const HELP = [
 ].join('\n');
 
 /** Commands that take their own arguments: they get them as given, after the global options. */
-export const SUBCOMMANDS=['history','mcp','auth','local','skill','jobs','schedule','update','pr','automate','marketplace','package','registry','index'] as const;
+export const SUBCOMMANDS=['history','mcp','auth','local','skill','jobs','schedule','update','pr','automate','marketplace','package','registry','index','coverage'] as const;
 export type Subcommand=typeof SUBCOMMANDS[number];
 
 export interface CliOptions {
@@ -460,6 +462,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/repos',description:'The repositories a team works across (/repos add <folder>, /repos remove <name>)'},
     {name:'/marketplace',description:'Community skills, agents, MCP servers and hooks: install one after its review, update, remove'},
     {name:'/index',description:'The semantic index: search_code also finds code by what it does (/index search <words>)'},
+    {name:'/coverage',description:'Ask for tests of the lines no test runs, from the coverage report (/coverage <file>)'},
     {name:'/next',description:'Three requests you might make next, written by the model: choose one to send it'},
     {name:'/reasoning',description:'The model\'s whole reasoning in the last request (/reasoning all: in this session)'},
     {name:'/duplicate',description:'Go on in a copy of this conversation; the original stays as it was'},
@@ -779,6 +782,7 @@ export async function main(argv:string[]):Promise<number> {
                 case 'marketplace':return await marketplaceCommand(opts.args,ctx,(title,choices)=>choose({title,choices},p));
                 case 'package':return await packageCommand(opts.args,ctx);
                 case 'registry':return await registryCommand(opts.args,ctx);
+                case 'coverage':return await coverageCommand(opts.args,ctx);
                 case 'index':{
                     // ctrl+c stops it; what was embedded is kept, and the next codico index goes on from there
                     const stop=new AbortController();
@@ -2420,6 +2424,23 @@ export async function main(argv:string[]):Promise<number> {
             return chosen.id;
         };
 
+        /** /coverage [file or report]: the request for tests of a file's uncovered lines, or undefined. */
+        const coverageMenu=async(arg:string):Promise<string|undefined>=>{
+            const isReport=!!arg&&/\.(?:info|dat|json)$/i.test(arg)&&fs.existsSync(path.resolve(opts.cwd,arg));
+            const found=await coverageGaps(opts.cwd,isReport?arg:undefined);
+            if('error' in found){say(p.gray('  '+found.error));return undefined;}
+            if(!found.gaps.length){say(`  ${p.green(SYMBOLS.check)} Every tracked line is covered.`);return undefined;}
+            const named=arg&&!isReport?arg.replace(/\\/g,'/').replace(/^\.\//,''):'';
+            let gap:CoverageGap|undefined=named?found.gaps.find(candidate=>candidate.file===named):undefined;
+            if(named&&!gap){say(p.gray(`  ${named} has no uncovered line in the report (or is not in it).`));return undefined;}
+            gap??=await pick<CoverageGap>({title:'Tests for which file? (the least covered first)',filter:true,maxVisible:12,
+                choices:found.gaps.map(candidate=>({value:candidate,label:candidate.file,hint:gapText(candidate)}))});
+            if(!gap){return undefined;}
+            const request=coverageRequest(opts.cwd,gap);
+            if(typeof request!=='string'){warn(pe.yellow('  '+request.error));return undefined;}
+            return request;
+        };
+
         /** Suggested next requests (followUps, /next): written after an answer; a new request makes them moot. */
         const suggestFollowUps=(show:boolean):Promise<string[]>=>{
             followUps?.controller.abort();
@@ -3909,6 +3930,11 @@ export async function main(argv:string[]):Promise<number> {
             }
             if(command==='/index'){
                 await indexMenu(rest);
+                continue;
+            }
+            if(command==='/coverage'){
+                const request=await coverageMenu(rest.trim());
+                if(request){if(opts.plan){await planFlow(request);}else{await converse(await run(request));}}
                 continue;
             }
             if(command==='/next'){
