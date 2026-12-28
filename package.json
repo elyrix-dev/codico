@@ -814,15 +814,17 @@
     "check": "npm test",
     "eval:runtime": "node scripts/eval/runtime.js",
     "eval:coding": "node scripts/eval/run.js",
-    "test:cli": "node --test tests/standalone.test.js tests/standalone-tui.test.js tests/standalone-ux.test.js tests/standalone-power.test.js tests/standalone-control.test.js tests/agentRuntime.test.js",
+    "test:cli": "node --test tests/standalone.test.js tests/standalone-acp.test.js tests/standalone-tui.test.js tests/standalone-ux.test.js tests/standalone-power.test.js tests/standalone-control.test.js tests/agentRuntime.test.js",
     "package:cli": "npm run compile && node scripts/prepare-cli-package.js && npm pack ./packages/cli",
     "package:cli:check": "node scripts/prepare-cli-package.js && node packages/cli/bin/codico.js --help && npm pack ./packages/cli --dry-run"
   },
   "devDependencies": {
+    "@agentclientprotocol/sdk": "2.16.1",
     "@types/node": "^18.19.0",
     "@types/vscode": "^1.85.0",
     "esbuild": "0.25.12",
-    "typescript": "^5.3.3"
+    "typescript": "^5.3.3",
+    "zod": "4.6.7"
   },
   "dependencies": {
     "playwright-core": "^1.60.0"

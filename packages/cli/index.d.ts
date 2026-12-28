@@ -14,7 +14,7 @@ export interface CheckReport {
  */
 export interface StandaloneEvent { type: 'text' | 'delta' | 'toolStart' | 'toolOutput' | 'toolResult' | 'usage' | 'thinking' | 'compacted' | 'verification' | 'steered' | 'rule' | 'model' | 'review'; items?: Array<{status: 'active' | 'pending' | 'done' | 'failed'; text: string}>; callId?: string; argument?: string; report?: CheckReport; text?: string; tool?: string; ok?: boolean; promptTokens?: number; completionTokens?: number; /** toolResult of a write or edit: the errors and warnings the language server sees in the file afterwards. */ problems?: { errors: number; warnings: number }; /** review: what the reviewer (`argument`) found, one line each; `final`: no fix follows. */ findings?: string[]; final?: boolean }
 /** What is asked: a file and its complete proposed content, or a command. */
-export interface ReviewRequest { filepath?: string; proposed?: string; command?: string }
+export interface ReviewRequest { filepath?: string; proposed?: string; original?: string; command?: string }
 /** `reason` goes to the model with a refusal; `content` replaces the proposed file content or command. */
 export interface ReviewAnswer { approved: boolean; reason?: string; content?: string; /** A person answered it: with sandbox 'unattended', the command then runs outside the sandbox. */ asked?: boolean }
 export type CliReview = (kind: 'write' | 'command', description: string, request: ReviewRequest) => Promise<ReviewAnswer>;
