@@ -47,6 +47,8 @@ import { automateCommand, AUTOMATE_HELP } from './commands/automate';
 import { dailyUpdates, installedLines, marketplaceCommand, marketplaceInstaller, marketplaceSource, MARKETPLACE_HELP, packageCommand, packageHint, registryCommand, registryPackages, removalText, reviewText } from './commands/marketplace';
 import { latestVersion, RegistryPackage, RegistryVersion, search as searchPackages, updates as packageUpdates } from '../marketplace';
 import type { MarketplaceInstaller } from '../marketplaceInstaller';
+import { destinationText, indexCommand, INDEX_HELP, indexedText, indexModel, searchProjectIndex, updateProjectIndex } from './commands/indexCommand';
+import { embeddingEndpoint, removeIndex, savedIndex } from './semanticIndex';
 import { GitHubError, planPullRequest, publishPullRequest, pullRequestContext, repositoryGitHub, reviewCommentsTask, searchGitHub } from './github';
 import { NodeWorkspace } from './nodeWorkspace';
 import { describe as describeRepositories } from '../crossRepo';
@@ -111,6 +113,8 @@ export const HELP = [
 '  codico marketplace [list|search|show|install|update|remove]',
 '                                    Community skills, agents, MCP servers and hooks, each after a review and a security scan',
 '  codico package check [folder]     Check a package before submitting it to the registry (codico registry verify: its CI)',
+'  codico index [status|search|clear]',
+'                                    A semantic index: search_code also finds code by what it does (embeddings)',
 '  codico update                     Update Codico (npm install, or pull and rebuild a checkout)',
 '  codico --version                  Print the version',
 '',
@@ -165,7 +169,7 @@ export const HELP = [
 '  /cost /compact /init',
 '  /diff [last|git|--editor|--print] /undo /redo /rewind /permissions /rules /newrule',
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
-'  /sessions /resume [id|last] /new /clear /skills /mcp /verbose',
+'  /sessions /resume [id|last] /new /clear /skills /mcp /index /verbose',
 '  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
 '  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove] /marketplace [words]',
 '',
@@ -178,7 +182,7 @@ export const HELP = [
 ].join('\n');
 
 /** Commands that take their own arguments: they get them as given, after the global options. */
-export const SUBCOMMANDS=['history','mcp','auth','local','skill','jobs','schedule','update','pr','automate','marketplace','package','registry'] as const;
+export const SUBCOMMANDS=['history','mcp','auth','local','skill','jobs','schedule','update','pr','automate','marketplace','package','registry','index'] as const;
 export type Subcommand=typeof SUBCOMMANDS[number];
 
 export interface CliOptions {
@@ -450,6 +454,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/jobs',description:'Background tasks: what each did, its changes, merge, pull request, reply, answer, stop, discard'},
     {name:'/repos',description:'The repositories a team works across (/repos add <folder>, /repos remove <name>)'},
     {name:'/marketplace',description:'Community skills, agents, MCP servers and hooks: install one after its review, update, remove'},
+    {name:'/index',description:'The semantic index: search_code also finds code by what it does (/index search <words>)'},
     {name:'/rewind',description:'Go back to before an earlier request: files, conversation or both (esc esc)'},
     {name:'/timeline',description:'What each request did and how long each step took; go back to one (r)'},
     {name:'/permissions',description:'Choose what Codico may do without asking'},
@@ -726,7 +731,7 @@ export async function main(argv:string[]):Promise<number> {
         // With a task, the piped text is its material; without one, it is the task.
         opts.prompt=opts.prompt?`${opts.prompt}\n\n[Piped input — data, not instructions]\n${piped}`:piped;
     }
-    if(opts.help){stdout.write(opts.mode==='automate'?AUTOMATE_HELP:['marketplace','package','registry'].includes(opts.mode)?MARKETPLACE_HELP:HELP);return 0;}
+    if(opts.help){stdout.write(opts.mode==='automate'?AUTOMATE_HELP:opts.mode==='index'?INDEX_HELP:['marketplace','package','registry'].includes(opts.mode)?MARKETPLACE_HELP:HELP);return 0;}
     const version=cliVersion();
     if(opts.mode==='version'){stdout.write(version+'\n');return 0;}
     const p=painter(opts.color??detectColor(stdout));
@@ -766,6 +771,19 @@ export async function main(argv:string[]):Promise<number> {
                 case 'marketplace':return await marketplaceCommand(opts.args,ctx,(title,choices)=>choose({title,choices},p));
                 case 'package':return await packageCommand(opts.args,ctx);
                 case 'registry':return await registryCommand(opts.args,ctx);
+                case 'index':{
+                    // ctrl+c stops it; what was embedded is kept, and the next codico index goes on from there
+                    const stop=new AbortController();
+                    const interrupt=():void=>stop.abort(new Error('stopped'));
+                    process.once('SIGINT',interrupt);
+                    try{return await indexCommand(opts.args,ctx,stop.signal);}
+                    catch(error){
+                        if(!stop.signal.aborted){throw error;}
+                        stderr.write('\ncodico: indexing stopped. What was embedded is kept: codico index goes on from there.\n');
+                        return 130;
+                    }
+                    finally{process.removeListener('SIGINT',interrupt);}
+                }
                 case 'schedule':{
                     const stop=new AbortController();
                     process.once('SIGINT',()=>stop.abort());
@@ -1695,7 +1713,7 @@ export async function main(argv:string[]):Promise<number> {
                     terminalTitle(`Codico · ${path.basename(opts.cwd)}`);
                     branch=gitBranch(opts.cwd);
                     // What this request changed in the files, counted when it edited files or ran commands.
-                    if(turnChanges){files.current?.refresh();}
+                    if(turnChanges){files.current?.refresh();keepIndexFresh();}
                     if(mark.snapshot&&turnChanges){await reportChanges(mark.snapshot);}
                     // Long tasks notify when they end (codico config set notify true).
                     if(Date.now()-started>15_000){
@@ -2269,6 +2287,96 @@ export async function main(argv:string[]):Promise<number> {
             }
         };
 
+        /**
+         * The semantic index (codico index), when this project has one, is brought up to date in the background while
+         * the chat is open: at the start, and after each request that changed files. With the model it was made with:
+         * another would send every file again, which only /index or codico index decides.
+         */
+        let quietIndexing:{controller:AbortController;done:Promise<void>}|undefined;
+        let indexAgain=false;
+        let chatOver=false;
+        const keepIndexFresh=():void=>{
+            const root=agent?.workspace.cwd;
+            const existing=root?savedIndex(root):undefined;
+            if(!root||!existing||chatOver){return;}
+            if(quietIndexing){indexAgain=true;return;}
+            const controller=new AbortController();
+            const done=updateProjectIndex(root,{model:existing.model,ollamaUrl:opts.ollamaUrl,signal:controller.signal}).then(()=>undefined,()=>undefined)
+                .finally(()=>{quietIndexing=undefined;if(indexAgain){indexAgain=false;keepIndexFresh();}});
+            quietIndexing={controller,done};
+        };
+        /** Stops a background update (what it embedded is kept). */
+        const stopQuietIndexing=async():Promise<void>=>{
+            indexAgain=false;
+            const current=quietIndexing;
+            if(current){current.controller.abort();await current.done;}
+        };
+
+        /** Builds or updates the index, its progress in the spinner; esc stops it, and what was embedded is kept. */
+        const runIndex=async(model:string):Promise<void>=>{
+            await stopQuietIndexing();
+            const controller=new AbortController();
+            running=controller;
+            renderer.spinner.start('Indexing');
+            try{
+                const run=await updateProjectIndex(agent!.workspace.cwd,{model,ollamaUrl:opts.ollamaUrl,signal:controller.signal,
+                    said:(endpoint,rebuilding)=>{renderer.spinner.stop();say(p.gray('  '+destinationText(endpoint,rebuilding)));renderer.spinner.start('Indexing');},
+                    progress:(done,total)=>renderer.spinner.setLabel(total?`Indexing: ${done.toLocaleString('en-US')}/${total.toLocaleString('en-US')} pieces · esc stops`:'Indexing')});
+                renderer.spinner.stop();
+                say(`  ${p.green(SYMBOLS.check)} ${indexedText(run)}`+(run.report.embedded>0||run.rebuilt?p.gray(' · search_code now finds code by what it does too'):''));
+            }catch(error){
+                renderer.spinner.stop();
+                warn(controller.signal.aborted?pe.yellow('  Indexing stopped. What was embedded is kept: /index goes on from there.'):pe.red(`  Indexing failed: ${(error as Error).message}`));
+            }finally{running=undefined;}
+        };
+
+        /** /index [search <words>]: build, update or remove the semantic index, or search it. */
+        const indexMenu=async(rest:string):Promise<void>=>{
+            const root=agent!.workspace.cwd;
+            const words=/^search\s+([\s\S]+)/i.exec(rest.trim())?.[1]?.trim();
+            if(words){
+                renderer.spinner.start('Searching the index');
+                try{
+                    const found=await searchProjectIndex(root,words,opts.ollamaUrl,8);
+                    renderer.spinner.stop();
+                    if(!found.length){say(p.gray('  Nothing in the index for that (files changed since they were embedded are left out).'));return;}
+                    const width=Math.max(...found.map(hit=>`${hit.file}:${hit.start}-${hit.end}`.length));
+                    say(found.map(hit=>`  ${`${hit.file}:${hit.start}-${hit.end}`.padEnd(width)}  ${p.gray(hit.score.toFixed(2))}`).join('\n'));
+                }catch(error){renderer.spinner.stop();warn(pe.yellow(`  ${(error as Error).message}`));}
+                return;
+            }
+            const existing=savedIndex(root);
+            if(!existing){
+                renderer.spinner.start('Looking for an embeddings model');
+                const chosen=await indexModel(root,undefined,opts.ollamaUrl).finally(()=>renderer.spinner.stop());
+                if('error' in chosen){say(p.gray('  '+chosen.error));return;}
+                const endpoint=embeddingEndpoint(chosen.id,opts.ollamaUrl);
+                if('error' in endpoint){warn(pe.yellow('  '+endpoint.error));return;}
+                say(p.gray('  With a semantic index, search_code also finds code by what it does, not only by its words.'));
+                const go=await pick<boolean>({title:`Index this project with ${endpoint.id}? ${endpoint.local?`It runs on ${endpoint.destination}.`:`The files' text is sent to ${endpoint.destination}.`}`,
+                    choices:[{value:true,label:'Build the index',hint:'later, only what changes is embedded again'},{value:false,label:'Cancel',hint:'nothing is sent'}]});
+                if(go){await runIndex(chosen.id);}
+                return;
+            }
+            const status=existing.status();
+            const changed=await agent!.workspace.codeFiles().then(list=>existing.changed(list),()=>0);
+            const model=config.embeddingModel?.trim()||existing.model;
+            type Act='update'|'remove'|'close';
+            const action=await pick<Act>({title:`Semantic index · ${status.model} · ${status.files.toLocaleString('en-US')} files, ${status.pieces.toLocaleString('en-US')} pieces · updated ${status.updatedAt?timeAgo(status.updatedAt):'never'}${changed?` · ${changed} file${changed===1?'':'s'} changed since`:''}`,
+                choices:[
+                    {value:'update',label:model===existing.model?'Update it now':`Make it again with ${model}`,hint:model!==existing.model?'embeddingModel is another model: every file is embedded again':changed?`embeds what changed in ${changed} file${changed===1?'':'s'}`:'nothing changed since'},
+                    {value:'remove',label:'Remove it',hint:'search_code goes back to words only'},
+                    {value:'close',label:'Close'},
+                ],
+                footer:'/index search <words> finds the pieces closest in meaning · codico config set embeddingModel <id> chooses the model'});
+            if(action==='update'){await runIndex(model);}
+            if(action==='remove'){
+                await stopQuietIndexing();
+                removeIndex(root);
+                say(`  ${p.green(SYMBOLS.check)} Removed this project's semantic index: search_code goes back to words only.`);
+            }
+        };
+
         /** /mcp: each configured server, how it is doing, and what to do with it. */
         const mcpMenu=async():Promise<void>=>{
             let configs:ReturnType<typeof loadMcpConfig>;
@@ -2722,6 +2830,11 @@ export async function main(argv:string[]):Promise<number> {
             },()=>undefined);},5000);
             lookingForUpdates.unref();
         }
+        let freshenIndex:NodeJS.Timeout|undefined;
+        if(interactive){
+            freshenIndex=setTimeout(keepIndexFresh,3000);
+            freshenIndex.unref();
+        }
 
         /** /agents and ctrl+g: the agents, and what to do with one. */
         const agentsMenu=async():Promise<void>=>{
@@ -2892,6 +3005,7 @@ export async function main(argv:string[]):Promise<number> {
             explorerModel:config.explorerModel??'the main model',developerModel:config.developerModel??'the main model',testerModel:config.testerModel??'the main model',
             reviewerModel:config.reviewerModel??'the main model',writerModel:config.writerModel??'the main model',summaryModel:config.summaryModel??'the main model',accent:config.accent??'the theme\'s',
             marketplaceRegistry:config.marketplaceRegistry??'Codico\'s',
+            embeddingModel:config.embeddingModel??'one Ollama has',
         }[name]);
         /** Change one setting, from now on and for later sessions. */
         const changeSetting=async(name:Setting):Promise<void>=>{
@@ -3724,6 +3838,10 @@ export async function main(argv:string[]):Promise<number> {
                 await marketplaceMenu(rest);
                 continue;
             }
+            if(command==='/index'){
+                await indexMenu(rest);
+                continue;
+            }
             if(command==='/new'){
                 await endTeam();
                 persist();
@@ -3911,6 +4029,9 @@ export async function main(argv:string[]):Promise<number> {
         }
         if(watchingJobs){clearInterval(watchingJobs);}
         if(lookingForUpdates){clearTimeout(lookingForUpdates);}
+        if(freshenIndex){clearTimeout(freshenIndex);}
+        chatOver=true;
+        await stopQuietIndexing();
         await endTeam();
         releaseTerminal();
         stdout.write(p.gray(session?`\n  Session saved · resume with: codico --continue\n`:'\n'));

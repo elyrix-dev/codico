@@ -787,6 +787,7 @@ Run **Codico: Index Workspace** to build a vector embedding index of all source 
 - Index is persisted across sessions and incrementally updated as files change
 - Falls back to keyword search when no API key is set or embeddings are unavailable
 - Configure the embedding model via `codico.embeddingModel`
+- In the terminal, `codico index` and the chat's `/index` build the same kind of index for the standalone CLI, with a model on your computer (Ollama) or a provider's (see [the CLI guide](STANDALONE-CLI.md#finding-code-by-meaning-the-semantic-index))
 
 ---
 

@@ -12,7 +12,8 @@ import { buildLocalInvariantAudit } from '../localInvariantAudit';
 import { extractSymbols } from '../codeSearch';
 import { editResultSnippet, numberLines, sliceFileByLines, withoutLineNumbers } from '../fileReadWindow';
 import { DEFAULT_MAX_FILES, SKIP_DIRS as INDEX_SKIP, SKIP_FILE_RE } from '../searchPolicy';
-import { WorkspaceCodeSearch } from './codeSearch';
+import { readCodeText, WorkspaceCodeSearch } from './codeSearch';
+import type { SemanticEvidence } from './semanticIndex';
 import { computeLineDiff } from '../lineDiff';
 import { CompiledRule, compileIgnoreRules, ignoredByRules } from '../ignorePattern';
 import type { ConfinedCommand } from './sandbox';
@@ -174,20 +175,30 @@ export class NodeWorkspace {
     debugging?: CliDebugger;
     /** An app answers at this origin: the browser may open it. */
     onApp?: (origin: string) => void;
+    /** search_code's evidence from the project's semantic index (codico index), when it has one. */
+    semantic?: SemanticEvidence;
     readonly cwd: string;
     readonly permissions: CliPermission;
     private readonly approve: CliApproval;
     private ignoreRules: CompiledRule[];
     /** The ripgrep executable, once looked up (null: not installed). */
     private rg?: string | null;
-    private readonly search = new WorkspaceCodeSearch(async signal => {
+    private readonly search = new WorkspaceCodeSearch(signal => this.codeFiles(signal), name => this.resolve(name), () => this.semantic);
+
+    /** The files search_code reads, and the semantic index embeds: not ignored, not secrets, not generated or binary. */
+    async codeFiles(signal: AbortSignal = new AbortController().signal): Promise<Array<{ file: string; absolute: string }>> {
         const files: Array<{ file: string; absolute: string }> = [];
         await this.walk(this.cwd, (file, absolute) => {
             if (!SKIP_FILE_RE.test(file)) { files.push({ file, absolute }); }
             return files.length > DEFAULT_MAX_FILES;
         }, signal, true);
         return files;
-    }, name => this.resolve(name));
+    }
+
+    /** A file's text as search_code reads it, through the workspace's path checks: undefined when it is too large, binary, gone or not the project's. */
+    async codeText(file: string, signal?: AbortSignal): Promise<string | undefined> {
+        try { return await readCodeText(this.resolve(file), signal); } catch { return undefined; }
+    }
 
     private readonly review: CliReview;
     /** The text of a file left unsaved in the host's editor (by its absolute path), read instead of the disk copy. */

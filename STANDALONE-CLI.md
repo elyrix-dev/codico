@@ -271,6 +271,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/status`, `/cost` | Model, plan model, mode, what is approved without asking, changes, session, token use and cost (when the provider reports it) |
 | `/skills` | Project agents and skills |
 | `/mcp` | MCP servers: status, tools, log, restart, sign in or out, on or off for this folder |
+| `/index [search <words>]` | The semantic index: build, update or remove it, or search it (see [Finding code by meaning](#finding-code-by-meaning-the-semantic-index)) |
 | `/marketplace [words]` | Community skills, agents, MCP servers and hooks: install one after its review and a security scan, update or remove it (see [The marketplace](#the-marketplace)) |
 | `/verbose` | Print tool output in full as it comes, or shortened (also `--verbose`); Ctrl+O opens it in full at any time |
 | `/help`, `/exit` | Short help; quit |
@@ -758,6 +759,42 @@ In Auto mode and with `--yes` a server starts without asking, in the sandbox whe
 the servers it finds and says how to install one for the languages of the project (for TypeScript:
 `npm install -g typescript`, whose version 7 serves editors itself, or `npm install -g @vtsls/language-server`);
 `/status` shows which run. The SDK takes them as `languageServers: new LanguageServers(folder, permit)`.
+
+### Finding code by meaning: the semantic index
+
+`search_code` ranks the project's code by its words. With a semantic index it also finds code by what it does: a
+question about retrying failed requests finds the loop with a backoff that never says "retry". The index cuts the
+project into the pieces `search_code` ranks, and an embeddings model turns each piece into a vector that stands for its
+meaning. The pieces closest in meaning to a search are then lifted among its results. The extension's
+**Codico: Index Workspace** does the same in VS Code.
+
+```sh
+ollama pull nomic-embed-text        # an embeddings model for this computer: free, and nothing leaves it
+codico index                        # build the index, or bring it up to date
+codico index status                 # its model, files and pieces, its age, the files changed since
+codico index search retry with backoff   # the pieces closest in meaning
+codico index clear                  # remove it
+```
+
+In the chat, `/index` builds it (it says first where the files' text goes and asks), updates it or removes it, and
+`/index search <words>` searches it. While a chat is open, it keeps the index up to date: at the start, and after each
+request that changed files.
+
+- **The model.** `codico index` takes an embeddings model that the local server (Ollama, LM Studio) has, such as
+  `nomic-embed-text`. To use a provider's instead: `codico config set embeddingModel direct:openai/text-embedding-3-small`
+  (also `direct:mistral/mistral-embed`, `direct:google/text-embedding-004`, or an OpenRouter id), or `--model <id>`
+  for one run. With a provider's model, the files' text is sent to it, and `codico index` says so before it starts.
+  Changing the model makes the index again.
+- **Only what changed is embedded again.** A piece whose text has not changed keeps its vector, even when it moved
+  within its file. An update that is stopped (Ctrl+C, Esc in the chat) keeps what it embedded, and the next one goes on
+  from there.
+- **What is embedded:** the files `search_code` reads. That leaves out `.env` files, keys and credentials, generated
+  and binary files, and what `.codicoignore` excludes. At most 20,000 pieces are embedded.
+- **What is kept:** in `~/.codico/index`, for each piece, its lines, a hash of its text and its vector. No source text
+  is kept.
+- **When a file changed** since it was embedded, its pieces are not lifted until the index is updated, since their
+  lines may have moved. A model that is slow to answer is not waited for (2.5 seconds at most): `search_code` goes on
+  with words only, and the answer serves the next search.
 
 ### The debugger
 

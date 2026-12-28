@@ -12,6 +12,7 @@ import { ToolCall, UpdateTodoTool } from '../toolParser';
 import { openWrittenCallStart, partialCallOpenerLength, writtenToolCalls } from '../xmlToolCalls';
 import { scanToolFences } from '../toolParser';
 import { NodeWorkspace, CliApproval, CliPermission, CliReview } from './nodeWorkspace';
+import { semanticEvidence } from './semanticIndex';
 import { ProjectContext } from './projectContext';
 import { StdioMcp } from './mcp';
 import { CliBrowser } from './browser';
@@ -482,6 +483,8 @@ export class StandaloneAgent {
         if (config.apps) { this.workspace.apps = config.apps; }
         if (config.debugging) { this.workspace.debugging = config.debugging; }
         this.workspace.onApp = origin => this.config.browser?.allowOrigin(origin);
+        // The project's semantic index (codico index), when it has one, lifts search_code's results by meaning
+        this.workspace.semantic = semanticEvidence(this.workspace.cwd, config.ollamaUrl ?? 'http://localhost:11434');
         if (config.sandbox && config.sandbox.setting !== 'off') { const choice = config.sandbox; this.workspace.sandbox = attended => commandBox(choice, this.workspace.cwd, attended); }
     }
 

@@ -68,6 +68,8 @@ export interface UserConfig {
     favoriteModels?: string[];
     /** The marketplace's registry (an index.json): a company's own, say. Only here, never in a project: a cloned repository does not choose where packages come from. */
     marketplaceRegistry?: string;
+    /** The model that embeds the project for its semantic index (codico index): ollama/<name>, direct:openai/<name>, … */
+    embeddingModel?: string;
 }
 
 export const CONFIG_KEYS: Record<keyof UserConfig, string> = {
@@ -107,6 +109,7 @@ export const CONFIG_KEYS: Record<keyof UserConfig, string> = {
     accent: 'An accent colour of your own, as #rrggbb',
     favoriteModels: 'Favourite models, with commas between them (tab in /model marks one)',
     marketplaceRegistry: 'The marketplace\'s registry, an index.json address (https), such as your company\'s own (default: Codico\'s)',
+    embeddingModel: 'The model that embeds the project for codico index: ollama/nomic-embed-text (on this computer), direct:openai/text-embedding-3-small, direct:mistral/…, direct:google/… or an OpenRouter id (default: one Ollama has)',
 };
 
 export function configFile(home = os.homedir()): string {
@@ -130,6 +133,11 @@ function validate(key: string, value: unknown): unknown {
             const address = String(value).trim();
             if (!/^https:\/\/[^\s/]+\/\S*$/i.test(address) && !/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\/\S*$/i.test(address)) { throw new Error('marketplaceRegistry must be an https address of an index.json (or http on this computer)'); }
             return address;
+        }
+        case 'embeddingModel': {
+            const id = String(value).trim();
+            if (!/^(?:ollama\/\S+|direct:(?:openai|mistral|google)\/\S+|(?:openrouter\/)?[\w.-]+\/[\w.:-]+)$/.test(id)) { throw new Error('embeddingModel must be ollama/<name>, direct:openai/<name>, direct:mistral/<name>, direct:google/<name> or an OpenRouter id'); }
+            return id;
         }
         case 'panelWidth': {
             const n = typeof value === 'number' ? value : Number(String(value).replace(/%$/, ''));
