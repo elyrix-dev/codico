@@ -264,6 +264,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/undo` | Put files back as they were before the last request that changed some (again: the one before) |
 | `/redo` | Take back the last `/undo` (or the files of a `/rewind`) |
 | `/rewind` | Go back to before an earlier request: files, conversation or both (Esc Esc; `/checkpoints` also works) |
+| `/reasoning [all]` | The model's whole reasoning in the last request, or in this session |
 | `/permissions` | Choose what Codico may do without asking, for the session or as the folder's default, and the commands that are always allowed |
 | `/rules` | The instruction and rule files, which apply now, and turning one off for this folder |
 | `/newrule [what]` | Turn a correction or a preference into a rule file |
@@ -310,6 +311,12 @@ file in the transcript. `/diff last` shows the last request's changes, `/diff gi
 untracked files), and paths narrow any of them (`/diff src/api`). `--print` puts the diff in the transcript instead, and
 `--editor` opens each changed file side by side in VS Code (as it was, and as it is now). [Finding your
 way](#finding-your-way) lists the keys.
+
+### The model's reasoning
+
+When a model reasons before it answers, the spinner shows its last words. `/reasoning` shows the whole of it for the
+last request (`/reasoning all`: for this session), and `codico config set showReasoning true` prints it in the
+transcript, dimmed, as it comes.
 
 ### Attaching files and images
 

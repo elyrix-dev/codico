@@ -173,7 +173,7 @@ export const HELP = [
 '  /diff [last|git|--editor|--print] /undo /redo /rewind /permissions /rules /newrule',
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /index /verbose',
-'  /duplicate',
+'  /reasoning [all] /duplicate',
 '  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
 '  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove] /marketplace [words]',
 '',
@@ -459,6 +459,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/repos',description:'The repositories a team works across (/repos add <folder>, /repos remove <name>)'},
     {name:'/marketplace',description:'Community skills, agents, MCP servers and hooks: install one after its review, update, remove'},
     {name:'/index',description:'The semantic index: search_code also finds code by what it does (/index search <words>)'},
+    {name:'/reasoning',description:'The model\'s whole reasoning in the last request (/reasoning all: in this session)'},
     {name:'/duplicate',description:'Go on in a copy of this conversation; the original stays as it was'},
     {name:'/rewind',description:'Go back to before an earlier request: files, conversation or both (esc esc)'},
     {name:'/timeline',description:'What each request did and how long each step took; go back to one (r)'},
@@ -481,7 +482,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/exit',description:'Quit Codico'},
 ];
 /** Names that run a command of the list under another name. */
-const COMMAND_ALIASES:Record<string,string>={'/checkpoints':'/rewind','/quit':'/exit','/clear':'/new','/panel':'/overview','/fork':'/duplicate'};
+const COMMAND_ALIASES:Record<string,string>={'/checkpoints':'/rewind','/quit':'/exit','/clear':'/new','/panel':'/overview','/fork':'/duplicate','/thinking':'/reasoning'};
 
 /** A request as the /rewind list names it: what was typed, or what Codico's own prompt was for. */
 export function requestLabel(prompt:string,typed?:string):string{
@@ -869,6 +870,8 @@ export async function main(argv:string[]):Promise<number> {
     const keySource=keys?.source??stdin;
     const keymap=new Keymap(path.join(codicoHome(),'keys.json'));
     const renderer=new TranscriptRenderer(stdout,stderr,pe,toolNames,opts.verbose);
+    renderer.showReasoning=config.showReasoning===true;
+    renderer.reasoningHint=interactive?'/reasoning':'';
     // File paths in the transcript open the file when clicked (codico config set links vscode|file|off).
     const legacyConsole=process.platform==='win32'&&!process.env.WT_SESSION&&!process.env.TERM_PROGRAM;
     const setLinks=():void=>{
@@ -3048,6 +3051,7 @@ export async function main(argv:string[]):Promise<number> {
             marketplaceRegistry:config.marketplaceRegistry??'Codico\'s',
             embeddingModel:config.embeddingModel??'one Ollama has',
             acco:!!config.acco,accoUrl:config.accoUrl??ACCO_URL,accoTimeoutMs:config.accoTimeoutMs??ACCO_TIMEOUT_MS,
+            showReasoning:!!config.showReasoning,
         }[name]);
         /** Change one setting, from now on and for later sessions. */
         const changeSetting=async(name:Setting):Promise<void>=>{
@@ -3057,7 +3061,7 @@ export async function main(argv:string[]):Promise<number> {
             if(name==='theme'){await chooseTheme('');return;}
             if(name==='layout'){await chooseLayout('');return;}
             if((/Model$/.test(name)&&name!=='embeddingModel')||name==='fallback'){await modelsMenu();return;}
-            const options={effort:['low','medium','high'],links:['vscode','file','off'],team:['ask','auto'],verbose:['true','false'],notify:['true','false'],mouse:['true','false'],sandbox:['unattended','always','off'],sandboxNetwork:['true','false'],acco:['true','false'],languageServers:['ask','auto','off'],autoReview:['on','off'],webSearch:['auto','duckduckgo','brave','searxng']}[name as string];
+            const options={effort:['low','medium','high'],links:['vscode','file','off'],team:['ask','auto'],verbose:['true','false'],notify:['true','false'],mouse:['true','false'],sandbox:['unattended','always','off'],sandboxNetwork:['true','false'],acco:['true','false'],showReasoning:['true','false'],languageServers:['ask','auto','off'],autoReview:['on','off'],webSearch:['auto','duckduckgo','brave','searxng']}[name as string];
             const typed=options?await pick({title:name,quiet:true,footer:'enter to choose · esc leaves it',
                     choices:[...options.map(value=>({value,label:value,current:value===settingNow(name)})),{value:'default',label:'the usual one'}]})
                 :(await ask(p.gray(`  ${name} (now ${truncate(settingNow(name),40)}; empty leaves it, "default" is the usual one): `)))?.trim();
@@ -3073,6 +3077,7 @@ export async function main(argv:string[]):Promise<number> {
             else if(name==='mouse'&&footer.isWide){footer.setWide(false);footer.setWide(true);}
             else if(name==='panelWidth'){setPanelShare(config.panelWidth);footer.relayout();}
             else if(name==='accent'){setAccent(config.accent);}
+            else if(name==='showReasoning'){renderer.showReasoning=config.showReasoning===true;}
             agent=makeAgent(agent!.history);
         };
         /** /settings: all of them with their values, or the one that is named. */
@@ -3882,6 +3887,15 @@ export async function main(argv:string[]):Promise<number> {
             }
             if(command==='/index'){
                 await indexMenu(rest);
+                continue;
+            }
+            if(command==='/reasoning'){
+                const kept=renderer.reasonings;
+                if(!kept.length){say(p.gray('  No reasoning in this session yet: not every model reasons, or says how.'));continue;}
+                const shown=rest==='all'?kept:[kept[kept.length-1]];
+                openPager(plainText(rest==='all'?'The model\'s reasoning in this session':'The model\'s reasoning in the last request',shown.flatMap(entry=>[
+                    ...(shown.length>1?[{text:`── ${new Date(entry.at).toLocaleTimeString()} ──`,style:p.accent}]:[]),
+                    ...entry.text.split('\n').map(line=>({text:line}))])));
                 continue;
             }
             if(command==='/duplicate'){

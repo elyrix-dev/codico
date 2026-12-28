@@ -148,3 +148,46 @@ test('in the chat: /mcp offers the catalog when no server is configured', async 
   await session.send(KEYS.esc);
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8')).mcpServers), ['playwright']);
 });
+
+// ── The reasoning ───────────────────────────────────────────────────────────────
+
+test('the reasoning: kept whole for each request, shown dimmed before what follows when asked, its own status words left out', () => {
+  const run = (showReasoning) => {
+    const out = capture(); const err = capture();
+    const renderer = new m.TranscriptRenderer(out.stream, err.stream, m.painter(false), new Set(['read_file']), false);
+    renderer.showReasoning = showReasoning;
+    renderer.reasoningHint = '/reasoning';
+    renderer.beginTurn();
+    for (const text of ['Let me ', 'look at the parser.']) { renderer.handle({ type: 'thinking', text }); }
+    renderer.handle({ type: 'toolStart', tool: 'read_file', text: 'src/parser.ts', callId: '1' });
+    renderer.handle({ type: 'thinking', text: 'Verifying' });
+    renderer.handle({ type: 'thinking', text: 'Now the fix.' });
+    renderer.handle({ type: 'delta', text: 'Fixed it.' });
+    renderer.endTurn('done');
+    return { renderer, err: err.text() };
+  };
+  const { check, dot, thought } = m.SYMBOLS;
+  const quiet = run(false);
+  assert.deepEqual(quiet.renderer.reasonings.map(entry => entry.text), ['Let me look at the parser.\n\nNow the fix.']);
+  assert.doesNotMatch(quiet.err, /Let me look/);
+  assert.ok(quiet.err.endsWith(` Done · ${quiet.err.match(/Done · ([\d.]+s)/)[1]} · 1 tool · its reasoning: /reasoning\n`) && quiet.err.includes(`${check} Done`), quiet.err);
+  const shown = run(true);
+  assert.ok(shown.err.startsWith(`  ${thought} Let me look at the parser.\n${dot} Read(src/parser.ts)\n  ${thought} Now the fix.\n`), shown.err);
+  assert.doesNotMatch(shown.err, /its reasoning/);
+});
+
+test('in the chat: /reasoning shows the model\'s whole reasoning in the last request', async t => {
+  const { start, KEYS, tempDir: sessionDir } = require('./helpers/terminalSession.js');
+  const dir = sessionDir(t, 'codico-reasoning-chat-');
+  const { url } = await scriptedModel(t, ({ said }) => ({ reasoning: `They said "${said}": I should answer briefly.`, text: `Answered: ${said}.` }));
+  const home = chatHome(sessionDir, t, 'codico-reasoning-chat-home-');
+  const session = start(t, { url, cwd: dir, home, columns: 140, rows: 40, args: chatArgs(url) });
+  await session.shows(/Ask Codico to do something/, 'the input box', 20_000);
+  await session.type('hello', KEYS.enter);
+  await session.until(/Answered: hello\./, 'the answer', 20_000);
+  await session.until(/its reasoning: \/reasoning/, 'where its reasoning is');
+  await session.type('/reasoning', KEYS.enter);
+  await session.shows(/The model's reasoning in the last request/, 'the reasoning view', 20_000);
+  assert.match(session.screen().join('\n'), /They said "hello": I should answer briefly\./);
+  await session.send(KEYS.esc);
+});
