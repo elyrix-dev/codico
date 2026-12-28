@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { THEMES } from './tui/theme';
+import { isLoopbackUrl } from './acco';
 
 export interface UserConfig {
     model?: string;
@@ -66,6 +67,22 @@ export interface UserConfig {
     accent?: string;
     /** Models marked with a star: listed first, and what Alt+M goes through. */
     favoriteModels?: string[];
+    /** The marketplace's registry (an index.json): a company's own, say. Only here, never in a project: a cloned repository does not choose where packages come from. */
+    marketplaceRegistry?: string;
+    /** The model that embeds the project for its semantic index (codico index): ollama/<name>, direct:openai/<name>, … */
+    embeddingModel?: string;
+    /** Requests to OpenRouter and to providers of one's own key go first through ACCO, a local service that makes them smaller (fail-open). */
+    acco?: boolean;
+    /** ACCO's address, on this computer only (default http://127.0.0.1:8770). */
+    accoUrl?: string;
+    /** How long a request waits for ACCO before it goes out as it is. */
+    accoTimeoutMs?: number;
+    /** After each request of the chat that changed files, those files are committed, with a message the model writes. */
+    autoCommit?: boolean;
+    /** After each answer of the chat, three requests one might make next are suggested (/next sends one). */
+    followUps?: boolean;
+    /** The model's reasoning is printed in the transcript, dimmed, as it reasons (else /reasoning shows it). */
+    showReasoning?: boolean;
 }
 
 export const CONFIG_KEYS: Record<keyof UserConfig, string> = {
@@ -104,6 +121,14 @@ export const CONFIG_KEYS: Record<keyof UserConfig, string> = {
     theme: `Colours: auto (light or dark, to suit the terminal), ${THEMES.map(theme => theme.id).join(', ')}`,
     accent: 'An accent colour of your own, as #rrggbb',
     favoriteModels: 'Favourite models, with commas between them (tab in /model marks one)',
+    marketplaceRegistry: 'The marketplace\'s registry, an index.json address (https), such as your company\'s own (default: Codico\'s)',
+    embeddingModel: 'The model that embeds the project for codico index: ollama/nomic-embed-text (on this computer), direct:openai/text-embedding-3-small, direct:mistral/…, direct:google/… or an OpenRouter id (default: one Ollama has)',
+    acco: 'Send each request to OpenRouter or to a provider of your own key through ACCO first, a local service that makes it smaller; it goes out as it was when ACCO does not answer (true/false; start ACCO with: acco sdk-serve .)',
+    accoUrl: 'ACCO\'s address, on this computer (default http://127.0.0.1:8770)',
+    accoTimeoutMs: 'How long a request waits for ACCO before it goes out as it is, in milliseconds (100-60000, default 3000)',
+    autoCommit: 'After each request of the chat that changed files, commit those files with a message the model writes (true/false, default false; /commit commits when you ask)',
+    followUps: 'After each answer of the chat, suggest three requests you might make next; /next sends one (true/false, default false: one more request to the model each time)',
+    showReasoning: 'Print the model\'s reasoning in the transcript, dimmed, as it reasons (true/false, default false; /reasoning shows it either way)',
 };
 
 export function configFile(home = os.homedir()): string {
@@ -122,6 +147,26 @@ function validate(key: string, value: unknown): unknown {
             const base = searxngBase(String(value));
             if (!base) { throw new Error('searxngUrl must be an http(s) address, such as http://localhost:8888'); }
             return base;
+        }
+        case 'marketplaceRegistry': {
+            const address = String(value).trim();
+            if (!/^https:\/\/[^\s/]+\/\S*$/i.test(address) && !/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\/\S*$/i.test(address)) { throw new Error('marketplaceRegistry must be an https address of an index.json (or http on this computer)'); }
+            return address;
+        }
+        case 'accoUrl': {
+            const address = String(value).trim().replace(/\/+$/, '');
+            if (!isLoopbackUrl(address)) { throw new Error('accoUrl must be an address on this computer, such as http://127.0.0.1:8770: the requests it reads hold the conversation and the code'); }
+            return address;
+        }
+        case 'accoTimeoutMs': {
+            const n = typeof value === 'number' ? value : Number(value);
+            if (!Number.isInteger(n) || n < 100 || n > 60_000) { throw new Error('accoTimeoutMs must be a whole number of milliseconds from 100 to 60000'); }
+            return n;
+        }
+        case 'embeddingModel': {
+            const id = String(value).trim();
+            if (!/^(?:ollama\/\S+|direct:(?:openai|mistral|google)\/\S+|(?:openrouter\/)?[\w.-]+\/[\w.:-]+)$/.test(id)) { throw new Error('embeddingModel must be ollama/<name>, direct:openai/<name>, direct:mistral/<name>, direct:google/<name> or an OpenRouter id'); }
+            return id;
         }
         case 'panelWidth': {
             const n = typeof value === 'number' ? value : Number(String(value).replace(/%$/, ''));
@@ -201,7 +246,7 @@ function validate(key: string, value: unknown): unknown {
         case 'effort':
             if (value === 'low' || value === 'medium' || value === 'high') { return value; }
             throw new Error('effort must be low, medium or high');
-        case 'verbose': case 'notify': case 'mouse': case 'sandboxNetwork':
+        case 'verbose': case 'notify': case 'mouse': case 'sandboxNetwork': case 'acco': case 'autoCommit': case 'followUps': case 'showReasoning':
             if (typeof value === 'boolean') { return value; }
             if (value === 'true' || value === 'false') { return value === 'true'; }
             throw new Error(`${key} must be true or false`);
@@ -256,6 +301,8 @@ export interface WorkspaceSettings {
     commands?: string[];
     /** MCP servers turned off with /mcp. */
     disabledMcp?: string[];
+    /** Other git repositories a team works in with this one (/repos): their folders. */
+    repositories?: string[];
     updatedAt?: string;
 }
 

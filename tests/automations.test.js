@@ -254,6 +254,42 @@ test('an issue becomes a job from GitHub\'s branch, its work a draft pull reques
   assert.deepEqual([j().state, j().note], ['done', 'the pull request was merged']);
 });
 
+test('a job\'s worktree that is gone is made again from its branch, and one restored without its repository\'s record of it is attached again, keeping its files', async () => {
+  const t = await setup();
+  t.gh.state.issues = [{ number: 5, state: 'open', title: 'Five', body: '', user: { login: 'a' } }];
+  await t.engine.tick();
+  const task = t.calls.launched[0];
+  await t.work(task, { 'app.js': 'module.exports = 5;\n' }, 'Done.');
+  await t.engine.tick();
+  const j = () => t.data().jobs[0];
+  assert.equal(j().state, 'watching');
+  const fail = sha => {
+    t.gh.state.pulls[100] = { state: 'open', merged: false, head: { sha } };
+    t.gh.state.checks[sha] = [{ name: 'test', status: 'completed', conclusion: 'failure' }];
+  };
+
+  // Gone (a fresh checkout without the state folder's worktrees): made again from the pushed branch.
+  fs.rmSync(task.worktree, { recursive: true, force: true });
+  fail('ccc333');
+  await t.engine.tick();
+  assert.equal(t.calls.resumed.length, 1, j().note);
+  assert.equal(fs.readFileSync(path.join(task.worktree, 'app.js'), 'utf8'), 'module.exports = 5;\n');
+  await t.work(task, {}, 'Nothing to change.');
+  await t.engine.tick();
+  assert.equal(j().state, 'watching');
+
+  // Restored from a cache next to a fresh checkout: the folder is there, but the repository has no record of it.
+  fs.rmSync(path.join(t.dir, '.git', 'worktrees'), { recursive: true, force: true });
+  fs.writeFileSync(path.join(task.worktree, 'notes.txt'), 'not pushed yet\n');
+  assert.throws(() => sh(task.worktree, 'status'), 'git no longer knows the folder');
+  fail('ddd444');
+  await t.engine.tick();
+  assert.equal(t.calls.resumed.length, 2, j().note);
+  assert.equal(sh(task.worktree, 'status', '--porcelain').trim(), '?? notes.txt', 'a worktree again at its branch, with the file that was not pushed');
+  assert.equal(sh(task.worktree, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), task.branch);
+  assert.equal(fs.existsSync(`${task.worktree}.detached`), false);
+});
+
 test('publishing waits for the user when it is to be asked; a job that changed nothing ends without a pull request', async () => {
   const t = await setup({ publish: 'ask', ciFailures: false });
   t.gh.state.issues = [{ number: 1, state: 'open', title: 'One', body: '', user: { login: 'a' } }, { number: 2, state: 'open', title: 'Two', body: '', user: { login: 'a' } }];

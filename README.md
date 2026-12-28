@@ -69,7 +69,7 @@ Run entirely offline. Prefix any model ID with `ollama/` — e.g. `ollama/qwen2.
 ### ACCO context optimization (optional)
 
 Codico can send its **provider-facing request copy** through a local
-[ACCO — AI Coding Context Optimizer](https://github.com/ehk2509/ai-coding-context-optimizer)
+[ACCO — AI Coding Context Optimizer](https://github.com/elyrix-dev/ai-coding-context-optimizer)
 service before the request reaches the provider. This applies to OpenRouter and to
 the direct providers (your own key: Anthropic, OpenAI, Google, DeepSeek, Groq, Mistral,
 Grok, Cerebras). Codico keeps the canonical chat
@@ -84,6 +84,11 @@ acco sdk-serve .
 Then enable **`codico.accoEnabled`** in VS Code. The default service URL is
 `http://127.0.0.1:8770` and can be changed with `codico.accoBaseUrl`.
 `codico.accoTimeoutMs` controls how long Codico waits for local optimization.
+
+Codico is made for ACCO 1.24 or later. It reads ACCO's version from `/v1/health` and names itself in ACCO's
+observability reports (`codico-vscode`; `codico-cli` in the terminal, where `codico config set acco true` turns it
+on). An older ACCO still works, without that option. The standalone CLI also says when ACCO serves another project,
+and shows the tokens saved in `/status`.
 
 The integration is deliberately fail-open: if ACCO is unavailable, times out, or
 declines a transform, Codico sends the original request unchanged. Non-loopback
@@ -349,13 +354,15 @@ Codico can take work from GitHub by itself and see it through: an issue or a CI 
 - **The list.** The status bar shows the jobs; **Codico: Automations** lists them with what happened, and can show a job, open its pull request, publish it, or stop following it.
 
 #### Without the editor: `codico automate` and GitHub Actions
-The same automations run with nobody at the screen. `codico automate` starts VS Code headless in the repository, does what is due — new jobs, finished work published, pull requests followed and jobs resumed — and exits (or keeps going with `--watch <seconds>`). What it remembers (its jobs, their conversations and worktrees) is kept in `--state-dir`, so the next run goes on from there, even on a fresh checkout: a job's worktree is made again from its pushed branch. The GitHub token is read from `GITHUB_TOKEN`; with nobody to approve anything, what jobs may do is set by `--allow-edits` / `--allow-commands`, publishing by `--publish`, and every other request is declined. Exit code 2 means a job needs a person.
+The same automations run with nobody at the screen. `codico automate` starts VS Code headless in the repository, does what is due — new jobs, finished work published, pull requests followed and jobs resumed — and exits (or keeps going with `--watch <seconds>`). What it remembers (its jobs, their conversations and worktrees) is kept in `--state-dir`, so the next run goes on from there, even on a fresh checkout: a job's worktree is made again from its pushed branch, or attached again, with its files, when the state folder brings it back from a cache. The GitHub token is read from `GITHUB_TOKEN`; with nobody to approve anything, what jobs may do is set by `--allow-edits` / `--allow-commands`, publishing by `--publish`, and every other request is declined. Exit code 2 means a job needs a person.
 
 ```bash
 GITHUB_TOKEN=… DEEPSEEK_API_KEY=… codico automate --publish --allow-commands --model direct:deepseek/deepseek-chat
 ```
 
 **Codico: Add GitHub Actions Workflow for Automations** writes `.github/workflows/codico.yml`, which runs it on GitHub's own events — an issue labelled, a CI run finished, a review submitted, checks finished on a pull request — and every hour in case one is missed, so nothing depends on your machine. It downloads VS Code and the latest Codico release, caches the state between runs, and runs one at a time. Commit it, and add two repository secrets: the model's key, and `CODICO_GITHUB_TOKEN`, a fine-grained token (contents, pull requests and issues: write; actions: read). The workflow's own `GITHUB_TOKEN` works too, but GitHub does not start other workflows for its pushes and pull requests, so your CI would not run on Codico's pull requests and there would be no CI result to act on. In the workflow, jobs run commands unattended on GitHub's throwaway machine; issues still need the label (triage access), and only collaborators' feedback steers a job.
+
+The standalone CLI (`npm install -g codico_cli`) runs the same automations without VS Code: `codico automate` takes the same options, and `codico automate workflow --model <id>` writes a workflow that installs it from npm instead of downloading VS Code, with no display needed. See [STANDALONE-CLI.md](STANDALONE-CLI.md#automations-issues-and-ci-failures-become-pull-requests).
 
 ### Agent Teams
 For work that splits into parts, `/team <goal>` makes the agent in your panel the **orchestrator** of a team: it plans the parts, hands each to a worker, follows them, checks what they did, merges it and verifies the result. Everything happens in your window.
@@ -785,6 +792,7 @@ Run **Codico: Index Workspace** to build a vector embedding index of all source 
 - Index is persisted across sessions and incrementally updated as files change
 - Falls back to keyword search when no API key is set or embeddings are unavailable
 - Configure the embedding model via `codico.embeddingModel`
+- In the terminal, `codico index` and the chat's `/index` build the same kind of index for the standalone CLI, with a model on your computer (Ollama) or a provider's (see [the CLI guide](STANDALONE-CLI.md#finding-code-by-meaning-the-semantic-index))
 
 ---
 
@@ -811,7 +819,7 @@ Existing `.copilotignore` files are still read for compatibility; `.codicoignore
 ---
 
 ### Marketplace
-**Codico: Marketplace** lists community packages — skills, agents, MCP servers and hooks — from a registry, searchable by name, description, tag or publisher. A package is installed into the project (`.codico/skills`, `.codico/agents`, `.codico/hooks.json`, `.mcp.json`), so it is shared with everyone who opens it, like the project's own.
+**Codico: Marketplace** lists community packages — skills, agents, MCP servers and hooks — from a registry, searchable by name, description, tag or publisher. A package is installed into the project (`.codico/skills`, `.codico/agents`, `.codico/hooks.json`, `.mcp.json`), so it is shared with everyone who opens it, like the project's own. In the terminal, `codico marketplace` and the chat's `/marketplace` do the same, into the same files (see [the CLI guide](STANDALONE-CLI.md#the-marketplace)).
 
 - **What was reviewed is what is installed.** The registry ([ehk2509/codico-registry](https://github.com/ehk2509/codico-registry); `codico.marketplaceRegistry` to use another, such as a company's own) pins each version to a commit of the publisher's GitHub repository and a hash of its content. Codico downloads that commit and refuses it if the content differs.
 - **Publisher.** A package's id starts with its publisher's GitHub account and must come from a repository of that account; *verified* publishers are confirmed by the registry's maintainers.

@@ -3,6 +3,8 @@
  *   codico mcp list
  *   codico mcp add <name> -- <command> [args…] [--env KEY=VALUE]…     a local server (stdio)
  *   codico mcp add <name> <https://url> [--header "Name: value"]…      a remote server (streamable HTTP)
+ *   codico mcp add <name>                                               one of the catalog (codico mcp catalog)
+ *   codico mcp catalog                                                  known servers, each pinned to a version
  *   codico mcp remove <name>
  *   codico mcp login <name> / logout <name>                             sign in to a remote server (OAuth)
  * Servers still start only with --allow-mcp (or from /mcp in the chat), and each start and tool call asks first.
@@ -11,10 +13,16 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CommandContext } from './context';
 import { forgetToken, openInBrowser, probeChallenge, signIn, storedToken } from '../mcpAuth';
+import { commandLine, McpCatalogEntry, parseCatalog } from '../../mcpCatalog';
 
 type ServerEntry = { command?: string; args?: string[]; env?: Record<string, string>; url?: string; headers?: Record<string, string> };
 
-function configPath(cwd: string): string {
+/** The catalog the extension shows (media/mcpCatalog.json), bundled with the CLI: known servers, each checked with Codico and pinned to a version. */
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+export const MCP_CATALOG: McpCatalogEntry[] = parseCatalog(JSON.stringify(require('../../../media/mcpCatalog.json')));
+
+/** The project's MCP configuration file: .mcp.json (or mcp.json when that is the one there). */
+export function configPath(cwd: string): string {
     const existing = ['.mcp.json', 'mcp.json'].map(f => path.join(cwd, f)).find(f => fs.existsSync(f));
     return existing ?? path.join(cwd, '.mcp.json');
 }
@@ -52,12 +60,24 @@ export async function mcpCommand(args: string[], ctx: CommandContext): Promise<n
     if (action === 'list') {
         const servers = Object.entries(readConfig(file).mcpServers);
         if (ctx.json) { out.write(JSON.stringify(Object.fromEntries(servers), null, 2) + '\n'); return 0; }
-        if (!servers.length) { out.write(p.gray(`No MCP servers in ${path.basename(file)}. Add one with: codico mcp add <name> -- <command>`) + '\n'); return 0; }
+        if (!servers.length) { out.write(p.gray(`No MCP servers in ${path.basename(file)}. Add one with: codico mcp add <name> -- <command>, or one of codico mcp catalog`) + '\n'); return 0; }
         for (const [serverName, entry] of servers) {
             const signedIn = entry.url && storedToken(entry.url) ? p.green(' · signed in') : '';
             out.write(`${p.bold(serverName.padEnd(16))} ${entry.url ? p.cyan(entry.url) + p.gray(' (http)') + signedIn : [entry.command, ...(entry.args ?? [])].join(' ')}\n`);
         }
         out.write(p.gray(`\n${file} · servers start with --allow-mcp, or from /mcp in the chat`) + '\n');
+        return 0;
+    }
+    if (action === 'catalog') {
+        const configured = readConfig(file).mcpServers;
+        const rows = MCP_CATALOG.map(entry => ({ ...entry, commandLine: commandLine(entry.command, entry.args), added: !!configured[entry.id] }));
+        if (ctx.json) { out.write(JSON.stringify(rows, null, 2) + '\n'); return 0; }
+        for (const row of rows) {
+            out.write(`${p.bold(row.id)}  ${row.name}, by ${row.publisher}${row.added ? p.green(' · added here') : ''}\n`);
+            out.write(`  ${row.description}\n`);
+            out.write(p.gray(`  ${row.commandLine} · ${row.tools} tools, each described to the model on every request · needs ${row.requires}`) + '\n');
+        }
+        out.write(p.gray('\nAdd one with: codico mcp add <name>. It starts with --allow-mcp or from /mcp in the chat, and asks before it does.') + '\n');
         return 0;
     }
     if (!name || !/^[\w.-]{1,64}$/.test(name)) { throw new Error(`codico mcp ${action} needs a server name (letters, digits, . _ -)`); }
@@ -94,10 +114,15 @@ export async function mcpCommand(args: string[], ctx: CommandContext): Promise<n
             const [command, ...commandArgs] = rest.slice(dash + 1);
             if (!command) { throw new Error('codico mcp add <name> -- <command> needs a command after --'); }
             entry = { command, args: commandArgs, ...(Object.keys(env).length ? { env } : {}) };
+        } else if (rest.length === 0 && MCP_CATALOG.some(known => known.id === name)) {
+            // A server of the catalog, as it was checked with Codico
+            const known = MCP_CATALOG.find(entry => entry.id === name)!;
+            entry = { command: known.command, args: known.args };
+            out.write(p.gray(`${known.name} by ${known.publisher}: ${commandLine(known.command, known.args)} (needs ${known.requires})`) + '\n');
         } else {
             const [headers, remaining] = pairs(rest, '--header', /:/);
             const url = remaining[0];
-            if (!url || !/^https?:\/\//i.test(url)) { throw new Error('Give a command after -- for a local server, or an http(s) URL for a remote one'); }
+            if (!url || !/^https?:\/\//i.test(url)) { throw new Error(`Give a command after -- for a local server, an http(s) URL for a remote one, or the name of one of the catalog (${MCP_CATALOG.map(known => known.id).join(', ')})`); }
             entry = { url, ...(Object.keys(headers).length ? { headers } : {}) };
         }
         const replaced = !!config.mcpServers[name];
@@ -106,5 +131,5 @@ export async function mcpCommand(args: string[], ctx: CommandContext): Promise<n
         out.write(`${p.green('✓')} ${replaced ? 'Updated' : 'Added'} ${name} in ${path.basename(file)}. Start Codico with --allow-mcp to use it.\n`);
         return 0;
     }
-    throw new Error(`Unknown mcp action "${action}" (list, add, remove, login, logout)`);
+    throw new Error(`Unknown mcp action "${action}" (list, catalog, add, remove, login, logout)`);
 }

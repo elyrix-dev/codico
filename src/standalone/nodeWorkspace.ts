@@ -1,5 +1,6 @@
 /** Portable Node.js workspace tools used by Codico outside the VS Code extension host. */
 import { AppRunner } from '../appRunner';
+import { CliDebugger } from './debugger';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -11,7 +12,8 @@ import { buildLocalInvariantAudit } from '../localInvariantAudit';
 import { extractSymbols } from '../codeSearch';
 import { editResultSnippet, numberLines, sliceFileByLines, withoutLineNumbers } from '../fileReadWindow';
 import { DEFAULT_MAX_FILES, SKIP_DIRS as INDEX_SKIP, SKIP_FILE_RE } from '../searchPolicy';
-import { WorkspaceCodeSearch } from './codeSearch';
+import { readCodeText, WorkspaceCodeSearch } from './codeSearch';
+import type { SemanticEvidence } from './semanticIndex';
 import { computeLineDiff } from '../lineDiff';
 import { CompiledRule, compileIgnoreRules, ignoredByRules } from '../ignorePattern';
 import type { ConfinedCommand } from './sandbox';
@@ -169,22 +171,70 @@ export class NodeWorkspace {
     sandbox?: (attended: boolean) => Promise<ConfinedCommand>;
     /** Apps started to be checked in the browser (the app tool): they keep running until stopped or Codico ends. */
     apps: AppRunner = new AppRunner();
+    /** The program or the tests under the debugger (the debug tool): made at its first use unless the session gives one. */
+    debugging?: CliDebugger;
     /** An app answers at this origin: the browser may open it. */
     onApp?: (origin: string) => void;
+    /** search_code's evidence from the project's semantic index (codico index), when it has one. */
+    semantic?: SemanticEvidence;
+    /**
+     * Edits mode: file changes are held here, by absolute path, instead of written; reads see them. The person reviews
+     * them when the request ends (writeHeld). `original`: the file on disk when it was first held (null: a new file).
+     */
+    held?: Map<string, { file: string; original: string | null; proposed: string }>;
+
+    /** Edits mode: a change held instead of written (the file as it first was is kept, to show the whole change). */
+    private hold(target: string, shown: string, original: string | null, proposed: string): string {
+        const earlier = this.held!.get(target);
+        const before = earlier ? earlier.original : original;
+        if (earlier?.proposed === proposed || (!earlier && original === proposed)) { return `Unchanged ${shown}`; }
+        // Back to how it was on disk: nothing is held for it any more
+        if (before === proposed) { this.held!.delete(target); return `${shown} is as it is on disk again: nothing is held for it`; }
+        this.held!.set(target, { file: path.relative(this.cwd, target).split(path.sep).join('/'), original: before, proposed });
+        return `Held ${shown} for review (${Buffer.byteLength(proposed, 'utf8')} bytes): the person accepts or rejects it when this request ends. `
+            + 'Go on as if it were written: reading the file shows your change, but commands see the file as it is on disk.';
+    }
+
+    /** Edits mode: what is held, in the order it was first changed. */
+    heldChanges(): Array<{ absolute: string; file: string; original: string | null; proposed: string }> {
+        return [...(this.held ?? new Map()).entries()].map(([absolute, change]) => ({ absolute, ...change }));
+    }
+
+    /**
+     * Writes the accepted version of a held file and lets go of it. Not when the file changed on disk since it was
+     * held: what someone else wrote there is not overwritten.
+     */
+    async writeHeld(absolute: string, content: string, signal: AbortSignal = new AbortController().signal): Promise<'written' | 'changed'> {
+        const change = this.held?.get(absolute);
+        if (!change) { return 'changed'; }
+        const now = await readEditable(absolute).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') { return null; } throw error; });
+        this.held!.delete(absolute);
+        if (now !== change.original) { return 'changed'; }
+        await this.replaceAtomic(absolute, content, signal);
+        return 'written';
+    }
     readonly cwd: string;
     readonly permissions: CliPermission;
     private readonly approve: CliApproval;
     private ignoreRules: CompiledRule[];
     /** The ripgrep executable, once looked up (null: not installed). */
     private rg?: string | null;
-    private readonly search = new WorkspaceCodeSearch(async signal => {
+    private readonly search = new WorkspaceCodeSearch(signal => this.codeFiles(signal), name => this.resolve(name), () => this.semantic);
+
+    /** The files search_code reads, and the semantic index embeds: not ignored, not secrets, not generated or binary. */
+    async codeFiles(signal: AbortSignal = new AbortController().signal): Promise<Array<{ file: string; absolute: string }>> {
         const files: Array<{ file: string; absolute: string }> = [];
         await this.walk(this.cwd, (file, absolute) => {
             if (!SKIP_FILE_RE.test(file)) { files.push({ file, absolute }); }
             return files.length > DEFAULT_MAX_FILES;
         }, signal, true);
         return files;
-    }, name => this.resolve(name));
+    }
+
+    /** A file's text as search_code reads it, through the workspace's path checks: undefined when it is too large, binary, gone or not the project's. */
+    async codeText(file: string, signal?: AbortSignal): Promise<string | undefined> {
+        try { return await readCodeText(this.resolve(file), signal); } catch { return undefined; }
+    }
 
     private readonly review: CliReview;
     /** The text of a file left unsaved in the host's editor (by its absolute path), read instead of the disk copy. */
@@ -389,7 +439,8 @@ export class NodeWorkspace {
                 const stat = await fs.promises.stat(absolute);
                 if (!stat.isFile()) { return 'Not a file'; }
                 if (stat.size > FILE_LIMIT) { return 'File too large to read (2 MB limit)'; }
-                const content = this.unsaved?.(absolute) ?? await fs.promises.readFile(absolute, { encoding: 'utf8', signal });
+                // Edits mode: a held change is what the file is, for the agent
+                const content = this.held?.get(absolute)?.proposed ?? this.unsaved?.(absolute) ?? await fs.promises.readFile(absolute, { encoding: 'utf8', signal });
                 if (content.includes('\0')) { return 'Binary file: use a text file'; }
                 const large = tool.startLine == null && tool.endLine == null && content.split('\n', 301).length > 300;
                 const view = sliceFileByLines(content.replace(/\r\n/g, '\n'), tool.startLine, tool.endLine, large ? 60 : 160);
@@ -488,6 +539,7 @@ export class NodeWorkspace {
                 try { original = await readEditable(target); }
                 catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } }
                 if (Buffer.byteLength(tool.content, 'utf8') > FILE_LIMIT) { return 'Edit rejected: proposed file exceeds 2 MB limit'; }
+                if (this.held) { return this.hold(target, tool.filepath, original ?? null, tool.content); }
                 if (original === tool.content) { return `Unchanged ${tool.filepath}`; }
                 const diff = original === undefined ? tool.content.replace(/\n$/, '').split('\n').map(line => '+' + line).join('\n')
                     : computeLineDiff(original, tool.content, APPROVAL_DIFF_LINES);
@@ -508,7 +560,9 @@ export class NodeWorkspace {
             case 'edit_file': {
                 if (this.permissions === 'read') { return 'Denied: edits are disabled. Use --allow-edits.'; }
                 const target = this.resolve(tool.filepath);
-                const original = await readEditable(target);
+                // Edits mode: an edit applies to what is held for the file
+                const disk = this.held?.has(target) ? this.held.get(target)!.original : undefined;
+                const original = this.held?.get(target)?.proposed ?? await readEditable(target);
                 // A model often copies LF text from the numbered view of a CRLF file.
                 // Keep literal matching and reject even overlapping duplicate matches.
                 const windows = original.includes('\r\n') && !/(^|[^\r])\n/.test(original);
@@ -530,6 +584,11 @@ export class NodeWorkspace {
                 const proposed = original.slice(0, offset) + replacement + original.slice(offset + oldText.length);
                 if (proposed === original) { return `Unchanged ${tool.filepath}`; }
                 if (Buffer.byteLength(proposed, 'utf8') > FILE_LIMIT) { return 'Edit rejected: proposed file exceeds 2 MB limit'; }
+                if (this.held) {
+                    const line = original.slice(0, offset).split('\n').length;
+                    const snippet = editResultSnippet(proposed.split(/\r?\n/), line - 1, replacement.split('\n').length, 3);
+                    return `${this.hold(target, tool.filepath, disk === undefined ? original : disk, proposed)}\n${snippet.text}`;
+                }
                 const diff = computeLineDiff(original, proposed, APPROVAL_DIFF_LINES);
                 const answer = await this.review('write', `Edit ${tool.filepath}\n${diff}`, { filepath: tool.filepath, proposed });
                 if (!answer.approved) { return refusal('Denied: user did not approve edit', answer); }
@@ -582,6 +641,23 @@ export class NodeWorkspace {
                 const started = await this.apps.start({ command, url: tool.url ?? '', cwd: this.cwd, timeoutMs: Math.min(tool.timeoutSeconds ?? 90, 300) * 1000, signal, wrap: box?.wrap, ends: 'when Codico ends' });
                 if (started.origin) { this.onApp?.(started.origin); }
                 return `[app start: ${command}] ${started.text}${box?.confined ? '\n(It runs in the sandbox.)' : ''}`;
+            }
+            case 'debug': {
+                if (this.permissions !== 'all') { return 'Denied: the debugger runs the program; commands are disabled. Use --allow-commands.'; }
+                this.debugging ??= new CliDebugger(this.cwd);
+                return this.debugging.run(tool, {
+                    signal,
+                    // Starting a program and evaluating what may change state run code: asked like a command.
+                    askToRun: async (what, command) => {
+                        const answer = await this.review('command', what, { command });
+                        return { approved: answer.approved, attended: answer.asked === true };
+                    },
+                    confine: async attended => {
+                        const box = await this.sandbox?.(attended);
+                        return { wrap: box?.wrap, refusal: box?.refusal };
+                    },
+                    resolve: file => this.resolve(file),
+                });
             }
             default: return `Tool '${tool.type}' is not supported in the standalone CLI yet`;
         }

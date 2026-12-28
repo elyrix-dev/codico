@@ -32,6 +32,9 @@ export function codicoHome(): string {
     return path.dirname(process.env.CODICO_CONFIG || path.join(os.homedir(), '.codico', 'config.json'));
 }
 
+/** The instruction files Codico's VS Code extension reads, so a project set up for it has the same instructions here. */
+const EXTENSION_INSTRUCTION_FILES = ['.codico-instructions.md', '.github/codico-instructions.md'];
+
 /** Instruction files other AI coding tools keep in a project; read as project instructions too. */
 const OTHER_RULE_FILES = ['.cursorrules', '.windsurfrules', '.github/copilot-instructions.md'];
 
@@ -136,7 +139,7 @@ export class ProjectContext {
             this.rules.push({ name: '~/.codico/AGENTS.md', scope: 'global', applies: !off, disabled: off });
             if (!off) { sections.push('[Your instructions for every project: ~/.codico/AGENTS.md]\n' + globalAgents); }
         }
-        for (const name of ['AGENTS.md', '.codico/instructions.md', ...OTHER_RULE_FILES]) {
+        for (const name of ['AGENTS.md', '.codico/instructions.md', ...EXTENSION_INSTRUCTION_FILES, ...OTHER_RULE_FILES]) {
             const text = regularFile(this.workspace, name);
             if (!text?.trim()) { continue; }
             const off = disabled.has(name);

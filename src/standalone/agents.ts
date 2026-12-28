@@ -6,13 +6,46 @@
  */
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { commitTaskWork, git, repositoryRoot } from '../backgroundGit';
 import type { FileStat } from '../checkpointGit';
+import { describe as describeRepositories, linkedBody } from '../crossRepo';
 import type { NativeToolDefinition } from '../nativeTools';
+import { dependencyOrder, nameRepositories } from '../repositories';
+import { parseJsonc } from './debugger';
 import { cleanWorkerName, MAX_PATCH_CHARS, TeamTool } from '../teamTools';
 import type { StandaloneAgent, StandaloneEvent } from './agent';
 import type { Checkpoints } from './checkpoints';
+import type { RepositoryGitHub } from './github';
 import { ProjectCopy } from './projectCopy';
+
+/** A git repository the team works in: the project's own, or another it goes with (an SDK, a frontend). */
+export interface Repository { name: string; root: string }
+
+const samePath = (a: string, b: string): boolean => process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
+
+/**
+ * The repositories a team works across: the project's own first, then those `codico.repositories` lists in the
+ * project's .vscode/settings.json (as the extension reads it), then those added with /repos. Paths are taken from
+ * the project's top folder; those that are no git repository are left out. Empty: the project is none.
+ */
+export async function teamRepositories(cwd: string, added: readonly string[] = []): Promise<Repository[]> {
+    const own = await repositoryRoot(cwd);
+    if (!own) { return []; }
+    const listed: string[] = [];
+    try {
+        const settings = parseJsonc(fs.readFileSync(path.join(own, '.vscode', 'settings.json'), 'utf8')) as Record<string, unknown>;
+        const value = settings['codico.repositories'];
+        if (Array.isArray(value)) { listed.push(...value.filter((entry): entry is string => typeof entry === 'string')); }
+    } catch { /* no settings, or none for Codico */ }
+    const roots = [own];
+    for (const entry of [...listed, ...added]) {
+        const root = await repositoryRoot(path.resolve(own, entry.replace(/^~(?=$|[\\/])/, os.homedir())));
+        if (root && !roots.some(known => samePath(known, root))) { roots.push(root); }
+    }
+    return nameRepositories(roots);
+}
 import { Conversation, Recorder } from './tui/conversation';
 import { toolLabel } from './tui/renderer';
 
@@ -57,6 +90,9 @@ export interface Agent {
     /** A helper of the delegate tool: it reads and reports within one step of the lead. */
     helper?: boolean;
     copy?: ProjectCopy;
+    /** Another repository than the project's, that it works in: its name, and its folder. */
+    repo?: string;
+    root?: string;
 }
 
 export interface TeamHost {
@@ -70,10 +106,20 @@ export interface TeamHost {
     runner(agent: Agent, folder: string, onEvent: (event: StandaloneEvent) => void): StandaloneAgent;
     /** May this work come into the project? With a reason for the lead when not. */
     approve(agent: Agent, patch: string): Promise<{ approved: boolean; reason?: string }>;
-    /** Throws for a file of the project that must not be written. */
-    allowed(file: string): unknown;
-    /** What agents did reached the project's files. */
-    brought(files: string[]): void;
+    /** Throws for a file of the project (or of the repository at `root`) that must not be written. */
+    allowed(file: string, root?: string): unknown;
+    /** What agents did reached the files of the project (or of the repository at `root`). */
+    brought(files: string[], root?: string): void;
+    /** The repositories the team works across, the project's own first. One or none: a single repository. */
+    repositories?(): Repository[];
+    /** The checkpoint store of another repository than the project's: its copies are made from there. */
+    checkpointsFor?(root: string): Checkpoints;
+    /** Runs a command in a folder, asked like any command: the integrated tests. */
+    runCommand?(command: string, cwd: string, signal: AbortSignal): Promise<{ exitCode: number | null; output: string; declined?: boolean }>;
+    /** GitHub for a repository, to publish to. */
+    github?(root: string): Promise<RepositoryGitHub | { error: string }>;
+    /** Shows what would be published, and asks; true when the person agrees. */
+    approvePublish?(plan: string): Promise<boolean>;
     /** Something changed that is shown. */
     changed(): void;
     /** For the transcript: an agent has started or ended. */
@@ -91,6 +137,8 @@ const COUNT_EVERY_MS = 1500;
 /** "backend's", "docs'". */
 export const whose = (name: string): string => name.endsWith('s') ? `${name}'` : `${name}'s`;
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
+/** A task's first words, for a commit or a pull request's title. */
+const firstLine = (text: string): string => text.replace(/\s+/g, ' ').trim().slice(0, 72);
 export const agentSeconds = (agent: Agent): number => agent.seconds + (agent.since ? (Date.now() - agent.since) / 1000 : 0);
 export const isBusy = (agent: Agent): boolean => agent.state === 'starting' || agent.state === 'working' || agent.state === 'waiting';
 
@@ -98,16 +146,20 @@ export const isBusy = (agent: Agent): boolean => agent.state === 'starting' || a
 export const TEAM_DEFINITION: NativeToolDefinition = {
     name: 'team',
     description: 'Lead other agents that work at the same time as each other. "start" one (name, role, text = its complete task; worker = another agent whose work it starts from); "wait" until they have finished (workers = names, all by default) and read their reports; '
-        + '"changes" shows what one changed; "review" has a reviewer check it (text = what to look at most); "message" sends one a correction or an answer (text); "merge" brings its work into the project.',
+        + '"changes" shows what one changed; "review" has a reviewer check it (text = what to look at most); "message" sends one a correction or an answer (text); "merge" brings its work into the project. '
+        + 'Across several repositories: "start" with repo = the repository it works in; "integrate" (command; repo = where it runs) runs the tests with every repository side by side and the agents\' work in, '
+        + 'leaving the projects as they are; "publish" (workers = names) pushes each one\'s work as a branch and opens linked draft pull requests, a dependency first, after the user agrees.',
     inputSchema: {
         type: 'object',
         properties: {
-            action: { type: 'string', enum: ['start', 'wait', 'changes', 'review', 'message', 'merge'] },
+            action: { type: 'string', enum: ['start', 'wait', 'changes', 'review', 'message', 'merge', 'integrate', 'publish'] },
+            repo: { type: 'string', description: 'start: the repository the agent works in (when there are several). integrate: the one the command runs in (by default the last in dependency order).' },
+            command: { type: 'string', description: 'integrate: the test command, run with every repository side by side.' },
             role: { type: 'string', enum: Object.keys(AGENT_ROLES), description: 'start: ' + Object.entries(AGENT_ROLES).map(([role, { what }]) => `${role} ${what}`).join('; ') },
             name: { type: 'string', description: 'start: a short name after its part of the work (backend, frontend, docs).' },
             text: { type: 'string', description: 'start: the complete task; the agent sees nothing of this conversation. message: what to tell it. review: what to look at most.' },
             worker: { type: 'string', description: 'The agent\'s name. start: the agent whose work the new one starts from.' },
-            workers: { type: 'array', items: { type: 'string' }, description: 'wait: the agents waited for; all when absent.' },
+            workers: { type: 'array', items: { type: 'string' }, description: 'wait: the agents waited for; all when absent. publish: the agents whose work is published, one per repository.' },
             timeout_seconds: { type: 'number', description: 'wait: how long at most (600 by default).' },
         },
         required: ['action'],
@@ -141,6 +193,10 @@ action: wait
 
 export class Team {
     readonly agents: Agent[] = [];
+    /** This team's own name for its folders. */
+    private readonly id = randomBytes(3).toString('hex');
+    /** The copies of the last integration of the repositories. */
+    private readonly integration: ProjectCopy[] = [];
     private readonly runners = new Map<Agent, StandaloneAgent>();
     private readonly stops = new Map<Agent, AbortController>();
     private readonly recorders = new Map<Agent, Recorder>();
@@ -175,7 +231,9 @@ export class Team {
                 case 'review': return `${tag} ${await this.reviewCall(this.named(tool), tool.text, signal)}`;
                 case 'message': return `${tag} ${this.messageCall(this.named(tool), tool.text)}`;
                 case 'merge': return `${tag} ${await this.mergeCall(this.named(tool))}`;
-                default: return `${tag} ERROR: use start, wait, changes, review, message or merge.`;
+                case 'integrate': return `${tag} ${await this.integrateCall(tool, signal)}`;
+                case 'publish': return `${tag} ${await this.publishCall(tool)}`;
+                default: return `${tag} ERROR: use start, wait, changes, review, message, merge, integrate or publish.`;
             }
         } catch (error) { return `${tag} ERROR: ${(error as Error).message}`; }
     }
@@ -200,8 +258,21 @@ export class Team {
         const role = tool.role ?? (isAgentRole(tool.roleName) ? tool.roleName : 'developer');
         const from = tool.worker ? this.named(tool) : undefined;
         if (from && isBusy(from)) { throw new Error(`${from.name} is still working: wait for it, then start an agent from its work.`); }
-        const agent = await this.start(role, tool.name, task, from);
-        return `Started ${agent.name} (${role})${from ? ` from ${whose(from.name)} work` : ''}. Start the other independent parts now, if there are any, then wait.`;
+        // An agent that starts from another's work is in the same repository.
+        const named = this.repository(tool.repo);
+        if (from && tool.repo?.trim() && named?.root !== from.root) { throw new Error(`${from.name} works in ${from.repo ?? 'the project'}: an agent starts from the work of one in the same repository.`); }
+        const repo = named ?? (from?.root ? { name: from.repo!, root: from.root } : undefined);
+        const agent = await this.start(role, tool.name, task, from, repo);
+        return `Started ${agent.name} (${role}${repo ? `, in ${repo.name}` : ''})${from ? ` from ${whose(from.name)} work` : ''}. Start the other independent parts now, if there are any, then wait.`;
+    }
+
+    /** The repository named, when it is another than the project's; undefined for the project's own, or none named. */
+    private repository(name: string | undefined): Repository | undefined {
+        if (!name?.trim()) { return undefined; }
+        const repos = this.host.repositories?.() ?? [];
+        const found = repos.find(repo => repo.name === name.trim().toLowerCase());
+        if (!found) { throw new Error(`no repository "${name}". ${repos.length > 1 ? `The repositories: ${repos.map(repo => repo.name).join(', ')}.` : 'The project is a single repository: leave "repo" out.'}`); }
+        return found === repos[0] ? undefined : found;
     }
 
     private async waitCall(tool: TeamTool, signal: AbortSignal): Promise<string> {
@@ -221,7 +292,7 @@ export class Team {
     private async account(agent: Agent): Promise<string> {
         if (agent.copy) { await this.count(agent); }
         const state = isBusy(agent) ? 'still working' : agent.state === 'done' ? 'finished' : agent.state;
-        return [`### ${agent.name} (${agent.role}): ${state}${agent.merged ? ', its work is in the project' : ''}${agent.note ? `: ${agent.note}` : ''}`,
+        return [`### ${agent.name} (${agent.role}${agent.repo ? `, in ${agent.repo}` : ''}): ${state}${agent.merged ? `, its work is in ${agent.repo ?? 'the project'}` : ''}${agent.note ? `: ${agent.note}` : ''}`,
             ...(agent.copy ? [agent.changes.length ? `Changed: ${agent.changes.map(file => `${file.path} +${file.added} -${file.removed}`).join(', ').slice(0, 1500)}` : 'Changed: nothing'] : []),
             ...(agent.report ? [`Report:\n${agent.report.length > MAX_REPORT ? '…' + agent.report.slice(-MAX_REPORT) : agent.report}`] : [])].join('\n');
     }
@@ -262,7 +333,119 @@ export class Team {
             return `Not brought in: it conflicts with what is in the project now, in ${result.conflicts.join(', ')}. Nothing was changed there. `
                 + `${whose(agent.name)} copy now has the current state of the project, with conflict marks in these files: message it to resolve them and check its work again, wait, then merge.`;
         }
-        return `Brought in ${whose(agent.name)} work: ${result.files.join(', ') || 'nothing new'}${result.refused.length ? `\nLeft out, because these files are protected here: ${result.refused.join(', ')}` : ''}\nWhen the other parts are in too, run the project's build and tests before you report the task as done.`;
+        return `Brought in ${whose(agent.name)} work${agent.repo ? ` (into ${agent.repo})` : ''}: ${result.files.join(', ') || 'nothing new'}${result.refused.length ? `\nLeft out, because these files are protected here: ${result.refused.join(', ')}` : ''}\nWhen the other parts are in too, run the project's build and tests before you report the task as done.`;
+    }
+
+    /** Where an agent's work goes in a checkout of its repository: the project's agents work in the chat's folder, which can be below the top. */
+    private within(agent: Agent, checkout: string, repos: Repository[]): string {
+        return agent.root ? checkout : path.join(checkout, path.relative(repos[0].root, this.host.checkpoints.cwd));
+    }
+
+    /**
+     * The integrated tests: a fresh copy of every repository as it is now, side by side in one folder (so that
+     * "../sdk" between them resolves as it does on disk), each with its agents' work brought in; then the command,
+     * asked like any command. The projects themselves stay as they are.
+     */
+    private async integrateCall(tool: TeamTool, signal: AbortSignal): Promise<string> {
+        const repos = this.host.repositories?.() ?? [];
+        if (!repos.length || !this.host.runCommand || !this.host.checkpointsFor) { throw new Error('integrate needs the project to be a git repository.'); }
+        const command = (tool.command ?? tool.text)?.trim();
+        if (!command) { throw new Error('give the test command in "command".'); }
+        const runIn = tool.repo?.trim().toLowerCase() ?? dependencyOrder(describeRepositories(repos)).order.at(-1)!;
+        if (!repos.some(repo => repo.name === runIn)) { throw new Error(`no repository "${runIn}". The repositories: ${repos.map(repo => repo.name).join(', ')}.`); }
+        const working = this.agents.filter(agent => agent.copy && isBusy(agent));
+        if (working.length) { throw new Error(`${working.map(agent => agent.name).join(', ')} ${working.length === 1 ? 'is' : 'are'} still working: wait first.`); }
+        await this.dropIntegration();
+        const folder = path.join(this.host.folder, `integration-${this.id}`);
+        const lines: string[] = [];
+        for (const repo of repos) {
+            const scratch = await ProjectCopy.create(this.host.checkpointsFor(repo.root), path.join(folder, repo.name));
+            if ('error' in scratch) { throw new Error(`${repo.name}: ${scratch.error}`); }
+            this.integration.push(scratch);
+            const brought: string[] = [];
+            for (const agent of this.agents.filter(a => a.copy && !a.helper && (a.root ?? repos[0].root) === repo.root)) {
+                const result = await agent.copy!.bringInto(this.within(agent, scratch.folder, repos), file => this.host.allowed(file, agent.root));
+                if ('conflicts' in result) { lines.push(`✗ ${repo.name}: ${whose(agent.name)} work conflicts with ${brought.length ? `${brought.join(' and ')}'s` : 'what the repository has now'} in ${result.conflicts.join(', ')}; it is left out`); continue; }
+                if (result.files.length) { brought.push(agent.name); }
+            }
+            lines.push(`${repo.name}: ${brought.length ? `with ${brought.map(whose).join(' and ')} work` : 'as it is'}`);
+        }
+        const result = await this.host.runCommand(command, path.join(folder, runIn), signal);
+        if (result.declined) { return `The integration was made (${folder}), but the user declined the command.\n${lines.join('\n')}`; }
+        const verdict = result.exitCode === 0 ? 'PASSED' : `FAILED (exit ${result.exitCode ?? 'none: it did not finish'})`;
+        const output = result.output.length > 6000 ? `…${result.output.slice(-6000)}` : result.output;
+        return `Integrated test ${verdict}: \`${command}\` in ${runIn}, with every repository side by side in ${folder}:\n${lines.join('\n')}\n\nOutput:\n${output}`;
+    }
+
+    private async dropIntegration(): Promise<void> {
+        for (const copy of this.integration.splice(0)) { await copy.remove().catch(() => undefined); }
+    }
+
+    /**
+     * Each chosen agent's work as a branch of its repository (from its last commit), pushed, and opened as a draft
+     * pull request, a dependency first; then every pull request is told of the others and of the order to merge them
+     * in. Asked first, with the plan. The projects' own checkouts stay as they are.
+     */
+    private async publishCall(tool: TeamTool): Promise<string> {
+        const repos = this.host.repositories?.() ?? [];
+        if (!repos.length || !this.host.github || !this.host.approvePublish) { throw new Error('publishing needs the project to be a git repository on GitHub.'); }
+        const chosen = tool.workers?.length ? tool.workers.map(name => this.named({ ...tool, worker: name })) : this.agents.filter(agent => agent.copy && !agent.helper);
+        const byRepo = new Map<string, { agent: Agent; files: FileStat[] }>();
+        for (const agent of chosen) {
+            if (!agent.copy) { throw new Error(`${agent.name} only reads: it has no work to publish.`); }
+            if (isBusy(agent)) { throw new Error(`${agent.name} is still working: wait for it first.`); }
+            const { files } = await agent.copy.changes();
+            if (!files.length) { if (tool.workers?.length) { throw new Error(`${agent.name} has changed nothing to publish.`); } continue; }
+            const root = agent.root ?? repos[0].root;
+            const other = byRepo.get(root);
+            if (other) { throw new Error(`one agent per repository can be published, and ${other.agent.name} and ${agent.name} both worked in ${agent.repo ?? repos[0].name}: name the ones to publish (workers), or bring one's work into the other's first.`); }
+            byRepo.set(root, { agent, files });
+        }
+        if (!byRepo.size) { throw new Error('no agent has work to publish.'); }
+        const order = dependencyOrder(describeRepositories(repos.filter(repo => byRepo.has(repo.root)))).order;
+        const steps: Array<{ repo: Repository; agent: Agent; github: RepositoryGitHub; base: string; branch: string; stat: string }> = [];
+        for (const name of order) {
+            const repo = repos.find(r => r.name === name)!;
+            const { agent, files } = byRepo.get(repo.root)!;
+            const github = await this.host.github(repo.root);
+            if ('error' in github) { throw new Error(`${repo.name}: ${github.error}`); }
+            const base = await github.defaultBranch();
+            if (!base) { throw new Error(`${repo.name}: GitHub did not say which branch pull requests go into.`); }
+            steps.push({ repo, agent, github, base, branch: `codico/${agent.name}-${agent.id}`, stat: files.map(f => `${f.path} +${f.added} -${f.removed}`).join('\n') });
+        }
+        const plan = `Push ${steps.length === 1 ? 'a branch' : `${steps.length} branches`} and open ${steps.length === 1 ? 'a draft pull request' : `${steps.length} linked draft pull requests`}, in this order:\n`
+            + steps.map((step, i) => `${i + 1}. ${step.github.slug}: ${whose(step.agent.name)} work as ${step.branch}, into ${step.base}\n${step.stat.split('\n').map(line => `     ${line}`).join('\n')}`).join('\n');
+        if (!await this.host.approvePublish(plan)) { return 'The user declined publishing. Nothing was pushed.'; }
+        const opened: Array<{ repo: string; number: number; url: string; name: string; github: RepositoryGitHub; agent: Agent }> = [];
+        const sofar = (): string => `Published before it: ${opened.map(pr => pr.url).join(', ') || 'none'}.`;
+        for (const step of steps) {
+            const worktree = path.join(this.host.folder, `publish-${step.agent.id}`);
+            await git(step.repo.root, ['worktree', 'remove', '--force', worktree]);
+            fs.rmSync(worktree, { recursive: true, force: true });
+            const added = await git(step.repo.root, ['worktree', 'add', '-B', step.branch, worktree, 'HEAD'], 120_000);
+            if (!added.ok) { throw new Error(`${step.repo.name}: no branch could be made for the work: ${added.stderr.trim().split('\n').pop()}. ${sofar()}`); }
+            try {
+                const brought = await step.agent.copy!.bringInto(this.within(step.agent, worktree, repos), file => this.host.allowed(file, step.agent.root));
+                if ('conflicts' in brought) { throw new Error(`${step.repo.name}: ${whose(step.agent.name)} work conflicts with what the repository has committed, in ${brought.conflicts.join(', ')}. ${sofar()}`); }
+                const committed = await commitTaskWork(worktree, `Codico: ${firstLine(step.agent.task)}`);
+                if ('error' in committed) { throw new Error(`${step.repo.name}: ${committed.error}. ${sofar()}`); }
+                const pushed = await git(worktree, ['-c', 'credential.interactive=false', 'push', '--force-with-lease', '--set-upstream', 'origin', step.branch], 120_000);
+                if (!pushed.ok) { throw new Error(`${step.repo.name}: the branch could not be pushed: ${pushed.stderr.trim().split('\n').pop()}. ${sofar()}`); }
+            } finally {
+                await git(step.repo.root, ['worktree', 'remove', '--force', worktree]);
+            }
+            const body = steps.length > 1 ? 'Linking the other pull requests…' : `## What changed\n\n${(step.agent.report ?? step.agent.task).trim().slice(0, 5000)}\n\n---\nOpened by Codico's agent team.`;
+            const pull = await step.github.openPull(step.branch) ?? await step.github.createPull({ title: firstLine(step.agent.task), body, head: step.branch, base: step.base, draft: true });
+            if ('error' in pull) { throw new Error(`${step.repo.name}: the pull request was not opened: ${pull.error}. ${sofar()}`); }
+            opened.push({ repo: step.github.slug, number: pull.number, url: pull.url, name: step.repo.name, github: step.github, agent: step.agent });
+        }
+        // Now that every pull request has its number, each says where it stands.
+        const unlinked: string[] = [];
+        for (const pr of opened) {
+            if (opened.length > 1 && !await pr.github.updatePull(pr.number, linkedBody(pr, opened, pr.agent.report ?? pr.agent.task))) { unlinked.push(`${pr.repo}#${pr.number}`); }
+        }
+        return `Opened ${opened.length === 1 ? 'a draft pull request' : `${opened.length} linked draft pull requests, to be merged in this order`}:\n${opened.map((pr, i) => `${i + 1}. ${pr.url} (${pr.name})`).join('\n')}`
+            + (unlinked.length ? `\nThe links could not be written into ${unlinked.join(', ')}.` : '');
     }
 
     // ── What the person can do too ─────────────────────────────────────────────────────────────────────
@@ -270,14 +453,14 @@ export class Team {
     /** Bring an agent's work into the project. On a conflict nothing is written, and its copy catches up. */
     bringIn(agent: Agent): Promise<{ files: string[]; refused: string[] } | { conflicts: string[] }> {
         const work = this.bringing.then(async () => {
-            const result = await agent.copy!.bringIn(file => this.host.allowed(file));
+            const result = await agent.copy!.bringIn(file => this.host.allowed(file, agent.root));
             if ('conflicts' in result) {
                 const marked = await agent.copy!.catchUp();
                 return { conflicts: [...new Set([...result.conflicts, ...marked])] };
             }
             agent.merged = true;
             agent.changes = [];
-            this.host.brought(result.files);
+            this.host.brought(result.files, agent.root);
             this.host.changed();
             return result;
         });
@@ -299,6 +482,7 @@ export class Team {
     async close(): Promise<{ agent: Agent; patch: string }[]> {
         this.stopAll();
         await this.until(() => !this.busy.length, 10);
+        await this.dropIntegration();
         const kept: { agent: Agent; patch: string }[] = [];
         await Promise.all(this.agents.map(async agent => {
             clearTimeout(this.counted.get(agent)?.timer);
@@ -324,27 +508,31 @@ export class Team {
 
     // ── One agent ──────────────────────────────────────────────────────────────────────────────────────
 
-    async start(role: AgentRole, wanted: string | undefined, task: string, from?: Agent): Promise<Agent> {
+    async start(role: AgentRole, wanted: string | undefined, task: string, from?: Agent, repo?: Repository): Promise<Agent> {
         const most = this.host.most();
         const working = this.busy.filter(agent => !agent.helper).length;
         if (working >= most) { throw new Error(`${working} agents are working, the most allowed at once. Wait for one to finish first.`); }
         if (this.agents.filter(agent => !agent.helper).length >= MAX_AGENTS) { throw new Error(`${MAX_AGENTS} agents have been started in this conversation, which is the most.`); }
+        if (repo && !this.host.checkpointsFor) { throw new Error('this team works in the project\'s repository only.'); }
+        // Another repository: its copies come from its own checkpoint store, and its work goes back there.
+        const checkpoints = repo ? this.host.checkpointsFor!(repo.root) : this.host.checkpoints;
         const agent = this.add(role, wanted, task);
+        if (repo) { agent.repo = repo.name; agent.root = repo.root; }
         const { name } = agent;
-        let folder = this.host.checkpoints.cwd;
+        let folder = checkpoints.cwd;
         if (AGENT_ROLES[role].writes) {
             await this.tidy();
-            const copy = await ProjectCopy.create(this.host.checkpoints, path.join(this.host.folder, `${name}-${agent.id}`), from?.copy);
+            const copy = await ProjectCopy.create(checkpoints, path.join(this.host.folder, `${name}-${agent.id}`), from?.copy);
             if ('error' in copy) { this.agents.splice(this.agents.indexOf(agent), 1); this.host.changed(); throw new Error(copy.error); }
             agent.copy = copy;
             folder = copy.folder;
             // Whose copy it is, should this program end without tidying up.
-            fs.writeFileSync(folder + '.json', JSON.stringify({ pid: process.pid, cwd: this.host.checkpoints.cwd, store: this.host.checkpoints.store, name }), { mode: 0o600 });
+            fs.writeFileSync(folder + '.json', JSON.stringify({ pid: process.pid, cwd: checkpoints.cwd, store: checkpoints.store, name }), { mode: 0o600 });
         }
         this.runners.set(agent, this.host.runner(agent, folder, event => this.event(agent, event)));
         this.host.say(agent, 'started');
         agent.talk.add({ kind: 'you', text: task });
-        const place = agent.copy ? 'You work in a copy of the project of your own, as it was when you started: change files freely, they are checked before they go into the project. Installed packages are linked from the project, so do not install, update or remove any; if one is missing, say so in your report. '
+        const place = agent.copy ? `You work in a copy of ${repo ? `the ${repo.name} repository` : 'the project'} of your own, as it was when you started: change files freely, they are checked before they go into it. Installed packages are linked from it, so do not install, update or remove any; if one is missing, say so in your report. `
             + 'Files that hold secrets, such as .env, are not in the copy. git shows your own changes; there is no history and nowhere to push. ' : '';
         void this.work(agent, `[Agent: ${role}] ${AGENT_ROLES[role].brief}\nYou are "${name}", one of several agents that work for a lead at the same time, on other parts. ${place}Use no fixed ports. Keep to the task.\n\n${task}`);
         return agent;

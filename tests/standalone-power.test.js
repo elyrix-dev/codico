@@ -85,6 +85,21 @@ test('rules: other tools\' rule files are read, and a rule with paths applies on
   assert.ok(listed.paths[0].test('src/a.test.js'), 'a bare file glob matches at any depth');
 });
 
+test('rules: the instruction files of the VS Code extension are read too', t => {
+  isolatedHome(t);
+  const cwd = tempDir(t, 'codico-rules-');
+  fs.writeFileSync(path.join(cwd, '.codico-instructions.md'), 'Use tabs.');
+  fs.mkdirSync(path.join(cwd, '.github'));
+  fs.writeFileSync(path.join(cwd, '.github', 'codico-instructions.md'), 'Write tests first.');
+  const context = new m.ProjectContext(cwd);
+  assert.match(context.preamble, /\[Project instructions: \.codico-instructions\.md\]\nUse tabs\./);
+  assert.match(context.preamble, /\[Project instructions: \.github\/codico-instructions\.md\]\nWrite tests first\./);
+  assert.deepEqual(context.rules.map(rule => rule.name), ['.codico-instructions.md', '.github/codico-instructions.md'], '/rules lists them');
+  const off = new m.ProjectContext(cwd, [], new Set(['.codico-instructions.md']));
+  assert.doesNotMatch(off.preamble, /Use tabs/, '/rules can turn one off');
+  assert.match(off.preamble, /Write tests first/);
+});
+
 test('an @image is attached as an image, read through the workspace guard', async t => {
   const cwd = tempDir(t, 'codico-img-');
   fs.writeFileSync(path.join(cwd, 'mock.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));

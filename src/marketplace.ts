@@ -11,6 +11,8 @@ import { nameProblem } from './userExtensions';
 
 export const MANIFEST = 'codico-package.json';
 export const LOCK_FILE = '.codico/packages.json';
+/** The registry used unless another is set (codico.marketplaceRegistry; marketplaceRegistry in the CLI). */
+export const DEFAULT_REGISTRY = 'https://raw.githubusercontent.com/ehk2509/codico-registry/main/index.json';
 
 export interface PackageHook { event: string; match?: string; name?: string; command: string }
 export interface PackageMcpServer { command: string; args?: string[]; env?: Record<string, string> }

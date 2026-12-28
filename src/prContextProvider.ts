@@ -18,6 +18,11 @@
 import * as vscode from 'vscode';
 import * as cp from 'child_process';
 import * as https from 'https';
+import { formatPrContext, PrSummary } from './pullRequests';
+
+// The summary and its wording are shared with the standalone CLI, which has no VS Code.
+export { formatPrContext };
+export type { PrSummary };
 
 // ── Git helpers ───────────────────────────────────────────────────────────────
 
@@ -83,22 +88,6 @@ export function _ghGet(path: string, token: string): Promise<unknown> {
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
-
-export interface PrSummary {
-    number: number;
-    title: string;
-    url: string;
-    state: string;
-    author: string;
-    body: string;
-    labels: string[];
-    /** Changed file paths. */
-    files: string[];
-    /** Recent review comments (up to 5). */
-    reviewComments: Array<{ author: string; file: string; line: number; body: string }>;
-    /** Commits on this branch relative to base (up to 10). */
-    commits: string[];
-}
 
 /**
  * Return the GitHub token from secrets or GITHUB_TOKEN env variable.
@@ -181,38 +170,6 @@ export async function fetchPrContext(
         reviewComments,
         commits,
     };
-}
-
-/**
- * Format a `PrSummary` into a context block suitable for injection into the AI prompt.
- */
-export function formatPrContext(pr: PrSummary): string {
-    const lines: string[] = [
-        `[GitHub PR #${pr.number}: ${pr.title}]`,
-        `URL: ${pr.url}`,
-        `Author: ${pr.author}  |  State: ${pr.state}${pr.labels.length > 0 ? `  |  Labels: ${pr.labels.join(', ')}` : ''}`,
-    ];
-
-    if (pr.body) {
-        lines.push(`\nDescription:\n${pr.body}`);
-    }
-
-    if (pr.commits.length > 0) {
-        lines.push(`\nCommits (${pr.commits.length}):\n${pr.commits.map(c => `  • ${c}`).join('\n')}`);
-    }
-
-    if (pr.files.length > 0) {
-        lines.push(`\nChanged files (${pr.files.length}):\n${pr.files.slice(0, 20).map(f => `  ${f}`).join('\n')}${pr.files.length > 20 ? `\n  … and ${pr.files.length - 20} more` : ''}`);
-    }
-
-    if (pr.reviewComments.length > 0) {
-        const commentLines = pr.reviewComments.map(
-            c => `  [${c.author}] ${c.file}:${c.line}\n  > ${c.body.replace(/\n/g, '  \n  ')}`
-        );
-        lines.push(`\nReview comments:\n${commentLines.join('\n\n')}`);
-    }
-
-    return lines.join('\n');
 }
 
 /**

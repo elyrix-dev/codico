@@ -1,5 +1,6 @@
 import * as nodeCrypto from 'crypto';
 import * as fs from 'fs';
+import * as path from 'path';
 import { AutomationConfig, DEFAULT_CONFIG, decide, Job, jobPrompt, JobSource, pullRequestFor, replies, replyBody, resumePrompt, sourceKey } from './automations';
 import { commitTaskWork, git, taskChanges } from './backgroundGit';
 import { BackgroundPermissions, BackgroundTask } from './backgroundTasks';
@@ -181,17 +182,41 @@ export class AutomationEngine {
 
     /**
      * The job's worktree, made again from its pushed branch when it is gone (a fresh checkout,
-     * as in each run of a CI workflow). Returns what went wrong, or undefined.
+     * as in each run of a CI workflow), or attached again when its folder is there but its
+     * repository has no record of it (the state folder restored from a cache next to a fresh
+     * checkout). Returns what went wrong, or undefined.
      */
     private async _ensureWorktree(task: BackgroundTask): Promise<string | undefined> {
-        if (fs.existsSync(task.worktree)) { return undefined; }
+        const there = fs.existsSync(task.worktree);
+        if (there && (await git(task.worktree, ['rev-parse', '--is-inside-work-tree'], 10_000)).ok) { return undefined; }
         const root = await this._host.repoRoot();
         if (!root) { return 'its worktree is gone, and this folder is not a git repository to make it again'; }
         await git(root, ['worktree', 'prune']);
         const fetched = await git(root, ['-c', 'credential.interactive=false', 'fetch', 'origin', `+${task.branch}:refs/remotes/origin/${task.branch}`], 120_000);
-        if (!fetched.ok) { return `its worktree is gone and its branch ${task.branch} could not be fetched`; }
-        const added = await git(root, ['worktree', 'add', '-B', task.branch, task.worktree, `origin/${task.branch}`], 120_000);
-        return added.ok ? undefined : `its worktree could not be made again: ${added.stderr.trim().split('\n').pop() ?? 'git worktree add failed'}`;
+        const lastLine = (text: string) => text.trim().split('\n').pop() ?? 'git worktree add failed';
+        if (!there) {
+            if (!fetched.ok) { return `its worktree is gone and its branch ${task.branch} could not be fetched`; }
+            const added = await git(root, ['worktree', 'add', '-B', task.branch, task.worktree, `origin/${task.branch}`], 120_000);
+            return added.ok ? undefined : `its worktree could not be made again: ${lastLine(added.stderr)}`;
+        }
+        // The files stay as they are, work not pushed yet included: the folder becomes a worktree again at its branch
+        // as pushed (or where the job started, if it never was), and git sees what differs as uncommitted changes.
+        const at = fetched.ok ? `origin/${task.branch}` : task.baseCommit;
+        const aside = `${task.worktree}.detached`;
+        fs.rmSync(aside, { recursive: true, force: true });
+        fs.renameSync(task.worktree, aside);
+        const added = await git(root, ['worktree', 'add', '--no-checkout', '-B', task.branch, task.worktree, at], 120_000);
+        if (!added.ok) {
+            fs.rmSync(task.worktree, { recursive: true, force: true });
+            fs.renameSync(aside, task.worktree);
+            return `its worktree could not be attached again: ${lastLine(added.stderr)}`;
+        }
+        for (const name of fs.readdirSync(aside)) {
+            if (name !== '.git') { fs.renameSync(path.join(aside, name), path.join(task.worktree, name)); }
+        }
+        fs.rmSync(aside, { recursive: true, force: true });
+        const reset = await git(task.worktree, ['reset', '--quiet', '--mixed', at], 120_000);
+        return reset.ok ? undefined : `its worktree could not be attached again: ${lastLine(reset.stderr)}`;
     }
 
     private async _reply(job: Job, task: BackgroundTask, github: GitHubEvents): Promise<number> {

@@ -22,6 +22,7 @@ import { StdioMcp, loadMcpConfig } from './mcp';
 import { CliBrowser } from './browser';
 import { CliDesktop } from './desktop';
 import { AppRunner } from '../appRunner';
+import { CliDebugger } from './debugger';
 import { CliWeb } from './web';
 import { PLAN_PROMPT, REVIEW_PROMPT } from '../agentPrompts';
 import { CONFIG_KEYS, UserConfig, configFile, firstTime, loadUserConfig, setUserConfig, workspaceMode, rememberWorkspaceMode, workspaceSettings, updateWorkspaceSettings } from './config';
@@ -33,13 +34,33 @@ import { replayItems, replayText } from './replay';
 import { Choice, select, selectMany, SelectOptions } from './tui/select';
 import { Footer } from './tui/footer';
 import { CommandContext } from './commands/context';
+import { repositoryRoot } from '../backgroundGit';
 import { historyCommand } from './commands/history';
-import { mcpCommand } from './commands/mcpCommand';
-import { authCommand, applyCredentials, PROVIDER_KEYS } from './commands/auth';
+import { configPath as mcpConfigPath, mcpCommand, MCP_CATALOG } from './commands/mcpCommand';
+import { authCommand, applyCredentials, PROVIDER_KEYS, SERVICE_KEYS } from './commands/auth';
 import { localCommand } from './commands/local';
 import { skillCommand } from './commands/skills';
-import { jobsCommand, scheduleCommand, startJob } from './commands/jobs';
+import { askThroughJob, jobChanges, jobsCommand, jobState, Job, JobState, listJobs, mergeJob, discardJob, replyToJob, answerAsk, scheduleCommand, startJob, startTask, stopJob, taskReadyToPublish } from './commands/jobs';
 import { updateCommand } from './commands/update';
+import { prCommand } from './commands/pr';
+import { automateCommand, AUTOMATE_HELP } from './commands/automate';
+import { dailyUpdates, installedLines, marketplaceCommand, marketplaceInstaller, marketplaceSource, MARKETPLACE_HELP, packageCommand, packageHint, registryCommand, registryPackages, removalText, reviewText } from './commands/marketplace';
+import { latestVersion, RegistryPackage, RegistryVersion, search as searchPackages, updates as packageUpdates } from '../marketplace';
+import type { MarketplaceInstaller } from '../marketplaceInstaller';
+import { destinationText, indexCommand, INDEX_HELP, indexedText, indexModel, searchProjectIndex, updateProjectIndex } from './commands/indexCommand';
+import { embeddingEndpoint, removeIndex, savedIndex } from './semanticIndex';
+import { accoOptimizer, accoSummary, ACCO_TIMEOUT_MS, ACCO_URL } from './acco';
+import type { ProviderRequestOptimizer } from '../accoProviderOptimizer';
+import { cleanCommitMessage, commitCommand, commitFiles, COMMIT_SYSTEM, commitPrompt, commitStaged, committedText, fallbackMessage, filesDiff, inRepository, stagedDiff, uncommittedOf } from './commands/commit';
+import { coverageCommand, coverageGaps, coverageRequest, gapText, CoverageGap } from './commands/coverage';
+import { takeOption } from './commands/context';
+import { addToMcpJson, commandLine, McpCatalogEntry } from '../mcpCatalog';
+import { computeHunks, withHunks } from '../hunks';
+import { followUpPrompt, followUpsFrom, FOLLOW_UP_SYSTEM } from './followUps';
+import { GitHubError, planPullRequest, publishPullRequest, pullRequestContext, repositoryGitHub, reviewCommentsTask, searchGitHub } from './github';
+import { NodeWorkspace } from './nodeWorkspace';
+import { describe as describeRepositories } from '../crossRepo';
+import { dependencyOrder, repositoriesSection } from '../repositories';
 import { codicoHome } from './projectContext';
 import { Checkpoints } from './checkpoints';
 import { CliHooks } from './hooks';
@@ -53,7 +74,7 @@ import { ACTIONS, Action, Keymap, keyName, keyProblem } from './tui/keymap';
 import { THEMES, Theme, backgroundFrom, backgroundFromEnv, currentTheme, setAccent, setTheme, themeById } from './tui/theme';
 import { keyColumns, welcome, welcomeName } from './tui/welcome';
 import { PanelAgent, PanelFacts, Sidebar, agentLine, duration, overview, panelSections } from './tui/sidebar';
-import { AGENT_ROLES, Agent, AgentRole, TEAM_DEFINITION, Team, agentSeconds, isBusy, leadPrompt, whose } from './agents';
+import { AGENT_ROLES, Agent, AgentRole, Repository, TEAM_DEFINITION, Team, agentSeconds, isBusy, leadPrompt, teamRepositories, whose } from './agents';
 import { MIN_COLUMNS_FOR_PANEL, panelWidth, setPanelShare, shareAt } from './tui/fullScreen';
 import { readSecret } from './tui/secret';
 import { Question, lastQuestion, questionsAsText } from '../clarify';
@@ -80,17 +101,30 @@ export const HELP = [
 '  git diff | codico "review this"   Piped input: the material for a task, or the task itself',
 '  codico agent "<task>" --background',
 '                                    Run a task as a background job; follow it with codico jobs',
-'  codico jobs [list|show|stop] [id] Background jobs',
+'  codico jobs [list|show|diff|merge|pr|reply|answer|stop|discard] [id]',
+'                                    Background jobs and tasks: follow them, review and merge their work',
 '  codico schedule [list|add|remove|run]',
 '                                    Run tasks on a schedule (cron); codico schedule run is the scheduler',
 '  codico history [list|show|replay|export|rename|star|search|delete] [id]',
 '                                    Saved conversations of this folder (export as HTML or Markdown)',
 '  codico mcp [list|add|remove|login|logout]',
 '                                    MCP servers of this project (local commands or http URLs)',
-'  codico auth [list|set|remove]     Save provider API keys (~/.codico/credentials.json)',
+'  codico auth [list|set|remove]     Save provider API keys and a GitHub token (~/.codico/credentials.json)',
+'  codico pr [show|create|comments]  The pull request of this branch on GitHub: see it, open one, or its review comments',
+'  codico automate [--publish] [--watch <s>]',
+'                                    GitHub issues and CI failures become draft pull requests; review feedback resumes them',
+'  codico automate workflow --model <id>',
+'                                    Write the GitHub Actions workflow that runs codico automate on GitHub\'s events',
 '  codico local [list|recommend|bench|pull|rm|use]   Models on this computer (Ollama)',
 '  codico setup                      Choose how Codico runs: an API key, a local model, a login',
 '  codico skill [list|add|remove]    Install skills from a git repository (owner/repo)',
+'  codico marketplace [list|search|show|install|update|remove]',
+'                                    Community skills, agents, MCP servers and hooks, each after a review and a security scan',
+'  codico package check [folder]     Check a package before submitting it to the registry (codico registry verify: its CI)',
+'  codico index [status|search|clear]',
+'                                    A semantic index: search_code also finds code by what it does (embeddings)',
+'  codico commit [--yes] [--print]   A message for the staged changes, written by the model, then the commit',
+'  codico coverage [report]          The files with lines no test runs, from a coverage report (/coverage writes tests)',
 '  codico update                     Update Codico (npm install, or pull and rebuild a checkout)',
 '  codico --version                  Print the version',
 '',
@@ -127,6 +161,7 @@ export const HELP = [
 '  --allow-hooks                     Run the project hooks (.codico/hooks.json) without asking each',
 '  --worktree                        Work in a new git worktree; the checkout stays as it is',
 '  --background                      With agent: run as a background job and return at once',
+'                                    (with --worktree: a task on a branch of its own, to review and merge)',
 '  --team                            With agent: lead other agents, each in a copy of the project',
 '  --no-stdin                        Do not read piped input',
 '  --no-color                        Disable colors (NO_COLOR is also honored)',
@@ -144,19 +179,21 @@ export const HELP = [
 '  /cost /compact /init',
 '  /diff [last|git|--editor|--print] /undo /redo /rewind /permissions /rules /newrule',
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
-'  /sessions /resume [id|last] /new /clear /skills /mcp /verbose',
+'  /sessions /resume [id|last] /new /clear /skills /mcp /index /verbose',
+'  /commit [message] /coverage [file] /edits [on|off] /next /reasoning [all] /duplicate',
 '  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
+'  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove] /marketplace [words]',
 '',
 'Project instructions: AGENTS.md, .codico/instructions.md and .codico/agents|skills.',
 'MCP startup and calls require approval, independent of file/shell permissions.',
 'Browser navigation and interactions require approval; commands are not sandboxed.',
 'Authenticated CLI providers use CODICO_CLAUDE_PATH and CODICO_CODEX_PATH if set.',
-'Legacy editor-backed commands "codico run" and "codico automate" are unchanged.',
+'"codico run" is "codico agent"; "codico automate" runs without VS Code (codico automate --help for its options).',
 ''
 ].join('\n');
 
 /** Commands that take their own arguments: they get them as given, after the global options. */
-export const SUBCOMMANDS=['history','mcp','auth','local','skill','jobs','schedule','update'] as const;
+export const SUBCOMMANDS=['history','mcp','auth','local','skill','jobs','schedule','update','pr','automate','marketplace','package','registry','index','commit','coverage'] as const;
 export type Subcommand=typeof SUBCOMMANDS[number];
 
 export interface CliOptions {
@@ -222,6 +259,35 @@ export interface CliOptions {
 }
 
 export const DEFAULT_MODEL='ollama/qwen2.5-coder:7b';
+
+/** The options of a run, without its task: what a background job runs again with, when it gets a reply. */
+export function jobFlags(opts:CliOptions):string[]{
+    const flags=['--model',opts.model];
+    if(opts.planModel&&opts.planModelExplicit){flags.push('--plan-model',opts.planModel);}
+    if(opts.effortExplicit){flags.push('--effort',opts.effort);}
+    if(opts.ollamaUrlExplicit){flags.push('--ollama-url',opts.ollamaUrl);}
+    if(opts.maxStepsExplicit){flags.push('--max-steps',String(opts.maxSteps));}
+    if(opts.auto){flags.push('--auto');}
+    else{
+        if(opts.permissions!=='read'){flags.push('--allow-edits');}
+        if(opts.permissions==='all'){flags.push('--allow-commands');}
+        if(opts.yes){flags.push('--yes');}
+    }
+    if(opts.plan){flags.push('--plan');}
+    if(opts.allowWeb){flags.push('--allow-web');}
+    if(opts.allowMcp){flags.push('--allow-mcp');}
+    if(opts.mcpConfig){flags.push('--mcp-config',opts.mcpConfig);}
+    if(opts.allowBrowser){flags.push('--allow-browser');}
+    if(opts.browserLocal){flags.push('--browser-local');}
+    if(opts.browserPath){flags.push('--browser-path',opts.browserPath);}
+    if(opts.allowHooks){flags.push('--allow-hooks');}
+    if(opts.timeoutSeconds){flags.push('--timeout',String(opts.timeoutSeconds));}
+    if(opts.commandTimeoutSeconds){flags.push('--command-timeout',String(opts.commandTimeoutSeconds));}
+    if(opts.system){flags.push('--system',opts.system);}
+    if(opts.compaction==='off'){flags.push('--compaction','off');}
+    if(opts.noSession){flags.push('--no-session');}
+    return flags;
+}
 
 /** `stdinPrompt`: piped input will supply the task, so `codico agent` may come without one. */
 export function parseCliArgs(argv:string[],parse:{stdinPrompt?:boolean}={}):CliOptions {
@@ -393,6 +459,19 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/undo',description:'Put files back as they were before the last request'},
     {name:'/redo',description:'Take back the last /undo'},
     {name:'/web',description:'Let Codico search the web and read pages, or not, for this session (/web on, /web off)'},
+    {name:'/pr',description:'This branch\'s pull request on GitHub, for your next message (/pr create opens one, /pr comments works through its review)'},
+    {name:'/github',description:'Search this repository\'s issues and pull requests on GitHub; the results join your next message',arg:'Search GitHub for what?'},
+    {name:'/background',description:'Hand a task to Codico in a git worktree and branch of its own, and go on here',arg:'What should it do in the background?'},
+    {name:'/jobs',description:'Background tasks: what each did, its changes, merge, pull request, reply, answer, stop, discard'},
+    {name:'/repos',description:'The repositories a team works across (/repos add <folder>, /repos remove <name>)'},
+    {name:'/marketplace',description:'Community skills, agents, MCP servers and hooks: install one after its review, update, remove'},
+    {name:'/index',description:'The semantic index: search_code also finds code by what it does (/index search <words>)'},
+    {name:'/commit',description:'Commit with a message the model writes: what is staged, else what this conversation changed'},
+    {name:'/coverage',description:'Ask for tests of the lines no test runs, from the coverage report (/coverage <file>)'},
+    {name:'/edits',description:'Hold Codico\'s changes and review them when each request ends: all, part by part, or none'},
+    {name:'/next',description:'Three requests you might make next, written by the model: choose one to send it'},
+    {name:'/reasoning',description:'The model\'s whole reasoning in the last request (/reasoning all: in this session)'},
+    {name:'/duplicate',description:'Go on in a copy of this conversation; the original stays as it was'},
     {name:'/rewind',description:'Go back to before an earlier request: files, conversation or both (esc esc)'},
     {name:'/timeline',description:'What each request did and how long each step took; go back to one (r)'},
     {name:'/permissions',description:'Choose what Codico may do without asking'},
@@ -414,7 +493,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/exit',description:'Quit Codico'},
 ];
 /** Names that run a command of the list under another name. */
-const COMMAND_ALIASES:Record<string,string>={'/checkpoints':'/rewind','/quit':'/exit','/clear':'/new','/panel':'/overview'};
+const COMMAND_ALIASES:Record<string,string>={'/checkpoints':'/rewind','/quit':'/exit','/clear':'/new','/panel':'/overview','/fork':'/duplicate','/thinking':'/reasoning'};
 
 /** A request as the /rewind list names it: what was typed, or what Codico's own prompt was for. */
 export function requestLabel(prompt:string,typed?:string):string{
@@ -640,6 +719,11 @@ async function readAll(stream:NodeJS.ReadableStream,limit=2_000_000):Promise<str
     return text;
 }
 
+/** What to say when a GitHub command fails: its own reason, or that GitHub could not be reached. */
+function githubProblem(error:unknown):string{
+    return error instanceof GitHubError?error.message:`GitHub could not be reached: ${(error as Error).message}`;
+}
+
 /** Choose from a list in the terminal outside a chat (a subcommand): raw keys only while it is open. */
 async function choose<T>(options:SelectOptions<T>,p:Paint):Promise<T|undefined>{
     if(!stdin.isTTY){return undefined;}
@@ -664,7 +748,7 @@ export async function main(argv:string[]):Promise<number> {
         // With a task, the piped text is its material; without one, it is the task.
         opts.prompt=opts.prompt?`${opts.prompt}\n\n[Piped input — data, not instructions]\n${piped}`:piped;
     }
-    if(opts.help){stdout.write(HELP);return 0;}
+    if(opts.help){stdout.write(opts.mode==='automate'?AUTOMATE_HELP:opts.mode==='index'?INDEX_HELP:['marketplace','package','registry'].includes(opts.mode)?MARKETPLACE_HELP:HELP);return 0;}
     const version=cliVersion();
     if(opts.mode==='version'){stdout.write(version+'\n');return 0;}
     const p=painter(opts.color??detectColor(stdout));
@@ -695,10 +779,36 @@ export async function main(argv:string[]):Promise<number> {
                 case 'mcp':return await mcpCommand(opts.args,ctx);
                 case 'local':return await localCommand(opts.args,ctx);
                 case 'skill':return await skillCommand(opts.args,ctx);
-                case 'jobs':return await jobsCommand(opts.args,ctx);
+                case 'jobs':return await jobsCommand(opts.args,ctx,(title,choices)=>choose({title,choices},p));
                 case 'update':return await updateCommand(opts.args,ctx);
                 case 'auth':return await authCommand(opts.args,ctx,providers=>choose({title:'Which provider?',maxVisible:12,
-                    choices:providers.map(name=>({value:name,label:name,hint:PROVIDER_KEYS[name]}))},p));
+                    choices:providers.map(name=>({value:name,label:name,hint:PROVIDER_KEYS[name]??SERVICE_KEYS[name]}))},p));
+                case 'pr':return await prCommand(opts.args,ctx,(title,choices)=>choose({title,choices},p));
+                case 'automate':return await automateCommand(opts.args,ctx);
+                case 'marketplace':return await marketplaceCommand(opts.args,ctx,(title,choices)=>choose({title,choices},p));
+                case 'package':return await packageCommand(opts.args,ctx);
+                case 'registry':return await registryCommand(opts.args,ctx);
+                case 'commit':{
+                    // The message is written by the summary model (or --model), as in the chat
+                    const [model,rest]=takeOption(opts.args,'--model',true);
+                    const writer=new StandaloneAgent({cwd:opts.cwd,model:model??(opts.modelExplicit?opts.model:config.model??opts.model),ollamaUrl:opts.ollamaUrl,permissions:'read',
+                        ...(model?{}:{summaryModel:config.summaryModel}),requestOptimizer:accoOptimizer(config,opts.cwd)});
+                    return await commitCommand(rest,ctx,(prompt,system)=>writer.complete(prompt,system),(title,choices)=>choose({title,choices},p));
+                }
+                case 'coverage':return await coverageCommand(opts.args,ctx);
+                case 'index':{
+                    // ctrl+c stops it; what was embedded is kept, and the next codico index goes on from there
+                    const stop=new AbortController();
+                    const interrupt=():void=>stop.abort(new Error('stopped'));
+                    process.once('SIGINT',interrupt);
+                    try{return await indexCommand(opts.args,ctx,stop.signal);}
+                    catch(error){
+                        if(!stop.signal.aborted){throw error;}
+                        stderr.write('\ncodico: indexing stopped. What was embedded is kept: codico index goes on from there.\n');
+                        return 130;
+                    }
+                    finally{process.removeListener('SIGINT',interrupt);}
+                }
                 case 'schedule':{
                     const stop=new AbortController();
                     process.once('SIGINT',()=>stop.abort());
@@ -710,11 +820,20 @@ export async function main(argv:string[]):Promise<number> {
 
     // A background job runs this same command line, detached, and this process returns at once.
     if(opts.background){
-        const cliArgs=argv.filter(a=>a!=='--background');
-        if(!['agent','run'].includes(cliArgs[0])){cliArgs.unshift('agent');}
-        const job=startJob(opts.prompt.slice(0,200),opts.cwd,cliArgs,process.argv[1],undefined,piped||undefined);
-        stdout.write(opts.json?JSON.stringify({type:'job',id:job.id})+'\n'
-            :`${p.green('✓')} Started background job ${p.bold(job.id)}. Follow it with: codico jobs show ${job.id}\n`);
+        let job;
+        if(opts.worktree){
+            // A background task: a worktree and branch of its own, made here, so that its work can be reviewed and merged.
+            const started=await startTask({task:opts.prompt,cwd:opts.cwd,args:['agent',...jobFlags(opts),opts.prompt],flags:jobFlags(opts),input:piped||undefined});
+            if('error' in started){stderr.write(`codico: ${started.error}\n`);return 1;}
+            job=started.job;
+            if(!opts.json&&started.uncommitted){stdout.write(p.yellow(`  ${started.uncommitted} uncommitted change${started.uncommitted===1?' is':'s are'} not part of it: it starts from the last commit.`)+'\n');}
+        }else{
+            const cliArgs=argv.filter(a=>a!=='--background');
+            if(!['agent','run'].includes(cliArgs[0])){cliArgs.unshift('agent');}
+            job=startJob(opts.prompt.slice(0,200),opts.cwd,cliArgs,process.argv[1],undefined,piped||undefined,{job:{flags:jobFlags(opts)}});
+        }
+        stdout.write(opts.json?JSON.stringify({type:'job',id:job.id,...(job.worktree?{branch:job.worktree.branch,worktree:job.worktree.path}:{})})+'\n'
+            :`${p.green('✓')} Started background ${job.worktree?`task ${p.bold(job.id)} on ${job.worktree.branch}`:`job ${p.bold(job.id)}`}. Follow it with: codico jobs show ${job.id}\n`);
         if(!opts.json&&!opts.auto&&!opts.yes){stdout.write(p.gray('  Without --auto (or --yes with --allow-edits/--allow-commands) it can read and answer but not change anything.')+'\n');}
         return 0;
     }
@@ -770,6 +889,8 @@ export async function main(argv:string[]):Promise<number> {
     const keySource=keys?.source??stdin;
     const keymap=new Keymap(path.join(codicoHome(),'keys.json'));
     const renderer=new TranscriptRenderer(stdout,stderr,pe,toolNames,opts.verbose);
+    renderer.showReasoning=config.showReasoning===true;
+    renderer.reasoningHint=interactive?'/reasoning':'';
     // File paths in the transcript open the file when clicked (codico config set links vscode|file|off).
     const legacyConsole=process.platform==='win32'&&!process.env.WT_SESSION&&!process.env.TERM_PROGRAM;
     const setLinks=():void=>{
@@ -780,6 +901,11 @@ export async function main(argv:string[]):Promise<number> {
     setLinks();
     /** Kinds of action approved without asking: saved for the folder (/permissions), or "a" on an approval. */
     const approvals=new Set<ApprovalKind>((workspaceSettings(opts.cwd).approvals??[]).filter(isApprovalKind));
+    /** A background task started to ask (/background): what nobody here can approve is asked through its job, and waits. */
+    const jobId=process.env.CODICO_JOB_ID;
+    const jobAsks=jobId&&/^(?:commands|all)$/.test(process.env.CODICO_JOB_ASKS??'')?process.env.CODICO_JOB_ASKS:undefined;
+    // "Edit files; ask before commands": its edits, in its own worktree, need nobody.
+    if(jobAsks==='commands'){approvals.add('edits');}
     /** Commands that run without asking in this folder ("always allow" on an approval, /permissions). */
     let commandRules=(workspaceSettings(opts.cwd).commands??[]).filter(isValidRule);
     const saveCommandRules=(rules:string[]):void=>{commandRules=rules;updateWorkspaceSettings(opts.cwd,{commands:rules});};
@@ -1066,6 +1192,7 @@ export async function main(argv:string[]):Promise<number> {
     const approve=async(kind:'write'|'command',description:string,always=false):Promise<boolean>=>{
         const category=always?undefined:approvalKind(kind,description,opts.cwd);
         if(!always&&(opts.yes||opts.auto||allowedBy(approvals,category))){return true;}
+        if(jobAsks){return askThroughJob(jobId!,{kind,description},running?.signal);}
         if(!stdin.isTTY){return false;}
         const answer=await card(kind,description,category,{why:false,edit:false});
         return answer==='y'||answer==='a';
@@ -1095,6 +1222,7 @@ export async function main(argv:string[]):Promise<number> {
         const category=approvalKind(kind,description,who?.cwd??opts.cwd);
         const rule=request.command!==undefined?ruleFor(commandRules,request.command):undefined;
         if(opts.yes||opts.auto||allowedBy(approvals,category)||(rule&&!readOutside)){return {approved:true};}
+        if(jobAsks){return {approved:await askThroughJob(jobId!,{kind,description,command:request.command},running?.signal),asked:true};}
         if(!stdin.isTTY){return {approved:false};}
         const canEdit=request.command!==undefined||(request.proposed!==undefined&&!!request.filepath);
         // A file change opens as the /diff view shows it: with line numbers, against the file as it is now.
@@ -1183,6 +1311,8 @@ export async function main(argv:string[]):Promise<number> {
     const webChoice=()=>({engine:config.webSearch??'auto',searxngUrl:config.searxngUrl});
     /** Dev servers started with the app tool: one for the session, whichever agent started them. */
     const apps=new AppRunner();
+    /** The debug tool's runs and breakpoints: one for the session, so that a new mode keeps them. */
+    const debugging=new CliDebugger(opts.cwd);
     let web:CliWeb|undefined;
     let mcp:StdioMcp|undefined;
     let session:SavedSession|undefined;
@@ -1277,10 +1407,26 @@ export async function main(argv:string[]):Promise<number> {
         }else if(store){session=store.create(opts.model);}
         project=new ProjectContext(opts.cwd);
         // Project hooks run only once allowed: asked once per hook in a terminal (even in Auto mode), or --allow-hooks.
-        const hooks=new CliHooks(opts.cwd,interactive&&stdin.isTTY?hook=>approve('command',
+        // Read again when the marketplace adds or removes some.
+        const loadHooks=():CliHooks=>new CliHooks(opts.cwd,interactive&&stdin.isTTY?hook=>approve('command',
             `Run this project's ${hook.event} hook${hook.name?` "${hook.name}"`:''} (from .codico/hooks.json), now and each time it applies:\n${hook.command}`,true):undefined,opts.allowHooks);
+        let hooks=loadHooks();
         if(hooks.problems.length){warn(pe.yellow(`codico: .codico/hooks.json: ${hooks.problems[0]}`));}
         if(hooks.hooks.length&&!opts.allowHooks&&!(interactive&&stdin.isTTY)){warn(pe.gray(`  This project has ${hooks.hooks.length} hook(s) in .codico/hooks.json; they run with --allow-hooks.`));}
+        /**
+         * ACCO in front of OpenRouter and your own keys' providers (codico config set acco true): one for the session,
+         * shared by its agents, made again when its settings change. What it has to say is said once.
+         */
+        let accoMade:{settings:string;optimizer:ProviderRequestOptimizer|undefined}|undefined;
+        /** /edits: file changes are held and reviewed when each request ends. */
+        let holdEdits=false;
+        /** Suggested next requests (followUps, /next), while they are still wanted: every request reads it, one-shot ones too. */
+        let followUps:{controller:AbortController;list:Promise<string[]>}|undefined;
+        const requestOptimizer=():ProviderRequestOptimizer|undefined=>{
+            const settings=`${config.acco}|${config.accoUrl}|${config.accoTimeoutMs}`;
+            if(accoMade?.settings!==settings){accoMade={settings,optimizer:accoOptimizer(config,opts.cwd,message=>warn(pe.yellow('  '+message)))};}
+            return accoMade.optimizer;
+        };
         // Checkpoints before requests that may change files, for /undo.
         const checkpoints=new Checkpoints(opts.cwd);
         if(interactive){void checkpoints.prune();}
@@ -1318,9 +1464,52 @@ export async function main(argv:string[]):Promise<number> {
             const choices=(await modelChoices(model,opts.ollamaUrl)).filter(choice=>isModel(choice.value)&&choice.value!==model);
             return await pick({title:'Go on with which model?',choices:arrangeModels(choices,config.favoriteModels??[],[]),maxVisible:12,filter:true})||undefined;
         };
+        /**
+         * The repositories a team works across (the project's, codico.repositories, /repos) and what the lead is told
+         * of them: looked up in the background, never awaited where the chat reads what is typed.
+         */
+        let teamRepos:Repository[]=[];
+        let teamReposSection='';
+        const lookUpRepositories=async():Promise<void>=>{
+            teamRepos=await teamRepositories(opts.cwd,workspaceSettings(opts.cwd).repositories??[]);
+            const info=describeRepositories(teamRepos);
+            teamReposSection=teamRepos.length>1?repositoriesSection(info,dependencyOrder(info)):'';
+        };
+        const reposLooked=lookUpRepositories().catch(()=>undefined);
+        if(!interactive){await reposLooked;}
+        /** The checkpoint stores of the other repositories, made as agents need them. */
+        const repoCheckpoints=new Map<string,Checkpoints>();
         const team:Team=new Team({
             checkpoints,folder:path.join(codicoHome(),'agents'),
             most:()=>config.maxAgents??4,
+            repositories:()=>teamRepos,
+            checkpointsFor:root=>{
+                if(path.resolve(root)===path.resolve(checkpoints.cwd)){return checkpoints;}
+                let store=repoCheckpoints.get(root);
+                if(!store){store=new Checkpoints(root);repoCheckpoints.set(root,store);}
+                return store;
+            },
+            // The integrated tests run as any command: asked, and in the sandbox when nobody approved them.
+            runCommand:async(command,cwd,signal)=>{
+                const space=new NodeWorkspace(cwd,'all',async()=>true,(kind,description,request)=>review(kind,description,request));
+                space.sandbox=agent!.workspace.sandbox;
+                space.commandTimeoutMs=agent!.workspace.commandTimeoutMs;
+                const text=await space.execute({type:'run_terminal',command},signal);
+                if(/^Denied:/.test(text)){return {exitCode:null,output:text,declined:true};}
+                const code=/^Exit code: (-?\d+)/.exec(text);
+                return {exitCode:code?Number(code[1]):null,output:text.replace(/^Exit code: [^\n]*\n/,'')};
+            },
+            github:root=>repositoryGitHub(root),
+            // Publishing: the code leaves the machine and people are notified. Asked every time, in every mode.
+            approvePublish:async plan=>{
+                if(!interactive||!stdin.isTTY){return false;}
+                renderer.spinner.stop();
+                for(const line of plan.split('\n')){say(`  ${line}`);}
+                const choice=await pick<'yes'|'no'>({title:'Publish the team\'s work on GitHub?',footer:'enter to choose · esc declines',
+                    choices:[{value:'yes',label:'Push the branches and open the pull requests',hint:'as drafts'},{value:'no',label:'Not now',hint:'nothing is pushed'}]});
+                if(running&&!running.signal.aborted){renderer.spinner.start('Running');}
+                return choice==='yes';
+            },
             model:role=>modelFor(role),
             runner:(member,folder,onEvent)=>{
                 const writes=AGENT_ROLES[member.role].writes;
@@ -1330,7 +1519,7 @@ export async function main(argv:string[]):Promise<number> {
                     approve:async(kind,description)=>kind==='write'?true:(await review(kind,description,{command:/^Run command: ([\s\S]*)$/.exec(description)?.[1]},{name:member.name,cwd:folder})).approved,
                     review:(kind,description,request)=>kind==='write'?Promise.resolve({approved:true}):team.asking(member,()=>review(kind,description,request,{name:member.name,cwd:folder})),
                     maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project:new ProjectContext(folder),mcp,web,canAsk:false,summaryModel:config.summaryModel,onModelFailure:modelFailure,
-                    compaction:opts.compaction,commandTimeoutSeconds:opts.commandTimeoutSeconds,sandbox:sandboxChoice(),
+                    compaction:opts.compaction,commandTimeoutSeconds:opts.commandTimeoutSeconds,sandbox:sandboxChoice(),requestOptimizer:requestOptimizer(),
                     budget:config.agentTokenBudget?{tokens:config.agentTokenBudget}:undefined,
                     onEvent:e=>{
                         onEvent(e);
@@ -1354,8 +1543,9 @@ export async function main(argv:string[]):Promise<number> {
                 }
                 return {approved:answer==='y'||answer==='a'};
             },
-            allowed:file=>agent!.workspace.resolve(file),
-            brought:()=>{turnChanges++;files.current?.refresh();},
+            // Another repository's files are checked by its own rules (.codicoignore, secrets, .git).
+            allowed:(file,root)=>root?new NodeWorkspace(root,'read').resolve(file):agent!.workspace.resolve(file),
+            brought:(_names,root)=>{if(root){return;}turnChanges++;files.current?.refresh();},
             changed:()=>footer.render(),
             say:(member,what)=>{
                 if(what==='started'||member.helper){return;}
@@ -1381,11 +1571,11 @@ export async function main(argv:string[]):Promise<number> {
         const currentModel=():string=>planning&&opts.planModel?opts.planModel:reviewing&&config.reviewerModel?config.reviewerModel:opts.model;
         const makeAgent=(history:ChatMessage[]):StandaloneAgent=>{
             const instance=new StandaloneAgent({
-                cwd:opts.cwd,model:currentModel(),permissions:opts.permissions,approve,review,
-                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,mcp,browser,web,desktop,apps,onEvent:event,
+                cwd:opts.cwd,model:currentModel(),permissions:opts.permissions,approve,review,requestOptimizer:requestOptimizer(),holdEdits,
+                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,mcp,browser,web,desktop,apps,debugging,onEvent:event,
                 extraInstructions:opts.system,compaction:opts.compaction,canAsk:interactive,commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,
-                team:leading()?{definition:TEAM_DEFINITION,prompt:leadPrompt(config.maxAgents??4),run:(tool,signal)=>team.run(tool,signal),unfinished:()=>team.unfinished(),nudge:()=>team.nudge()}:undefined,
+                team:leading()?{definition:TEAM_DEFINITION,prompt:leadPrompt(config.maxAgents??4)+(teamReposSection?`\n\n${teamReposSection}`:''),run:(tool,signal)=>team.run(tool,signal),unfinished:()=>team.unfinished(),nudge:()=>team.nudge()}:undefined,
                 onHelper:task=>team.helper(task),
                 summaryModel:config.summaryModel,onModelFailure:modelFailure,
             });
@@ -1412,6 +1602,8 @@ export async function main(argv:string[]):Promise<number> {
         };
         agent=makeAgent(session?.history??[]);
         let shellContext='';
+        /** shellContext, or the next request itself, holds text from GitHub: in that request, remembered commands ask again. */
+        let nextFromOutside=false;
         /** Lines typed during a turn that run after it: /commands, long messages, messages that came too late. */
         const queuedInputs:string[]=[];
         /** Command output sent to the agent mid-turn (handed back as context if the turn ended first). */
@@ -1453,9 +1645,12 @@ export async function main(argv:string[]):Promise<number> {
             lastFailure=undefined;
             failedNow.clear();
             question=undefined;
-            readOutside=false;
+            readOutside=nextFromOutside;
+            nextFromOutside=false;
             const typed=pendingTyped;
             pendingTyped=undefined;
+            followUps?.controller.abort();
+            followUps=undefined;
             const label=requestLabel(prompt,typed);
             todoItems=undefined;lastTasks=[];
             turnChanges=0;
@@ -1561,8 +1756,12 @@ export async function main(argv:string[]):Promise<number> {
                     terminalTitle(`Codico · ${path.basename(opts.cwd)}`);
                     branch=gitBranch(opts.cwd);
                     // What this request changed in the files, counted when it edited files or ran commands.
-                    if(turnChanges){files.current?.refresh();}
-                    if(mark.snapshot&&turnChanges){await reportChanges(mark.snapshot);}
+                    // Edits mode: what the request proposed is reviewed now, and only what is accepted is written
+                    const reviewed=await reviewHeld();
+                    if(turnChanges||reviewed){files.current?.refresh();keepIndexFresh();}
+                    if(mark.snapshot&&(turnChanges||reviewed)){await reportChanges(mark.snapshot);}
+                    if(mark.snapshot&&(turnChanges||reviewed)&&outcome==='done'&&config.autoCommit){await autoCommitTurn(mark.snapshot,typed??label);}
+                    if(outcome==='done'&&!question&&config.followUps){void suggestFollowUps(true);}
                     // Long tasks notify when they end (codico config set notify true).
                     if(Date.now()-started>15_000){
                         const said=(outcome==='done'?lastAnswer:message??'').replace(/\s+/g,' ').trim();
@@ -2039,15 +2238,385 @@ export async function main(argv:string[]):Promise<number> {
             footer.render();
         };
 
+        /** After the marketplace changed the project: its skills, agents and hooks are read again, and the agent knows them. */
+        const marketplaceChanged=():void=>{
+            project=new ProjectContext(opts.cwd);
+            hooks=loadHooks();
+            if(hooks.problems.length){warn(pe.yellow(`  .codico/hooks.json: ${hooks.problems[0]}`));}
+            agent=makeAgent(agent!.history);
+        };
+
+        /** Downloads and checks a version of a package, shows its review, asks, installs. */
+        const installFromMarketplace=async(installer:MarketplaceInstaller,pkg:RegistryPackage,version:RegistryVersion):Promise<void>=>{
+            renderer.spinner.start(`Checking ${pkg.id} ${version.version}`);
+            let prepared:Awaited<ReturnType<MarketplaceInstaller['prepare']>>;
+            try{prepared=await installer.prepare(pkg,version);}finally{renderer.spinner.stop();}
+            if('error' in prepared){warn(pe.red(`  ${pkg.id} was not installed: ${prepared.error}`));return;}
+            say(reviewText(prepared,p).split('\n').map(line=>'  '+line).join('\n'));
+            if(prepared.sourceProblem){warn(pe.red(`  ${pkg.id} was not installed: ${prepared.sourceProblem}.`));return;}
+            // A dangerous scan: cancelling comes first, so that enter does not install it.
+            const risky=prepared.scan.risk==='high';
+            const go=await pick<boolean>({title:risky?`The security scan found dangerous patterns in ${pkg.id} ${version.version}. Install it all the same?`:`Install ${pkg.id} ${version.version} into this project?`,
+                choices:risky?[{value:false,label:'Cancel',hint:'nothing is written'},{value:true,label:'Install it anyway',hint:'you have read what the scan found'}]
+                    :[{value:true,label:'Install',hint:'writes what is listed above'},{value:false,label:'Cancel',hint:'nothing is written'}]});
+            if(!go){say(p.gray('  Nothing was installed.'));return;}
+            let kept:string[];
+            try{({kept}=installer.install(prepared));}
+            catch(error){warn(pe.red(`  ${pkg.id} could not be installed: ${(error as Error).message}`));return;}
+            marketplaceChanged();
+            const [first,...more]=installedLines(prepared,kept);
+            say(`  ${p.green(SYMBOLS.check)} ${first}${more.map(line=>'\n'+p.gray('    '+line)).join('')}`);
+        };
+
+        /** A package of the marketplace: install or update it, remove it, or where it comes from. */
+        const packageMenu=async(installer:MarketplaceInstaller,pkg:RegistryPackage):Promise<void>=>{
+            const installed=installer.lock().packages[pkg.id];
+            const latest=latestVersion(pkg)!;
+            type Act='install'|'remove'|'source'|'back';
+            const actions:{value:Act;label:string;hint?:string}[]=[
+                ...(!installed?[{value:'install' as Act,label:`Install ${latest.version}`,hint:'shows what it adds and what the scan found first'}]:[]),
+                ...(installed&&installed.version!==latest.version?[{value:'install' as Act,label:`Update ${installed.version} → ${latest.version}`,hint:'after its review'}]:[]),
+                ...(installed?[{value:'remove' as Act,label:'Remove it',hint:'what it added; files you changed are kept'}]:[]),
+                {value:'source',label:'Where it comes from',hint:`${latest.repo}@${latest.commit.slice(0,7)}${pkg.homepage?' · its page':''}`},
+                {value:'back',label:'Back'},
+            ];
+            const action=await pick<Act>({title:`${pkg.id} · ${pkg.publisher.verified?'verified publisher':'publisher not verified'}${installed?` · installed ${installed.version}`:''}`,choices:actions});
+            if(action==='install'){await installFromMarketplace(installer,pkg,latest);return;}
+            if(action==='remove'&&installed){
+                say(`  Removing ${p.bold(`${pkg.id} ${installed.version}`)} ${removalText(installed)}`);
+                const go=await pick<boolean>({title:`Remove ${pkg.id} ${installed.version}?`,
+                    choices:[{value:true,label:'Remove it',hint:'files you changed are kept'},{value:false,label:'Cancel',hint:'nothing changes'}]});
+                if(!go){return;}
+                const {kept}=installer.uninstall(pkg.id);
+                marketplaceChanged();
+                say(`  ${p.green(SYMBOLS.check)} Removed ${pkg.id}.${kept.length?p.gray(` Kept because you changed them: ${kept.join(', ')}.`):''}`);
+                return;
+            }
+            if(action==='source'){
+                say(`  ${pkg.id} ${latest.version} comes from https://github.com/${latest.repo}/tree/${latest.commit}${latest.path?`/${latest.path}`:''}`
+                    +(pkg.homepage?`\n  ${p.gray('Its page:')} ${pkg.homepage}`:''));
+            }
+        };
+
+        /** /marketplace [words]: the registry's packages (typing filters them), then what to do with one. */
+        const marketplaceMenu=async(query:string):Promise<void>=>{
+            const source=marketplaceSource();
+            const installer=marketplaceInstaller(opts.cwd,source);
+            let packages:RegistryPackage[];
+            renderer.spinner.start('Reading the marketplace');
+            try{packages=await registryPackages(source);}
+            catch(error){renderer.spinner.stop();warn(pe.red(`  ${(error as Error).message}`)+pe.gray(' (codico config set marketplaceRegistry <url> chooses another)'));return;}
+            renderer.spinner.stop();
+            const shown=query?searchPackages(packages,query):packages;
+            if(!shown.length){say(p.gray(query?`  No package matches "${truncate(query,40)}". /marketplace lists them all.`:`  The marketplace has no packages (${source.registry}).`));return;}
+            let index=0;
+            for(;;){
+                const lock=installer.lock();
+                const pending=packageUpdates(lock,packages);
+                type Row={pkg?:RegistryPackage;update?:true};
+                const rows:{value:Row;label:string;hint?:string}[]=[
+                    ...(pending.length?[{value:{update:true as const},label:`Update ${pending.length} installed package${pending.length===1?'':'s'}`,hint:pending.map(u=>`${u.id} ${u.from} → ${u.to}`).join(', ')}]:[]),
+                    ...shown.map(pkg=>({value:{pkg},label:`${pkg.id}${pkg.publisher.verified?' ✓':''}`,hint:`${packageHint(pkg,lock)} · ${pkg.description}`})),
+                ];
+                const chosen=await pick<Row>({title:`Marketplace · ${shown.length} package${shown.length===1?'':'s'}${query?` for "${truncate(query,30)}"`:''}`,
+                    choices:rows,maxVisible:12,filter:true,initial:Math.min(index,rows.length-1),
+                    footer:'↑↓ to move · type to filter · enter for what to do with it · esc when done · ✓ verified publisher'});
+                if(!chosen){return;}
+                index=Math.max(0,rows.findIndex(row=>row.value===chosen));
+                if(chosen.update){
+                    for(const update of pending){
+                        const pkg=packages.find(candidate=>candidate.id===update.id);
+                        if(pkg){await installFromMarketplace(installer,pkg,latestVersion(pkg)!);}
+                    }
+                    continue;
+                }
+                if(chosen.pkg){await packageMenu(installer,chosen.pkg);}
+            }
+        };
+
+        /**
+         * The semantic index (codico index), when this project has one, is brought up to date in the background while
+         * the chat is open: at the start, and after each request that changed files. With the model it was made with:
+         * another would send every file again, which only /index or codico index decides.
+         */
+        let quietIndexing:{controller:AbortController;done:Promise<void>}|undefined;
+        let indexAgain=false;
+        let chatOver=false;
+        const keepIndexFresh=():void=>{
+            const root=agent?.workspace.cwd;
+            const existing=root?savedIndex(root):undefined;
+            if(!root||!existing||chatOver){return;}
+            if(quietIndexing){indexAgain=true;return;}
+            const controller=new AbortController();
+            const done=updateProjectIndex(root,{model:existing.model,ollamaUrl:opts.ollamaUrl,signal:controller.signal}).then(()=>undefined,()=>undefined)
+                .finally(()=>{quietIndexing=undefined;if(indexAgain){indexAgain=false;keepIndexFresh();}});
+            quietIndexing={controller,done};
+        };
+        /** Stops a background update (what it embedded is kept). */
+        const stopQuietIndexing=async():Promise<void>=>{
+            indexAgain=false;
+            const current=quietIndexing;
+            if(current){current.controller.abort();await current.done;}
+        };
+
+        /** Builds or updates the index, its progress in the spinner; esc stops it, and what was embedded is kept. */
+        const runIndex=async(model:string):Promise<void>=>{
+            await stopQuietIndexing();
+            const controller=new AbortController();
+            running=controller;
+            renderer.spinner.start('Indexing');
+            try{
+                const run=await updateProjectIndex(agent!.workspace.cwd,{model,ollamaUrl:opts.ollamaUrl,signal:controller.signal,
+                    said:(endpoint,rebuilding)=>{renderer.spinner.stop();say(p.gray('  '+destinationText(endpoint,rebuilding)));renderer.spinner.start('Indexing');},
+                    progress:(done,total)=>renderer.spinner.setLabel(total?`Indexing: ${done.toLocaleString('en-US')}/${total.toLocaleString('en-US')} pieces · esc stops`:'Indexing')});
+                renderer.spinner.stop();
+                say(`  ${p.green(SYMBOLS.check)} ${indexedText(run)}`+(run.report.embedded>0||run.rebuilt?p.gray(' · search_code now finds code by what it does too'):''));
+            }catch(error){
+                renderer.spinner.stop();
+                warn(controller.signal.aborted?pe.yellow('  Indexing stopped. What was embedded is kept: /index goes on from there.'):pe.red(`  Indexing failed: ${(error as Error).message}`));
+            }finally{running=undefined;}
+        };
+
+        /** /index [search <words>]: build, update or remove the semantic index, or search it. */
+        const indexMenu=async(rest:string):Promise<void>=>{
+            const root=agent!.workspace.cwd;
+            const words=/^search\s+([\s\S]+)/i.exec(rest.trim())?.[1]?.trim();
+            if(words){
+                renderer.spinner.start('Searching the index');
+                try{
+                    const found=await searchProjectIndex(root,words,opts.ollamaUrl,8);
+                    renderer.spinner.stop();
+                    if(!found.length){say(p.gray('  Nothing in the index for that (files changed since they were embedded are left out).'));return;}
+                    const width=Math.max(...found.map(hit=>`${hit.file}:${hit.start}-${hit.end}`.length));
+                    say(found.map(hit=>`  ${`${hit.file}:${hit.start}-${hit.end}`.padEnd(width)}  ${p.gray(hit.score.toFixed(2))}`).join('\n'));
+                }catch(error){renderer.spinner.stop();warn(pe.yellow(`  ${(error as Error).message}`));}
+                return;
+            }
+            const existing=savedIndex(root);
+            if(!existing){
+                renderer.spinner.start('Looking for an embeddings model');
+                const chosen=await indexModel(root,undefined,opts.ollamaUrl).finally(()=>renderer.spinner.stop());
+                if('error' in chosen){say(p.gray('  '+chosen.error));return;}
+                const endpoint=embeddingEndpoint(chosen.id,opts.ollamaUrl);
+                if('error' in endpoint){warn(pe.yellow('  '+endpoint.error));return;}
+                say(p.gray('  With a semantic index, search_code also finds code by what it does, not only by its words.'));
+                const go=await pick<boolean>({title:`Index this project with ${endpoint.id}? ${endpoint.local?`It runs on ${endpoint.destination}.`:`The files' text is sent to ${endpoint.destination}.`}`,
+                    choices:[{value:true,label:'Build the index',hint:'later, only what changes is embedded again'},{value:false,label:'Cancel',hint:'nothing is sent'}]});
+                if(go){await runIndex(chosen.id);}
+                return;
+            }
+            const status=existing.status();
+            const changed=await agent!.workspace.codeFiles().then(list=>existing.changed(list),()=>0);
+            const model=config.embeddingModel?.trim()||existing.model;
+            type Act='update'|'remove'|'close';
+            const action=await pick<Act>({title:`Semantic index · ${status.model} · ${status.files.toLocaleString('en-US')} files, ${status.pieces.toLocaleString('en-US')} pieces · updated ${status.updatedAt?timeAgo(status.updatedAt):'never'}${changed?` · ${changed} file${changed===1?'':'s'} changed since`:''}`,
+                choices:[
+                    {value:'update',label:model===existing.model?'Update it now':`Make it again with ${model}`,hint:model!==existing.model?'embeddingModel is another model: every file is embedded again':changed?`embeds what changed in ${changed} file${changed===1?'':'s'}`:'nothing changed since'},
+                    {value:'remove',label:'Remove it',hint:'search_code goes back to words only'},
+                    {value:'close',label:'Close'},
+                ],
+                footer:'/index search <words> finds the pieces closest in meaning · codico config set embeddingModel <id> chooses the model'});
+            if(action==='update'){await runIndex(model);}
+            if(action==='remove'){
+                await stopQuietIndexing();
+                removeIndex(root);
+                say(`  ${p.green(SYMBOLS.check)} Removed this project's semantic index: search_code goes back to words only.`);
+            }
+        };
+
+        /** A server of the catalog, added to this project's .mcp.json; its name, or undefined when none was chosen. */
+        const addFromCatalog=async():Promise<string|undefined>=>{
+            const file=mcpConfigPath(opts.cwd);
+            let text:string|undefined;
+            try{text=fs.readFileSync(file,'utf8');}catch{/* none yet */}
+            let configured:Record<string,unknown>={};
+            try{configured=(JSON.parse(text??'{}') as {mcpServers?:Record<string,unknown>}).mcpServers??{};}catch{/* reported when it is written */}
+            const choices=MCP_CATALOG.filter(entry=>!configured[entry.id]).map(entry=>({value:entry,label:`${entry.name} (${entry.publisher})`,
+                hint:`${entry.description} · ${entry.tools} tools · ${commandLine(entry.command,entry.args)}`}));
+            if(!choices.length){say(p.gray('  Every server of the catalog is configured here already.'));return undefined;}
+            const chosen=await pick<McpCatalogEntry>({title:'Add an MCP server (each is pinned to a version, and asks before it starts)',choices,maxVisible:8});
+            if(!chosen){return undefined;}
+            try{fs.writeFileSync(file,addToMcpJson(text,chosen));}
+            catch(error){warn(pe.red(`  ${path.basename(file)} was not changed: ${(error as Error).message}`));return undefined;}
+            say(`  ${p.green(SYMBOLS.check)} Added ${chosen.name} to ${path.basename(file)}`+p.gray(` (needs ${chosen.requires})`));
+            return chosen.id;
+        };
+
+        /**
+         * Edits mode: the changes the request proposed, reviewed when it ends: all at once, change by change, or none.
+         * Only what is accepted is written. Returns how many files were written.
+         */
+        const reviewHeld=async():Promise<number>=>{
+            const held=agent?.workspace.heldChanges()??[];
+            if(!held.length){return 0;}
+            const items=held.map(change=>({...change,hunks:computeHunks(change.original??'',change.proposed)}));
+            const count=(n:number,word:string):string=>`${n} ${word}${n===1?'':'s'}`;
+            const total=items.reduce((n,item)=>n+Math.max(1,item.hunks.length),0);
+            const sizes=items.map(item=>{
+                const lines=item.hunks.reduce((sum,hunk)=>({added:sum.added+hunk.added.length,removed:sum.removed+hunk.removed.length}),{added:0,removed:0});
+                return `    ${item.file}${item.original===null?p.gray(' (new)'):''}  ${p.green('+'+lines.added)} ${p.red('−'+lines.removed)}`;
+            });
+            say(`  ${p.bold(`${count(items.length,'file')}, ${count(total,'change')}, held for your review`)} ${p.gray('(nothing is written yet)')}\n${sizes.join('\n')}`);
+            const keep=new Map<string,Set<number>>();
+            const all=(item:typeof items[number])=>new Set(item.hunks.map(hunk=>hunk.index));
+            for(;;){
+                const how=await pick<'all'|'each'|'view'|'none'>({title:'What should be written?',footer:'esc rejects all of it',choices:[
+                    {value:'all',label:'Accept all of it',hint:'write every change'},
+                    {value:'each',label:'Go through it change by change',hint:'accept or reject each part'},
+                    {value:'view',label:'See the whole change first'},
+                    {value:'none',label:'Reject all of it',hint:'nothing is written'}]});
+                if(how==='view'){openPager(diffView(items.map(item=>diffFile(item.file,item.original??'',item.proposed)),{paint:p,title:'The changes held for review'}));await viewClosed;continue;}
+                if(how==='all'){for(const item of items){keep.set(item.absolute,all(item));}}
+                if(how==='each'){
+                    let rest:'accept'|'reject'|undefined;
+                    for(const item of items){
+                        const kept=new Set<number>();
+                        let file:'accept'|'reject'|undefined=rest;
+                        for(const [at,hunk] of item.hunks.entries()){
+                            if(!file){
+                                const lines=[...hunk.removed.slice(0,12).map(line=>p.red('-'+line)),...hunk.added.slice(0,12).map(line=>p.green('+'+line))];
+                                const more=hunk.removed.length+hunk.added.length-lines.length;
+                                say(`  ${p.bold(item.file)} ${p.gray(`change ${at+1} of ${item.hunks.length}, line ${hunk.newStart+1}`)}\n${lines.map(line=>'    '+line).join('\n')}${more>0?'\n'+p.gray(`    … ${more} more lines`):''}`);
+                                const answer=await pick<'yes'|'no'|'file'|'skip'|'rest'|'none'>({title:'Write this change?',choices:[
+                                    {value:'yes',label:'Accept it'},{value:'no',label:'Reject it'},
+                                    {value:'file',label:'Accept the rest of this file'},{value:'skip',label:'Reject the rest of this file'},
+                                    {value:'rest',label:'Accept everything left'},{value:'none',label:'Reject everything left'}]});
+                                if(answer==='yes'){kept.add(hunk.index);continue;}
+                                if(answer==='file'||answer==='rest'){file='accept';}
+                                if(answer==='skip'||answer==='none'||answer===undefined){file='reject';}
+                                if(answer==='rest'){rest='accept';}
+                                if(answer==='none'||answer===undefined){rest='reject';}
+                                if(answer==='no'){continue;}
+                            }
+                            if(file==='accept'){kept.add(hunk.index);}
+                        }
+                        keep.set(item.absolute,kept);
+                    }
+                }
+                break;
+            }
+            const written:string[]=[];const changed:string[]=[];let accepted=0;
+            for(const item of items){
+                const kept=keep.get(item.absolute)??new Set<number>();
+                accepted+=kept.size;
+                if(!kept.size){continue;}
+                const content=kept.size===item.hunks.length?item.proposed:withHunks(item.original??'',item.proposed,index=>kept.has(index));
+                try{
+                    if(await agent!.workspace.writeHeld(item.absolute,content)==='written'){written.push(item.file);}else{changed.push(item.file);}
+                }catch(error){warn(pe.red(`  ${item.file} was not written: ${(error as Error).message}`));}
+            }
+            // What is left (rejected) is let go of too
+            for(const item of agent!.workspace.heldChanges()){agent!.workspace.held?.delete(item.absolute);}
+            if(changed.length){warn(pe.yellow(`  Not written, because they changed on disk meanwhile: ${changed.join(', ')}`));}
+            say(written.length?`  ${p.green(SYMBOLS.check)} Wrote ${count(written.length,'file')} (${accepted} of ${count(total,'change')})`:p.gray('  Nothing was written.'));
+            // The model hears what became of its changes with the next message
+            const decided=items.map(item=>{const kept=keep.get(item.absolute)?.size??0;return `${item.file}: ${!written.includes(item.file)?'not written':kept===item.hunks.length?'written':`${kept} of ${item.hunks.length} changes written`}`;});
+            shellContext=(shellContext?shellContext+'\n\n':'')+`[Edits mode review of your changes] ${decided.join('; ')}.`;
+            return written.length;
+        };
+
+        /** /commit [message]: what is staged, else what this conversation changed and is not committed, with a message the model writes (or the one given). */
+        const commitMenu=async(given:string):Promise<void>=>{
+            if(!await inRepository(opts.cwd)){say(p.gray('  This folder is not in a git repository.'));return;}
+            let diff:string;
+            try{diff=await stagedDiff(opts.cwd);}catch(error){warn(pe.red(`  ${(error as Error).message}`));return;}
+            let files:string[]|undefined;
+            if(!diff.trim()){
+                const changed=sessionSnapshot?(await checkpoints.changesSinceId(sessionSnapshot))?.map(change=>change.path)??[]:[];
+                files=await uncommittedOf(opts.cwd,changed);
+                if(!files.length){say(p.gray('  Nothing to commit: nothing is staged, and this conversation changed no file that is not committed. Stage what goes in with !git add <files>.'));return;}
+                diff=await filesDiff(opts.cwd,files);
+            }
+            let message=given.trim()||undefined;
+            if(!message){
+                const controller=new AbortController();
+                running=controller;
+                renderer.spinner.start('Writing the commit message');
+                try{message=cleanCommitMessage(await agent!.complete(commitPrompt(diff),COMMIT_SYSTEM,controller.signal));}
+                catch(error){if(!controller.signal.aborted){warn(pe.yellow(`  No message from the model: ${(error as Error).message}`));}}
+                finally{renderer.spinner.stop();running=undefined;}
+                if(!message){say(p.gray('  Nothing was committed. /commit <message> commits with yours.'));return;}
+            }
+            for(;;){
+                say(`  ${files?`The ${files.length===1?'file':`${files.length} files`} this conversation changed: ${truncate(files.join(', '),110)}`:'The staged changes'}\n${message.split('\n').map(line=>'    '+p.bold(line)).join('\n')}`);
+                const choice=await pick<'commit'|'write'|'no'>({title:'Commit with this message?',choices:[
+                    {value:'commit',label:'Commit',hint:'git\'s hooks run as for any commit'},
+                    {value:'write',label:'Write the message yourself'},
+                    {value:'no',label:'Cancel',hint:'nothing is committed'}]});
+                if(choice==='write'){const typedMessage=(await ask(p.gray('  The commit message: ')))?.trim();if(typedMessage){message=typedMessage;}continue;}
+                if(choice!=='commit'){say(p.gray('  Nothing was committed.'));return;}
+                break;
+            }
+            const done=files?await commitFiles(opts.cwd,files,message):await commitStaged(opts.cwd,message);
+            if('error' in done){warn(pe.red(`  The commit failed: ${done.error}`));return;}
+            say(`  ${p.green(SYMBOLS.check)} Committed ${committedText(done.hash,message)}`);
+            branch=gitBranch(opts.cwd);
+        };
+
+        /** autoCommit: the files a request changed, committed when it is done, with a message the model writes (the request's words otherwise). */
+        const autoCommitTurn=async(snapshot:string,request:string):Promise<void>=>{
+            if(!await inRepository(opts.cwd)){return;}
+            const changed=(await checkpoints.changesSinceId(snapshot))?.map(change=>change.path)??[];
+            const files=await uncommittedOf(opts.cwd,changed);
+            if(!files.length){return;}
+            const diff=await checkpoints.diffSince(snapshot,files)??await filesDiff(opts.cwd,files);
+            renderer.spinner.start('Committing');
+            let message:string|undefined;
+            try{message=cleanCommitMessage(await agent!.complete(commitPrompt(diff),COMMIT_SYSTEM));}
+            catch{/* the request's own words, then */}
+            finally{renderer.spinner.stop();}
+            message??=fallbackMessage(request);
+            const done=await commitFiles(opts.cwd,files,message);
+            if('error' in done){warn(pe.yellow(`  Not committed: ${done.error}`));return;}
+            say(`  ${p.green(SYMBOLS.check)} Committed ${committedText(done.hash,message)}`+p.gray(' · /undo puts the files back; the commit stays'));
+            branch=gitBranch(opts.cwd);
+        };
+
+        /** /coverage [file or report]: the request for tests of a file's uncovered lines, or undefined. */
+        const coverageMenu=async(arg:string):Promise<string|undefined>=>{
+            const isReport=!!arg&&/\.(?:info|dat|json)$/i.test(arg)&&fs.existsSync(path.resolve(opts.cwd,arg));
+            const found=await coverageGaps(opts.cwd,isReport?arg:undefined);
+            if('error' in found){say(p.gray('  '+found.error));return undefined;}
+            if(!found.gaps.length){say(`  ${p.green(SYMBOLS.check)} Every tracked line is covered.`);return undefined;}
+            const named=arg&&!isReport?arg.replace(/\\/g,'/').replace(/^\.\//,''):'';
+            let gap:CoverageGap|undefined=named?found.gaps.find(candidate=>candidate.file===named):undefined;
+            if(named&&!gap){say(p.gray(`  ${named} has no uncovered line in the report (or is not in it).`));return undefined;}
+            gap??=await pick<CoverageGap>({title:'Tests for which file? (the least covered first)',filter:true,maxVisible:12,
+                choices:found.gaps.map(candidate=>({value:candidate,label:candidate.file,hint:gapText(candidate)}))});
+            if(!gap){return undefined;}
+            const request=coverageRequest(opts.cwd,gap);
+            if(typeof request!=='string'){warn(pe.yellow('  '+request.error));return undefined;}
+            return request;
+        };
+
+        /** Suggested next requests (followUps, /next): written after an answer; a new request makes them moot. */
+        const suggestFollowUps=(show:boolean):Promise<string[]>=>{
+            followUps?.controller.abort();
+            const prompt=followUpPrompt(agent!.history);
+            if(!prompt){followUps=undefined;return Promise.resolve([]);}
+            const controller=new AbortController();
+            const list=agent!.complete(prompt,FOLLOW_UP_SYSTEM,controller.signal).then(followUpsFrom,()=>[] as string[]);
+            followUps={controller,list};
+            if(show){void list.then(found=>{
+                if(!found.length||controller.signal.aborted||running){return;}
+                footer.above(fitted(`  ${p.gray('Next:')} ${found.map((item,at)=>`${p.accent(String(at+1))} ${item}`).join(p.gray(' · '))} ${p.gray('· /next to send one')}`)+'\n');
+            });}
+            return list;
+        };
+
         /** /mcp: each configured server, how it is doing, and what to do with it. */
         const mcpMenu=async():Promise<void>=>{
             let configs:ReturnType<typeof loadMcpConfig>;
             try{configs=loadMcpConfig(opts.cwd,opts.mcpConfig);}
             catch(error){warn(pe.red(`  MCP configuration: ${(error as Error).message}`));return;}
             if(!configs.length){
-                say(p.gray('  No MCP servers for this folder. Add one with ')+p.accent('codico mcp add <name> -- <command>')
-                    +p.gray(' (or --url <address> for a remote one), or write .mcp.json.'));
-                return;
+                say(p.gray('  No MCP servers for this folder yet.'));
+                if(!await addFromCatalog()){
+                    say(p.gray('  Add your own with ')+p.accent('codico mcp add <name> -- <command>')+p.gray(' (or an https address for a remote one), or write .mcp.json.'));
+                    return;
+                }
+                try{configs=loadMcpConfig(opts.cwd,opts.mcpConfig);}
+                catch(error){warn(pe.red(`  MCP configuration: ${(error as Error).message}`));return;}
             }
             const refreshTools=():void=>{agent=makeAgent(agent!.history);};
             if(!mcp){
@@ -2070,9 +2639,13 @@ export async function main(argv:string[]):Promise<number> {
                     ...statuses.map(s=>({value:s.name,label:s.name,hint:`${STATE[s.state]} · ${s.state==='connected'?`${s.tools} tool${s.tools===1?'':'s'} · `:''}${truncate(s.target,40)}${s.state==='failed'&&s.error?' · '+truncate(s.error,50):''}`})),
                     ...fresh.map(c=>({value:c.name,label:c.name,hint:`new · not started · ${truncate(c.url??c.command,40)}`})),
                 ];
-                const name=await pick<string>({title:'MCP servers',choices:[...rows,{value:'',label:'Done'}],maxVisible:12,initial:index,
+                const name=await pick<string>({title:'MCP servers',choices:[...rows,{value:'\u0000catalog',label:'Add a server from the catalog…',hint:'known servers, each pinned to a version'},{value:'',label:'Done'}],maxVisible:12,initial:index,
                     footer:'enter for what to do with a server · esc when done'});
                 if(!name){break;}
+                if(name==='\u0000catalog'){
+                    if(await addFromCatalog()){try{configs=loadMcpConfig(opts.cwd,opts.mcpConfig);}catch{/* said when /mcp opens again */}}
+                    continue;
+                }
                 index=Math.max(0,rows.findIndex(r=>r.value===name));
                 const status=statuses.find(s=>s.name===name);
                 const cfg=configs.find(c=>c.name===name);
@@ -2157,7 +2730,7 @@ export async function main(argv:string[]):Promise<number> {
                 ['sandbox',(config.sandbox??'unattended')==='off'?'off':sandboxProblem?`not available: ${sandboxProblem}`:`${(config.sandbox??'unattended')==='always'?'every command':'commands that run without asking'}${config.sandboxNetwork===false?', without network':''}`],
                 ['tokens',`${formatTokens(renderer.totals.promptTokens)} in · ${formatTokens(renderer.totals.completionTokens)} out`],
                 ['web',opts.allowWeb&&web?`on · ${web.describe()}`:'off (/web turns it on)'],['browser',opts.allowBrowser?'on':'off'],['apps',apps.origins.join(', ')||'none running'],['desktop',opts.allowDesktop?'on: other windows, each step asked unless allowed':'off (--allow-desktop)'],
-                ['mcp',mcp?`${mcp.tools.length} tools`:'off'],['verbose',opts.verbose?'on':'off'],
+                ['mcp',mcp?`${mcp.tools.length} tools`:'off'],['acco',accoSummary(config)],['edits',holdEdits?'held, reviewed when each request ends (/edits off)':'written as they come (/edits holds them for review)'],['commits',config.autoCommit?'after each request that changes files (autoCommit)':'when you ask (/commit)'],['verbose',opts.verbose?'on':'off'],
                 ['config',configFile()],
             ];
             stdout.write(rows.map(([k,v])=>`  ${p.gray(k.padEnd(12))}`+wrapStyled(v,Math.max(20,(stdout.columns||80)-15)).join('\n'+' '.repeat(14))).join('\n')+'\n');
@@ -2345,6 +2918,159 @@ export async function main(argv:string[]):Promise<number> {
             team.message(member,text);
             showFlash(`sent to ${member.name}`);
         };
+        /**
+         * /pr create, for this folder or a background task's worktree: what would be published is shown first, then
+         * asked for (a draft, a pull request, or nothing); only then is the branch pushed and the pull request opened.
+         */
+        const openPullRequestFrom=async(cwd:string):Promise<void>=>{
+            renderer.spinner.start('Preparing the pull request');
+            const plan=await planPullRequest(cwd).finally(()=>renderer.spinner.stop());
+            say(`  ${p.bold(`Pull request on ${plan.repo.owner}/${plan.repo.repo}`)}: ${plan.branch} → ${plan.base}`);
+            say(`  ${plan.title}`);
+            say(p.gray(`  ${plan.commits} commit${plan.commits===1?'':'s'}`));
+            for(const line of plan.stat.split('\n')){say(p.gray('  '+line.trim()));}
+            if(plan.uncommitted){say(p.yellow(`  ${plan.uncommitted} uncommitted change${plan.uncommitted===1?' is':'s are'} not part of it: only what is committed is published.`));}
+            // Publishing: the code leaves the machine and people are notified. Asked every time, in every mode.
+            const choice=await pick<'draft'|'ready'|'no'>({
+                title:`Push ${plan.branch} to origin and open the pull request?`,
+                choices:[
+                    {value:'draft',label:'Open it as a draft',hint:'not yet a request for review'},
+                    {value:'ready',label:'Open the pull request',hint:'reviewers are notified'},
+                    {value:'no',label:'Cancel',hint:'nothing is pushed'},
+                ],
+                footer:'enter to choose · esc cancels',
+            });
+            if(choice!=='draft'&&choice!=='ready'){say(p.gray('  Nothing was published.'));return;}
+            renderer.spinner.start('Pushing the branch and opening the pull request');
+            const published=await publishPullRequest(cwd,plan,choice==='draft').finally(()=>renderer.spinner.stop());
+            say(published.existed
+                ?`  ${p.green(SYMBOLS.check)} A pull request for ${plan.branch} was already open: the push went to it. ${hyperlink(published.url,published.url)}`
+                :`  ${p.green(SYMBOLS.check)} Opened ${choice==='draft'?'a draft pull request':'the pull request'}: ${hyperlink(published.url,published.url)}`);
+        };
+
+        /** The repository of this folder, looked up once: the background tasks /jobs lists are this repository's. */
+        let repoHere:string|undefined;
+        let repoLooked=false;
+        const samePath=(a:string,b:string):boolean=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
+        const jobsHere=async():Promise<Job[]>=>{
+            if(!repoLooked){repoHere=await repositoryRoot(opts.cwd);repoLooked=true;}
+            const root=repoHere;
+            return listJobs().filter(job=>job.worktree?!!root&&samePath(path.normalize(job.worktree.repoRoot),path.normalize(root)):samePath(path.normalize(job.cwd),path.normalize(opts.cwd))).slice(0,20);
+        };
+        const JOB_STATUS:Record<JobState['status'],string>={running:'working',waiting:'asks you',done:'done',failed:'failed',ended:'stopped'};
+        const jobMark=(state:JobState):string=>({running:p.accent('●'),waiting:p.yellow('?'),done:p.green(SYMBOLS.check),failed:p.red('✗'),ended:p.gray('·')})[state.status];
+
+        /** /jobs: the background tasks and jobs of this repository, and what to do with one. */
+        const jobsMenu=async():Promise<void>=>{
+            for(;;){
+                const states=(await jobsHere()).map(jobState);
+                if(!states.length){showFlash('no background tasks here: /background <task> starts one');return;}
+                const chosen=await pick<string>({title:'Background tasks',quiet:true,maxVisible:12,footer:'enter for what to do with one · esc when done',
+                    choices:states.map(s=>({value:s.job.id,label:`${jobMark(s)} ${truncate(s.job.task.replace(/\s+/g,' '),50)}`,
+                        hint:[s.job.id,JOB_STATUS[s.status],timeAgo(s.job.started),s.job.worktree?.branch,s.job.merged?'merged':undefined,s.ask?`asks: ${truncate(s.ask.description.split('\n')[0],40)}`:undefined].filter(Boolean).join(' · ')}))});
+                if(!chosen){return;}
+                const found=states.find(s=>s.job.id===chosen);
+                if(!found){return;}
+                const state=jobState(found.job);
+                const working=state.status==='running'||state.status==='waiting';
+                const task=state.job.worktree;
+                type Choice='answer'|'see'|'changes'|'merge'|'pr'|'reply'|'stop'|'discard'|'back';
+                const action=await pick<Choice>({title:`${truncate(state.job.task.split('\n')[0],60)} (${state.job.id})`,choices:[
+                    ...(state.ask?[{value:'answer' as Choice,label:'Answer what it asks',hint:truncate(state.ask.description.split('\n')[0],60)}]:[]),
+                    {value:'see',label:'See what it did',hint:'what it was asked, and answered'},
+                    ...(task?[{value:'changes' as Choice,label:'Review its changes',hint:'since it started, committed or not'}]:[]),
+                    ...(task&&!working?[{value:'merge' as Choice,label:`Merge it into ${branch||'this branch'}`,hint:state.job.merged?'merged already':'its branch, with what it left uncommitted'},
+                        {value:'pr' as Choice,label:'Open a pull request',hint:`push ${task.branch}`}]:[]),
+                    ...(!working&&state.job.flags?[{value:'reply' as Choice,label:'Reply',hint:'it goes on with its conversation'}]:[]),
+                    ...(working?[{value:'stop' as Choice,label:'Stop it'}]:[]),
+                    {value:'discard',label:'Discard it',hint:task?`its worktree and branch ${task.branch} go`:'it is forgotten'},
+                    {value:'back',label:'Back'}]});
+                try{
+                    if(action==='answer'&&state.ask){
+                        const answer=await pick<'yes'|'no'>({title:`${state.job.id} asks: ${truncate(state.ask.description.split('\n')[0],70)}`,
+                            choices:[{value:'yes',label:'Allow'},{value:'no',label:'Deny'}],footer:'enter to choose · esc leaves it waiting'});
+                        if(answer){
+                            answerAsk(state.job.id,state.ask,answer==='yes');
+                            say(answer==='yes'?`  ${p.green(SYMBOLS.check)} Allowed: ${truncate(state.ask.description.split('\n')[0],80)}`:`  ${p.yellow('✗')} Denied: ${truncate(state.ask.description.split('\n')[0],80)}`);
+                        }
+                    }else if(action==='see'){
+                        const lines=state.runs.flatMap((run,i)=>[
+                            ...(i?[{text:''},{text:`❯ ${run.asked}`,style:p.accent}]:[{text:run.asked,style:p.bold}]),
+                            {text:''},...(run.answer||(i===state.runs.length-1&&working?'(working on it)':'(no answer)')).split('\n').map(text=>({text}))]);
+                        openPager(plainText(`${p.accent('●')} ${p.bold(`Background task ${state.job.id}`)} ${p.gray(`· ${JOB_STATUS[state.status]}${task?` · ${task.branch}`:''}`)}`,lines));
+                        await viewClosed;
+                    }else if(action==='changes'){
+                        renderer.spinner.start('Reading its changes');
+                        const changes=await jobChanges(state.job).finally(()=>renderer.spinner.stop());
+                        if(!changes.files){say(p.gray(`  ${state.job.id} has changed nothing yet.`));}
+                        else{openPager(diffView(parseUnified(changes.patch),{paint:p,title:`Background task ${state.job.id} · ${task!.branch}`}));await viewClosed;}
+                    }else if(action==='merge'){
+                        const merged=await mergeJob(state.job);
+                        say(`  ${p.green(SYMBOLS.check)} Merged ${task!.branch} into ${merged.into}: ${merged.files} file${merged.files===1?'':'s'} ${p.gray('· discard it from /jobs once its worktree is no longer needed')}`);
+                        if(sessionSnapshot){void updateSessionStats();}
+                    }else if(action==='pr'){
+                        await openPullRequestFrom(await taskReadyToPublish(state.job));
+                    }else if(action==='reply'){
+                        const text=(await ask(p.gray('  Tell it: ')))?.trim();
+                        if(text){replyToJob(state.job,text);say(`  ${p.green(SYMBOLS.check)} ${state.job.id} goes on with your reply ${p.gray('· /jobs to follow it')}`);}
+                    }else if(action==='stop'){
+                        stopJob(state.job);
+                        say(`  ${p.green(SYMBOLS.check)} Stopped ${state.job.id}`);
+                    }else if(action==='discard'){
+                        const sure=await pick<'yes'|'no'>({title:`Discard ${state.job.id}${task?' and its work':''}?`,footer:'enter to choose · esc keeps it',
+                            choices:[{value:'yes',label:'Discard it',hint:task?`its worktree and branch ${task.branch} are removed`:'it is forgotten'},{value:'no',label:'Keep it'}]});
+                        if(sure==='yes'){await discardJob(state.job);say(`  ${p.green(SYMBOLS.check)} Discarded ${state.job.id}`);}
+                    }
+                }catch(error){renderer.spinner.stop();warn(pe.yellow('  '+(error instanceof GitHubError?githubProblem(error):(error as Error).message)));}
+                if(action!=='back'&&action!==undefined){return;}
+            }
+        };
+
+        /**
+         * The background tasks of this repository, looked at every two seconds: one that asks, ends or fails is said
+         * above the box (and notified, when notifications are on). A finished one is not read again until it runs again.
+         */
+        const jobsSeen=new Map<string,{signature:string;started:string}>();
+        const final=(status:JobState['status']):boolean=>status==='done'||status==='failed'||status==='ended';
+        const lookAtJobs=async():Promise<void>=>{
+            for(const job of await jobsHere()){
+                const seen=jobsSeen.get(job.id);
+                if(seen&&seen.started===job.started&&final(seen.signature.split(':')[0] as JobState['status'])){continue;}
+                const state=jobState(job);
+                const signature=`${state.status}:${state.ask?.seq??''}`;
+                jobsSeen.set(job.id,{signature,started:job.started});
+                // A task seen for the first time (one that was there when the chat opened): what it is now is no news.
+                // Those /background starts are known from their start, so their end is said.
+                if(!seen||seen.signature===signature){continue;}
+                const what=truncate(job.task.split('\n')[0].replace(/\s+/g,' '),50);
+                const line=state.status==='waiting'&&state.ask?`  ${p.yellow('?')} Background task ${p.bold(job.id)} asks: ${truncate(state.ask.description.split('\n')[0],80)} ${p.gray('· /jobs to answer')}`
+                    :state.status==='done'?`  ${p.green(SYMBOLS.check)} Background task ${p.bold(job.id)} is done: ${what} ${p.gray(`· /jobs to see it${job.worktree?', review and merge its work':''}`)}`
+                    :final(state.status)?`  ${p.red('✗')} Background task ${p.bold(job.id)} ${state.status==='failed'?'failed':'stopped'}: ${what} ${p.gray('· /jobs')}`:undefined;
+                if(!line){continue;}
+                footer.above(fitted(line)+'\n');
+                notify(`Codico: a background task ${state.status==='waiting'?'asks you':state.status==='done'?'is done':'failed'}`,state.ask?.description.split('\n')[0]??what);
+            }
+        };
+        // Never awaited here: the chat does not wait for git or the disk before it reads what is typed.
+        let watchingJobs:NodeJS.Timeout|undefined;
+        if(interactive){
+            watchingJobs=setInterval(()=>{void lookAtJobs().catch(()=>undefined);},2000);
+            watchingJobs.unref();
+        }
+        // Once a day at most: installed marketplace packages that have a newer version (never waited for).
+        let lookingForUpdates:NodeJS.Timeout|undefined;
+        if(interactive){
+            lookingForUpdates=setTimeout(()=>{void dailyUpdates(opts.cwd).then(found=>{
+                if(found.length){footer.above(fitted(`  ${p.yellow('↑')} Marketplace updates: ${found.map(u=>`${u.id} ${u.from} → ${u.to}`).join(', ')} ${p.gray('· /marketplace')}`)+'\n');}
+            },()=>undefined);},5000);
+            lookingForUpdates.unref();
+        }
+        let freshenIndex:NodeJS.Timeout|undefined;
+        if(interactive){
+            freshenIndex=setTimeout(keepIndexFresh,3000);
+            freshenIndex.unref();
+        }
+
         /** /agents and ctrl+g: the agents, and what to do with one. */
         const agentsMenu=async():Promise<void>=>{
             let index=0;
@@ -2513,6 +3239,10 @@ export async function main(argv:string[]):Promise<number> {
             tokenBudget:config.tokenBudget??'none',agentTokenBudget:config.agentTokenBudget??'none',costBudget:config.costBudget===undefined?'none':`$${config.costBudget}`,
             explorerModel:config.explorerModel??'the main model',developerModel:config.developerModel??'the main model',testerModel:config.testerModel??'the main model',
             reviewerModel:config.reviewerModel??'the main model',writerModel:config.writerModel??'the main model',summaryModel:config.summaryModel??'the main model',accent:config.accent??'the theme\'s',
+            marketplaceRegistry:config.marketplaceRegistry??'Codico\'s',
+            embeddingModel:config.embeddingModel??'one Ollama has',
+            acco:!!config.acco,accoUrl:config.accoUrl??ACCO_URL,accoTimeoutMs:config.accoTimeoutMs??ACCO_TIMEOUT_MS,
+            autoCommit:!!config.autoCommit,followUps:!!config.followUps,showReasoning:!!config.showReasoning,
         }[name]);
         /** Change one setting, from now on and for later sessions. */
         const changeSetting=async(name:Setting):Promise<void>=>{
@@ -2521,8 +3251,8 @@ export async function main(argv:string[]):Promise<number> {
             if(name==='planModel'){await chooseModel('Which model should write plans?',true,'plan');return;}
             if(name==='theme'){await chooseTheme('');return;}
             if(name==='layout'){await chooseLayout('');return;}
-            if(/Model$/.test(name)||name==='fallback'){await modelsMenu();return;}
-            const options={effort:['low','medium','high'],links:['vscode','file','off'],team:['ask','auto'],verbose:['true','false'],notify:['true','false'],mouse:['true','false'],sandbox:['unattended','always','off'],sandboxNetwork:['true','false'],languageServers:['ask','auto','off'],autoReview:['on','off'],webSearch:['auto','duckduckgo','brave','searxng']}[name as string];
+            if((/Model$/.test(name)&&name!=='embeddingModel')||name==='fallback'){await modelsMenu();return;}
+            const options={effort:['low','medium','high'],links:['vscode','file','off'],team:['ask','auto'],verbose:['true','false'],notify:['true','false'],mouse:['true','false'],sandbox:['unattended','always','off'],sandboxNetwork:['true','false'],acco:['true','false'],autoCommit:['true','false'],followUps:['true','false'],showReasoning:['true','false'],languageServers:['ask','auto','off'],autoReview:['on','off'],webSearch:['auto','duckduckgo','brave','searxng']}[name as string];
             const typed=options?await pick({title:name,quiet:true,footer:'enter to choose · esc leaves it',
                     choices:[...options.map(value=>({value,label:value,current:value===settingNow(name)})),{value:'default',label:'the usual one'}]})
                 :(await ask(p.gray(`  ${name} (now ${truncate(settingNow(name),40)}; empty leaves it, "default" is the usual one): `)))?.trim();
@@ -2538,6 +3268,7 @@ export async function main(argv:string[]):Promise<number> {
             else if(name==='mouse'&&footer.isWide){footer.setWide(false);footer.setWide(true);}
             else if(name==='panelWidth'){setPanelShare(config.panelWidth);footer.relayout();}
             else if(name==='accent'){setAccent(config.accent);}
+            else if(name==='showReasoning'){renderer.showReasoning=config.showReasoning===true;}
             agent=makeAgent(agent!.history);
         };
         /** /settings: all of them with their values, or the one that is named. */
@@ -2647,7 +3378,8 @@ export async function main(argv:string[]):Promise<number> {
         };
         footer.status=(brief:boolean):string=>{
             const mode=modeOf(opts);
-            const tag=mode==='auto'?p.yellow('⏵⏵ auto mode'):mode==='plan'?p.cyan('⏸ plan mode'):p.gray(MODE_TAG[mode]+' mode');
+            const tag=(mode==='auto'?p.yellow('⏵⏵ auto mode'):mode==='plan'?p.cyan('⏸ plan mode'):p.gray(MODE_TAG[mode]+' mode'))
+                +(holdEdits&&mode!=='ask'&&mode!=='plan'?p.accent(' · edits held for review'):'');
             if(flash){return `  ${tag} ${p.gray('·')} ${flash}`;}
             const hint=lineReader?lineHint
                 :approving?brief?'enter approve · esc deny':approvalHint
@@ -2989,6 +3721,55 @@ export async function main(argv:string[]):Promise<number> {
                 else{say(`  ${p.green(SYMBOLS.check)} Web off: Codico cannot search or read pages.`);}
                 continue;
             }
+            if(command==='/pr'){
+                // GitHub, at the person's word: what comes from there joins the conversation as quoted outside text.
+                const action=restWords[0]??'show';
+                if(!['show','create','comments'].includes(action)||restWords.length>1){say(p.yellow('  /pr shares this branch\'s pull request with your next message; /pr create opens one; /pr comments works through its review comments.'));continue;}
+                if(action==='comments'&&opts.permissions==='read'){warn(pe.yellow(`  /pr comments changes the code: switch to Agent first (${keymap.shown('mode')||'/mode'})`));continue;}
+                let task='';
+                try{
+                    if(action==='show'){
+                        renderer.spinner.start('Reading the pull request');
+                        const found=await pullRequestContext(opts.cwd);
+                        renderer.spinner.stop();
+                        if(!found){say(p.gray('  No open pull request for this branch. /pr create opens one.'));continue;}
+                        const {summary}=found;
+                        shellContext=(shellContext?shellContext+'\n\n':'')+found.text;
+                        nextFromOutside=true;
+                        say(`  ${p.green(SYMBOLS.check)} Pull request #${summary.number} · ${summary.title} ${p.gray(`· ${summary.state} · ${summary.files.length} file${summary.files.length===1?'':'s'} · will be shared with your next message`)}`);
+                        say(p.gray(`    ${hyperlink(summary.url,summary.url)}`));
+                    }else if(action==='create'){
+                        await openPullRequestFrom(opts.cwd);
+                    }else{
+                        renderer.spinner.start('Reading the review comments');
+                        const found=await reviewCommentsTask(opts.cwd);
+                        renderer.spinner.stop();
+                        if(!found){say(p.gray('  No open pull request for this branch.'));continue;}
+                        if(!found.count){say(p.gray(`  Pull request #${found.pr.number} has no open review comments.`));continue;}
+                        say(`  ${p.green(SYMBOLS.check)} Pull request #${found.pr.number}: ${found.count} open review comment${found.count===1?'':'s'} ${p.gray('· Codico works through them; nothing is posted to GitHub')}`);
+                        task=found.task;
+                    }
+                }catch(error){renderer.spinner.stop();warn(pe.yellow('  '+githubProblem(error)));continue;}
+                if(task){
+                    nextFromOutside=true;
+                    await converse(await run(task));
+                }
+                continue;
+            }
+            if(command==='/github'){
+                try{
+                    renderer.spinner.start('Searching GitHub');
+                    const found=await searchGitHub(rest,opts.cwd);
+                    renderer.spinner.stop();
+                    if(!found.issues&&!found.repositories){say(p.gray(`  Nothing found on GitHub${found.scope?` in ${found.scope}`:''}${rest?` for "${truncate(rest,40)}"`:''}.`));continue;}
+                    shellContext=(shellContext?shellContext+'\n\n':'')+found.text;
+                    nextFromOutside=true;
+                    const counts=[found.issues?`${found.issues} issue${found.issues===1?'':'s'} or pull request${found.issues===1?'':'s'}`:'',found.repositories?`${found.repositories} repositor${found.repositories===1?'y':'ies'}`:''].filter(Boolean).join(' and ');
+                    say(`  ${p.green(SYMBOLS.check)} GitHub${found.scope?` · ${found.scope}`:''}: ${counts} ${p.gray('· will be shared with your next message')}`);
+                    for(const line of found.shown){say(p.gray(`    ${truncate(line,100)}`));}
+                }catch(error){renderer.spinner.stop();warn(pe.yellow('  '+githubProblem(error)));}
+                continue;
+            }
             if(command==='/verbose'){opts.verbose=!opts.verbose;renderer.verbose=opts.verbose;stdout.write(`  Verbose tool output ${opts.verbose?'on':'off'}\n`);continue;}
             if(command==='/cost'){
                 const cost=usage.costUsd?`$${usage.costUsd.toFixed(4)}`:opts.model.startsWith('ollama/')?'$0 (runs on this computer)':'cost not reported by this provider';
@@ -3292,6 +4073,65 @@ export async function main(argv:string[]):Promise<number> {
                 await mcpMenu();
                 continue;
             }
+            if(command==='/marketplace'){
+                await marketplaceMenu(rest);
+                continue;
+            }
+            if(command==='/index'){
+                await indexMenu(rest);
+                continue;
+            }
+            if(command==='/commit'){
+                await commitMenu(rest);
+                continue;
+            }
+            if(command==='/coverage'){
+                const request=await coverageMenu(rest.trim());
+                if(request){if(opts.plan){await planFlow(request);}else{await converse(await run(request));}}
+                continue;
+            }
+            if(command==='/edits'){
+                if(rest&&rest!=='on'&&rest!=='off'){say(p.gray('  /edits on holds Codico\'s changes for review; /edits off writes them as they come.'));continue;}
+                holdEdits=rest==='on'?true:rest==='off'?false:!holdEdits;
+                agent=makeAgent(agent!.history);
+                say(holdEdits?`  ${p.green(SYMBOLS.check)} Edits mode: Codico's changes are held, and you review them when each request ends: all, change by change, or none.`+p.gray(' Commands still see the files as they are on disk. /edits off writes them as they come.')
+                    :p.gray('  Edits mode off: changes are written as they come, asking first as your mode says.'));
+                continue;
+            }
+            if(command==='/next'){
+                let found=followUps&&!followUps.controller.signal.aborted?await followUps.list:[];
+                if(!found.length){
+                    renderer.spinner.start('Thinking of what to ask next');
+                    try{found=await suggestFollowUps(false);}finally{renderer.spinner.stop();}
+                }
+                if(!found.length){say(p.gray('  No suggestion: there is not enough conversation yet, or the model gave none.'));continue;}
+                const chosen=await pick<string>({title:'What next?',choices:found.map(item=>({value:item,label:item})),footer:'enter sends it · esc to type your own'});
+                if(!chosen){continue;}
+                pendingTyped=chosen;
+                if(opts.plan){await planFlow(chosen);}else{await converse(await run(chosen));}
+                continue;
+            }
+            if(command==='/reasoning'){
+                const kept=renderer.reasonings;
+                if(!kept.length){say(p.gray('  No reasoning in this session yet: not every model reasons, or says how.'));continue;}
+                const shown=rest==='all'?kept:[kept[kept.length-1]];
+                openPager(plainText(rest==='all'?'The model\'s reasoning in this session':'The model\'s reasoning in the last request',shown.flatMap(entry=>[
+                    ...(shown.length>1?[{text:`── ${new Date(entry.at).toLocaleTimeString()} ──`,style:p.accent}]:[]),
+                    ...entry.text.split('\n').map(line=>({text:line}))])));
+                continue;
+            }
+            if(command==='/duplicate'){
+                if(!store||!session){say(p.gray('  This conversation is not saved (--no-session): there is nothing to copy.'));continue;}
+                if(!agent!.history.length){say(p.gray('  Nothing to copy yet: this conversation is empty.'));continue;}
+                await endTeam();
+                persist();
+                const original=session;
+                let copy:SavedSession;
+                try{copy=store.duplicate(original.id);}catch(error){warn(pe.red(`  The copy failed: ${(error as Error).message}`));continue;}
+                session=copy;
+                say(`  ${p.green(SYMBOLS.check)} Now in a copy of this conversation, ${p.bold(copy.id.slice(0,8))} "${truncate(copy.title??'',60)}".`+p.gray(` The original stays as it was: /resume ${original.id.slice(0,8)} goes back to it.`));
+                continue;
+            }
             if(command==='/new'){
                 await endTeam();
                 persist();
@@ -3411,6 +4251,52 @@ export async function main(argv:string[]):Promise<number> {
                 continue;
             }
             if(command==='/agents'){await agentsMenu();continue;}
+            if(command==='/jobs'){await jobsMenu();continue;}
+            if(command==='/repos'){
+                // The repositories a team works across: this one, codico.repositories of .vscode/settings.json, and those added here.
+                const [action,...words]=restWords;
+                const value=words.join(' ').trim();
+                const added=workspaceSettings(opts.cwd).repositories??[];
+                if(action==='add'&&value){
+                    const root=await repositoryRoot(path.resolve(opts.cwd,value.replace(/^~(?=$|[\\/])/,os.homedir())));
+                    if(!root){warn(pe.yellow(`  ${value} is not in a git repository.`));continue;}
+                    updateWorkspaceSettings(opts.cwd,{repositories:[...added.filter(entry=>path.resolve(entry)!==path.resolve(root)),root]});
+                }else if(action==='remove'&&value){
+                    const named=teamRepos.find(repo=>repo.name===value.toLowerCase());
+                    const target=path.resolve(named?.root??path.resolve(opts.cwd,value));
+                    const kept=added.filter(entry=>path.resolve(entry)!==target);
+                    if(kept.length===added.length){warn(pe.yellow(`  ${value} was not added with /repos${named?' (codico.repositories in .vscode/settings.json lists it)':''}.`));continue;}
+                    updateWorkspaceSettings(opts.cwd,{repositories:kept});
+                }else if(action){warn(pe.yellow('  /repos lists the repositories a team works across; /repos add <folder> adds one, /repos remove <name> takes it out.'));continue;}
+                await lookUpRepositories().catch(()=>undefined);
+                if(teamRepos.length<2){say(p.gray(`  A team works in ${teamRepos.length?'this repository':'this folder'} only. /repos add ../sdk lets it work across another one too.`));continue;}
+                const info=describeRepositories(teamRepos);
+                const order=dependencyOrder(info);
+                say(`  ${p.bold('A team works across')} ${teamRepos.length} repositories ${p.gray('· /team <task> leads one')}`);
+                for(const repo of teamRepos){say(`    ${p.accent(repo.name.padEnd(16))} ${p.gray(tildify(repo.root))}`);}
+                say(p.gray(`  In dependency order: ${order.order.join(' → ')}${order.edges.length?` (${order.edges.map(edge=>`${edge.from} uses ${edge.via}`).join('; ')})`:''}`));
+                continue;
+            }
+            if(command==='/background'){
+                if(!rest){warn(pe.yellow('  Usage: /background <task> · Codico works on it in a git worktree and branch of its own while you go on here'));continue;}
+                const noSandbox=await sandboxMissing();
+                const mode=await pick<'commands'|'auto'|'all'>({title:'What may it do without asking you?',footer:'enter to choose · esc cancels',choices:[
+                    {value:'commands',label:'Edit files; ask before commands',hint:'recommended · its questions come to /jobs'},
+                    {value:'auto',label:'Edit and run commands without asking',hint:noSandbox?'with your account\'s rights: no sandbox here':'commands in the sandbox'},
+                    {value:'all',label:'Ask before everything',hint:'its questions come to /jobs'},
+                ]});
+                if(!mode){continue;}
+                // Its own run of Codico, with this session's model, in a worktree and branch made here.
+                const flags=['--model',currentModel(),...(opts.effortExplicit?['--effort',opts.effort]:[]),...(opts.ollamaUrlExplicit?['--ollama-url',opts.ollamaUrl]:[]),
+                    ...(mode==='auto'?['--auto']:['--allow-edits','--allow-commands']),...(opts.allowWeb?['--allow-web']:[]),...(opts.allowHooks?['--allow-hooks']:[])];
+                renderer.spinner.start('Making its worktree');
+                const started=await startTask({task:rest,cwd:opts.cwd,args:['agent',...flags],flags,input:rest,asks:mode==='auto'?undefined:mode}).finally(()=>renderer.spinner.stop());
+                if('error' in started){warn(pe.yellow('  '+started.error));continue;}
+                jobsSeen.set(started.job.id,{signature:'running:',started:started.job.started});
+                say(`  ${p.green(SYMBOLS.check)} Background task ${p.bold(started.job.id)} started on ${started.job.worktree!.branch} ${p.gray('· it works in a worktree of its own, your files here stay as they are · /jobs to follow it')}`);
+                if(started.uncommitted){say(p.yellow(`  ${started.uncommitted} uncommitted change${started.uncommitted===1?' is':'s are'} not part of it: it starts from the last commit.`));}
+                continue;
+            }
             if(command==='/models'){await modelsMenu();continue;}
             if(command==='/plan'||command==='/review'){
                 if(!rest){warn(pe.yellow(`  Usage: ${command} <task>`+(command==='/plan'?' · /plan run [file] carries out a saved plan':'')));continue;}
@@ -3431,6 +4317,11 @@ export async function main(argv:string[]):Promise<number> {
             if(opts.plan){await planFlow(prompt);continue;}
             await converse(await run(prompt));
         }
+        if(watchingJobs){clearInterval(watchingJobs);}
+        if(lookingForUpdates){clearTimeout(lookingForUpdates);}
+        if(freshenIndex){clearTimeout(freshenIndex);}
+        chatOver=true;
+        await stopQuietIndexing();
         await endTeam();
         releaseTerminal();
         stdout.write(p.gray(session?`\n  Session saved · resume with: codico --continue\n`:'\n'));
@@ -3451,6 +4342,7 @@ export async function main(argv:string[]):Promise<number> {
         await browser?.close();
         desktop?.stopAll();
         apps.stop();
+        await debugging.stop();
         terminal.close();
     }
 }

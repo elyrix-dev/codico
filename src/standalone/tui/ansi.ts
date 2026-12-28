@@ -254,5 +254,5 @@ export function sanitize(text: string): string {
 }
 
 export const SYMBOLS = process.platform === 'win32' && !process.env.WT_SESSION && !process.env.TERM_PROGRAM
-    ? { dot: '*', branch: '`-', check: 'v', cross: 'x', arrow: '>', bar: '|', spinner: ['-', '\\', '|', '/'], prompt: '>', folded: '+', open: '-', here: '>', star: '*', gap: '...' }
-    : { dot: '●', branch: '⎿', check: '✓', cross: '✗', arrow: '›', bar: '│', spinner: ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'], prompt: '❯', folded: '▸', open: '▾', here: '▌', star: '★', gap: '⋯' };
+    ? { dot: '*', branch: '`-', check: 'v', cross: 'x', arrow: '>', bar: '|', spinner: ['-', '\\', '|', '/'], prompt: '>', folded: '+', open: '-', here: '>', star: '*', gap: '...', thought: '~' }
+    : { dot: '●', branch: '⎿', check: '✓', cross: '✗', arrow: '›', bar: '│', spinner: ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'], prompt: '❯', folded: '▸', open: '▾', here: '▌', star: '★', gap: '⋯', thought: '✻' };

@@ -92,6 +92,11 @@ In Agent mode, press `a` on a command to always allow it in this folder, such as
 | `/undo` or `/rewind` | go back |
 | `/timeline` | see each request's steps in time, and go back to one |
 | `/web` | let Codico search the web and read docs (free: DuckDuckGo, or your own SearXNG) |
+| `/pr` | share your branch's pull request; `/pr create` opens one, `/pr comments` works through its review |
+| `/background` | hand a task to Codico on a branch of its own and keep working; `/jobs` to review and merge its work |
+| `/edits` | hold Codico's changes and review them when the request ends: all, change by change, or none |
+| `/commit` | commit what the conversation changed, with a message the model writes (`autoCommit` does it after each request) |
+| `/coverage` | ask for tests of the lines no test runs, from your coverage report |
 | `/effort` | set how hard the model thinks |
 | `/resume` | open an earlier conversation |
 | `/` or `?` | see every command or shortcut |
@@ -109,9 +114,12 @@ git diff | codico "Review these changes"
 codico agent "Summarise src/" --json
 codico agent "Fix the failing tests" --worktree --auto --timeout 900
 codico schedule add "0 9 * * 1-5" "Summarise yesterday's commits"
+codico automate --allow-commands --publish   # GitHub issues labelled "codico" become draft pull requests
 ```
 
 `codico agent` runs one task and exits. Where nobody can approve, changes are refused unless you pass `--auto`, or `--allow-edits` or `--allow-commands` with `--yes`. `--worktree` keeps your checkout as it is. Scheduled tasks run while `codico schedule run` is running.
+
+`codico automate` turns labelled GitHub issues and CI failures into draft pull requests, each worked on in a branch of its own, and goes back to them when CI fails or a reviewer asks for changes. `codico automate workflow --model <id>` writes the GitHub Actions workflow that runs it on GitHub's own events.
 
 In CI, give the key as an environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `CEREBRAS_API_KEY` or `OPENROUTER_API_KEY`.
 
@@ -122,7 +130,12 @@ In CI, give the key as an environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API
 - **Instructions and rules:** write `AGENTS.md`, or add files to `.codico/rules/` that can apply to some paths only.
 - **MCP servers:** add local or remote ones with `codico mcp add`, then manage and sign in from `/mcp`.
 - **Skills and agents:** install skills with `codico skill add owner/repo`, or write your own in `.codico/skills` and `.codico/agents`.
+- **Marketplace:** `codico marketplace` (or `/marketplace` in the chat) installs community skills, agents, MCP servers and hooks into the project, each after a review of what it adds and a security scan. `codico package check` gets your own package ready for the registry.
 - **Web and browser:** turn them on with `--allow-web` and `--allow-browser` (which needs Chrome or Chromium).
+- **Debugger:** with commands allowed, Codico runs your program or `npm test` under the debugger and stops where it fails, with the call stack and the variables. Node needs nothing more; Python needs `debugpy`.
+- **Search by meaning:** `codico index` (or `/index`) embeds the project with a model on your computer (`ollama pull nomic-embed-text`) or a provider's. Codico's code search then also finds code by what it does, not only by its words.
+- **Smaller requests:** with [ACCO](https://github.com/elyrix-dev/ai-coding-context-optimizer) 1.24 running (`acco sdk-serve .`), `codico config set acco true` sends each request to OpenRouter or to your own key's provider through it first. It shortens large tool results and tool definitions, and `/status` shows the tokens saved. If ACCO does not answer, requests go out as they are.
+- **GitHub:** `/pr create` opens a pull request for your branch, `/pr comments` works through its review comments, and `/github <words>` searches the repository's issues. Save a token with `codico auth set github <token>`, or sign in to the GitHub CLI.
 
 ## Node.js SDK
 
@@ -178,7 +191,7 @@ The SDK reads API keys from the environment, not the ones saved with `codico aut
 
 ## Troubleshooting
 
-- **PowerShell says "running scripts is disabled on this system":** delete `%APPDATA%\npm\codico.ps1`, so PowerShell uses `codico.cmd` instead.
+- **PowerShell says "running scripts is disabled on this system"** (for `npm` or `codico`): run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. Windows PowerShell runs no scripts by default, and `npm` and `codico` start through one (`npm.ps1`, `codico.ps1`). This allows scripts on your computer; scripts downloaded from the internet still need a signature. To leave the setting alone, type `npm.cmd` and `codico.cmd` instead.
 - **A model doesn't answer:** run `codico doctor`. It checks the model, keys, git and search tools.
 - **Something else:** [open an issue](https://github.com/elyrix-dev/codico/issues).
 

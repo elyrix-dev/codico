@@ -173,23 +173,30 @@ export class ProjectCopy {
      * Bring the agent's changes into the project: all of them, or none when some cannot be merged with what
      * changed there meanwhile. `allowed` throws for a file that must not be written.
      */
-    bringIn(allowed: (file: string) => unknown): Promise<{ files: string[]; refused: string[] } | { conflicts: string[] }> { return this.inTurn(() => this.bringInNow(allowed)); }
-    private async bringInNow(allowed: (file: string) => unknown): Promise<{ files: string[]; refused: string[] } | { conflicts: string[] }> {
+    bringIn(allowed: (file: string) => unknown): Promise<{ files: string[]; refused: string[] } | { conflicts: string[] }> { return this.inTurn(() => this.mergeInto(this.project, allowed, true)); }
+
+    /**
+     * The agent's changes merged into another folder in the same way, all or none: an integration of several
+     * repositories, or a branch to publish. The project, and what counts as brought in, stay as they are.
+     */
+    bringInto(target: string, allowed: (file: string) => unknown): Promise<{ files: string[]; refused: string[] } | { conflicts: string[] }> { return this.inTurn(() => this.mergeInto(target, allowed, false)); }
+
+    private async mergeInto(target: string, allowed: (file: string) => unknown, settle: boolean): Promise<{ files: string[]; refused: string[] } | { conflicts: string[] }> {
         const ready: { file: string; merged: Exclude<Merged, string> }[] = [];
         const conflicts: string[] = [];
         const files: string[] = [];
         const refused: string[] = [];
         for (const { path: file } of await this.changed()) {
             try { allowed(file); } catch { refused.push(file); continue; }
-            const merged = await this.merge(file, this.base, this.project, this.folder);
+            const merged = await this.merge(file, this.base, target, this.folder);
             if (merged === 'conflict') { conflicts.push(file); continue; }
             files.push(file);
             if (merged !== 'same') { ready.push({ file, merged }); }
         }
         if (conflicts.length) { return { conflicts }; }
-        for (const { file, merged } of ready) { this.write(this.project, file, merged); }
-        // What comes next is measured from here: the agent may go on.
-        await this.startFrom(await this.commit() ?? this.base);
+        for (const { file, merged } of ready) { this.write(target, file, merged); }
+        // In the project: what comes next is measured from here, and the agent may go on.
+        if (settle) { await this.startFrom(await this.commit() ?? this.base); }
         return { files, refused };
     }
 

@@ -22,6 +22,8 @@ const STATUS_LABELS: Record<string, string> = {
 };
 /** Characters of the model's thinking shown on the spinner line: it stays within 80 columns. */
 const THOUGHT_CHARS = 40;
+/** A request's reasoning is kept up to this many characters (/reasoning). */
+const MAX_REASONING_CHARS = 400_000;
 import { MarkdownStream, wrap } from './markdown';
 
 interface Out { write(text: string): unknown; isTTY?: boolean; columns?: number }
@@ -220,6 +222,18 @@ export class TranscriptRenderer {
     private streamed = false;
     /** The end of what the model is thinking in the current request, for the spinner line. */
     private thought = '';
+    /** The model's reasoning in the current request, whole (the spinner line shows its last words). */
+    private reasoningNow = '';
+    /** How much of it is in the transcript already (showReasoning). */
+    private reasoningShown = 0;
+    /** A step happened since the model last reasoned: what it reasons next starts a new paragraph. */
+    private reasoningBreak = false;
+    /** Each request's reasoning, oldest first (the last 50): /reasoning shows them. */
+    readonly reasonings: Array<{ at: number; text: string }> = [];
+    /** Print the reasoning in the transcript, dimmed, before what follows it (codico config set showReasoning true). */
+    showReasoning = false;
+    /** How to see a request's reasoning (the chat's /reasoning), named on its summary line; none outside a chat. */
+    reasoningHint = '';
     /** Argument of the running tool call, to name the file in a short result. */
     private toolArg = '';
     /** The last tool call started: a result for another one (tools run together) names its tool. */
@@ -272,8 +286,24 @@ export class TranscriptRenderer {
         this.todoShown = false;
         this.turn = { tools: 0, failed: 0, promptTokens: 0, completionTokens: 0, started: Date.now() };
         this.streamed = false;
+        this.reasoningNow = '';
+        this.reasoningShown = 0;
+        this.reasoningBreak = false;
         this.spinner.detail = '';
         this.spinner.start('Thinking');
+    }
+
+    /** showReasoning: what the model reasoned since it was last shown, dimmed, before what follows it. */
+    private flushReasoning(): void {
+        this.reasoningBreak = true;
+        if (!this.showReasoning || this.reasoningNow.length <= this.reasoningShown) { return; }
+        const text = sanitize(this.reasoningNow.slice(this.reasoningShown)).trim();
+        this.reasoningShown = this.reasoningNow.length;
+        if (!text) { return; }
+        this.spinner.stop();
+        const width = Math.max(20, terminalWidth(this.err) - 4);
+        const lines = text.split('\n').flatMap(line => line.trim() ? wrap(line, width) : ['']);
+        this.err.write(lines.map((line, at) => this.paint.gray(`${at === 0 ? `  ${SYMBOLS.thought} ` : '    '}${line}`.trimEnd())).join('\n') + '\n');
     }
 
     private stream(): MarkdownStream {
@@ -316,9 +346,18 @@ export class TranscriptRenderer {
                 if (last) { this.spinner.setLabel(`Running: ${stripAnsi(last).trim()}`); }
                 break;
             }
-            case 'thinking':
-                this.spinner.setLabel(STATUS_LABELS[event.text ?? ''] ?? this.thinkingLabel(event.text ?? ''));
+            case 'thinking': {
+                const status = STATUS_LABELS[event.text ?? ''];
+                if (status) { this.spinner.setLabel(status); break; }
+                const text = event.text ?? '';
+                if (text && this.reasoningNow.length < MAX_REASONING_CHARS) {
+                    if (this.reasoningBreak && this.reasoningNow && !this.reasoningNow.endsWith('\n\n')) { this.reasoningNow += '\n\n'; }
+                    this.reasoningNow += text;
+                }
+                if (text) { this.reasoningBreak = false; }
+                this.spinner.setLabel(this.thinkingLabel(text));
                 break;
+            }
             case 'verification':
                 this.verification = event.report?.status;
                 if (!event.ok) { break; } // A limitation is already part of the final answer.
@@ -383,6 +422,7 @@ export class TranscriptRenderer {
             case 'delta': {
                 if (!event.text) { break; }
                 this.thought = '';
+                this.flushReasoning();
                 this.spinner.stop();
                 if (!this.markdown) { this.out.write('\n'); }
                 this.stream().push(event.text);
@@ -390,6 +430,7 @@ export class TranscriptRenderer {
                 break;
             }
             case 'text': {
+                this.flushReasoning();
                 this.spinner.stop();
                 if (!this.streamed && event.text) {
                     this.out.write('\n');
@@ -401,6 +442,7 @@ export class TranscriptRenderer {
             }
             case 'toolStart': {
                 this.thought = '';
+                this.flushReasoning();
                 this.spinner.stop();
                 this.closeStream();
                 this.streamed = false;
@@ -494,8 +536,14 @@ export class TranscriptRenderer {
 
     /** `asks`: the reply ends with a question to the person. */
     endTurn(outcome: 'done' | 'stopped' | 'failed', message?: string, hint?: string, asks = false): void {
+        this.flushReasoning();
         this.spinner.stop();
         this.closeStream();
+        const reasoned = this.reasoningNow.trim();
+        if (reasoned) {
+            this.reasonings.push({ at: Date.now(), text: reasoned });
+            if (this.reasonings.length > 50) { this.reasonings.shift(); }
+        }
         this.totals.promptTokens += this.turn.promptTokens;
         this.totals.completionTokens += this.turn.completionTokens;
         this.totals.turns++;
@@ -507,6 +555,7 @@ export class TranscriptRenderer {
             parts.push(`${formatTokens(this.turn.promptTokens)} in · ${formatTokens(this.turn.completionTokens)} out`);
         }
         if (this.turn.costUsd) { parts.push(`$${this.turn.costUsd < 0.01 ? this.turn.costUsd.toFixed(4) : this.turn.costUsd.toFixed(2)}`); }
+        if (reasoned && !this.showReasoning && this.reasoningHint) { parts.push(`its reasoning: ${this.reasoningHint}`); }
         if (outcome === 'failed' && message) {
             this.err.write(`\n${p.red(SYMBOLS.cross)} ${p.bold(sanitize(message))}\n`);
             if (hint) { for (const line of wrap(sanitize(hint), terminalWidth(this.err) - 3)) { this.err.write(`  ${p.gray(line)}\n`); } }

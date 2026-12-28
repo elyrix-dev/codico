@@ -172,67 +172,19 @@ function render(event) {
   }
 }
 
-/** `codico package check` and `codico registry verify`: no editor needed. */
-async function packageTools(argv) {
-  const json = argv.includes('--json');
-  const words = argv.filter(a => a !== '--json');
-  let tools;
-  try { tools = require(path.join(EXTENSION_ROOT, 'dist', 'package-tools.js')); } catch { process.stderr.write('codico: the package tools are missing (dist/package-tools.js); run "npm run compile".\n'); return EXIT.failed; }
-  const mark = { danger: '⛔', warning: '⚠', info: '·' };
-  if (words[0] === 'package' && words[1] === 'check') {
-    const dir = path.resolve(words[2] || '.');
-    const result = tools.checkPackage(dir);
-    if (json) { process.stdout.write(JSON.stringify(result, null, 2) + '\n'); }
-    else {
-      for (const p of result.problems) { process.stderr.write(`✗ ${p}\n`); }
-      for (const w of result.warnings) { process.stderr.write(`⚠ ${w}\n`); }
-      if (result.scan) {
-        process.stderr.write(`\nScan: ${{ high: 'HIGH RISK', medium: 'things to check', low: 'nothing found' }[result.scan.risk]}\n`);
-        for (const f of result.scan.findings) { process.stderr.write(`  ${mark[f.severity]} ${f.file}${f.line ? ':' + f.line : ''} — ${f.text}\n`); }
-      }
-      if (result.entry) { process.stderr.write('\nRegistry entry (add it to index.json in a pull request to the registry):\n'); process.stdout.write(JSON.stringify(result.entry, null, 2) + '\n'); }
-    }
-    return result.problems.length ? EXIT.failed : result.scan && result.scan.risk === 'high' ? EXIT.denied : 0;
-  }
-  if (words[0] === 'registry' && words[1] === 'verify' && words[2]) {
-    const download = (url) => new Promise((resolve, reject) => {
-      const get = (u, hops) => require(u.startsWith('https:') ? 'node:https' : 'node:http').get(u, { headers: { 'User-Agent': 'Codico' } }, res => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops > 0) { res.resume(); get(new URL(res.headers.location, u).toString(), hops - 1); return; }
-        if (res.statusCode !== 200) { res.resume(); reject(new Error(`HTTP ${res.statusCode}`)); return; }
-        const chunks = []; res.on('data', c => chunks.push(c)); res.on('end', () => resolve(Buffer.concat(chunks)));
-      }).on('error', reject);
-      get(url, 4);
-    });
-    const archive = process.env.CODICO_ARCHIVE_URL ? (repo, commit) => `${process.env.CODICO_ARCHIVE_URL}/${repo}/${commit}.tar.gz` : undefined;
-    const { results, problems } = await tools.verifyRegistry(fs.readFileSync(words[2], 'utf8'), download, words.slice(3), archive);
-    if (json) { process.stdout.write(JSON.stringify({ results, problems }, null, 2) + '\n'); }
-    else {
-      for (const p of problems) { process.stderr.write(`✗ ${p}\n`); }
-      for (const r of results) {
-        process.stderr.write(`${r.ok ? '✓' : '✗'} ${r.id} ${r.version}${r.risk ? ` (scan: ${r.risk})` : ''}\n`);
-        for (const p of r.problems) { process.stderr.write(`    ✗ ${p}\n`); }
-        for (const f of (r.findings || []).filter(f => f.severity !== 'info')) { process.stderr.write(`    ${mark[f.severity]} ${f.file}${f.line ? ':' + f.line : ''} — ${f.text}\n`); }
-      }
-    }
-    return problems.length || results.some(r => !r.ok) ? EXIT.failed : results.some(r => r.risk === 'high') ? EXIT.denied : 0;
-  }
-  process.stderr.write(`codico: ${HELP.split('\n').slice(0, 5).join('\n')}\n`);
-  return EXIT.usage;
-}
-
 async function main(argv) {
   // The native CLI runs in Node.js on Windows, macOS and Linux: it never launches VS Code.
   // Keep the legacy 'run' and 'automate' subcommands intact for backwards compatibility.
-  // Everything but the editor-backed commands and the combined help goes to the native CLI, including a
+  // Everything but the editor-backed commands and the combined help goes to the native CLI (codico package check
+  // and codico registry verify too: it has them, as the npm CLI does), including a
   // task given first with piped input: git diff | codico "review this".
-  const legacy = ['run', 'automate', 'package', 'registry', '--help', '-h'];
+  const legacy = ['run', 'automate', '--help', '-h'];
   if (argv.length === 0 || !legacy.includes(argv[0])) {
     let native;
     try { native = require(path.join(EXTENSION_ROOT, 'dist', 'standalone.js')); }
     catch { process.stderr.write('codico: the standalone CLI is not built. Run "npm run compile".\n'); return EXIT.failed; }
     return native.main(argv);
   }
-  if (argv[0] === 'package' || argv[0] === 'registry') { return packageTools(argv); }
   let options;
   try { options = parseArgs(argv); } catch (error) { process.stderr.write(`codico: ${error.message}\n\n${HELP}\n`); return EXIT.usage; }
   if (options.help) { process.stdout.write(HELP + '\n'); return 0; }

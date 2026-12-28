@@ -3,12 +3,23 @@ import { promises as fs } from 'node:fs';
 import { collectSearchHits, CodeIndex, renderSearchResults } from '../codeSearch';
 import { DEFAULT_MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_CHARS, READ_CONCURRENCY, searchPathPrefix } from '../searchPolicy';
 import type { SearchCodeTool } from '../toolParser';
+import { fileStamp, SemanticEvidence } from './semanticIndex';
 
 type Revision = { stamp: string; chars: number };
 
+/** A file's text as search_code reads it: undefined when it is too large, binary or gone. */
+export async function readCodeText(absolute: string, signal?: AbortSignal): Promise<string | undefined> {
+    try {
+        const bytes = await fs.readFile(absolute, { signal });
+        if (bytes.length <= MAX_FILE_BYTES && !bytes.includes(0) && isUtf8(bytes)) { return bytes.toString('utf8'); }
+    } catch { /* deleted, excluded or moved since listing */ }
+    return undefined;
+}
+
 /**
- * No watcher, subprocess, persistent copy of source, or network. A metadata pass
- * discovers external edits between calls. Concurrent requests share that pass.
+ * No watcher, subprocess or persistent copy of source. A metadata pass discovers external edits between
+ * calls; concurrent requests share that pass. When the project has a semantic index, it adds evidence
+ * (one request: the query's vector).
  */
 export class WorkspaceCodeSearch {
     private index = new CodeIndex();
@@ -17,14 +28,11 @@ export class WorkspaceCodeSearch {
     private truncated = false;
 
     constructor(private readonly files: (signal: AbortSignal) => Promise<Array<{file: string; absolute: string}>>,
-        private readonly resolve: (name: string) => string) {}
+        private readonly resolve: (name: string) => string,
+        private readonly evidence?: () => SemanticEvidence | undefined) {}
 
     private async read(file: string, signal: AbortSignal): Promise<string | undefined> {
-        try {
-            const bytes = await fs.readFile(this.resolve(file), { signal });
-            if (bytes.length <= MAX_FILE_BYTES && !bytes.includes(0) && isUtf8(bytes)) { return bytes.toString('utf8'); }
-        } catch { /* deleted, excluded or moved since listing */ }
-        return undefined;
+        try { return await readCodeText(this.resolve(file), signal); } catch { return undefined; }
     }
 
     private async refresh(signal: AbortSignal): Promise<void> {
@@ -46,7 +54,7 @@ export class WorkspaceCodeSearch {
                     // goes back through the workspace's path and symlink checks.
                     const stat = await fs.lstat(absolute);
                     if (!stat.isFile() || stat.size > MAX_FILE_BYTES) { return; }
-                    const stamp = [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+                    const stamp = fileStamp(stat);
                     const old = this.revisions.get(file);
                     if (old?.stamp === stamp) { return { file, revision: old }; }
                     const text = await this.read(file, signal);
@@ -79,7 +87,10 @@ export class WorkspaceCodeSearch {
         await this.pending;
         signal.throwIfAborted();
         const prefix = searchPathPrefix(tool.path ?? '');
-        const hits = this.index.search(query, Math.min(20, Math.max(1, tool.maxResults ?? 8)), prefix);
+        // The semantic index lifts what is closest in meaning, in files unchanged since they were embedded
+        const boosts = await (this.evidence?.()?.(query, file => this.revisions.get(file)?.stamp, signal) ?? Promise.resolve([])).catch(() => []);
+        signal.throwIfAborted();
+        const hits = this.index.search(query, Math.min(20, Math.max(1, tool.maxResults ?? 8)), prefix, boosts);
         const result = await collectSearchHits(this.index, hits, query, file => this.read(file, signal));
         signal.throwIfAborted();
         const note = (prefix ? ', under ' + prefix : '') + (this.truncated ? ' (index limit reached)' : '');

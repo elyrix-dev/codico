@@ -17,7 +17,13 @@ npm run compile
 npm link          # makes the `codico` command available
 ```
 
-On Windows PowerShell with script execution disabled (the default), `codico` may fail with "running scripts is disabled": delete `%APPDATA%\npm\codico.ps1` so PowerShell uses `codico.cmd` instead, or run `node bin/codico.js` directly.
+On Windows, PowerShell runs no scripts until you allow it, and both `npm` and `codico` start through one (`npm.ps1`, `codico.ps1`), so `npm install` or `codico` can fail with "running scripts is disabled on this system". Allow it once for your account; scripts downloaded from the internet still need a signature:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+To leave the setting alone, type `npm.cmd` and `codico.cmd` instead, or use Command Prompt.
 
 `codico doctor` checks Node, the selected model, provider keys, git, ripgrep and browser support, and says how to fix what is missing.
 
@@ -235,8 +241,13 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/plan <task>` | Plan read-only, then approve the plan to carry it out |
 | `/plan run [file]` | Carry out a saved plan (without a file: choose one of `.codico/plans/`) |
 | `/review <task>` | Review code for bugs and risks (with the reviewing model, when one is set) |
+| `/pr [create\|comments]` | This branch's pull request on GitHub: share it with your next message, open one, or work through its review comments (see [Pull requests and GitHub](#pull-requests-and-github)) |
+| `/github [words]` | Search this repository's issues and pull requests on GitHub; the results join your next message |
 | `/team <task>` | Let several agents work on it at the same time (see [Agents that work at the same time](#agents-that-work-at-the-same-time)) |
 | `/agents` | The agents: what each does, its changes, a message, stop, bring its work in (Ctrl+G) |
+| `/background <task>` | Hand a task to Codico in a git worktree and branch of its own, and keep working (see [Background tasks](#background-tasks-jobs-and-schedules)) |
+| `/jobs` | The background tasks: answer what one asks, see what it did, review, merge, open a pull request, reply, stop, discard |
+| `/repos [add\|remove]` | The repositories a team works across, in dependency order; add one or take one out |
 | `/models` | A model for each kind of work, and what happens when a model fails |
 | `/diff [last\|git] [paths] [--print\|--editor]` | What changed in the files: in this conversation, in the last request, or uncommitted in git. Opens in full screen; `--print` puts it in the transcript, `--editor` opens the files side by side in VS Code |
 | `/find [words]` | Search the conversation, and move through it |
@@ -253,13 +264,21 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/undo` | Put files back as they were before the last request that changed some (again: the one before) |
 | `/redo` | Take back the last `/undo` (or the files of a `/rewind`) |
 | `/rewind` | Go back to before an earlier request: files, conversation or both (Esc Esc; `/checkpoints` also works) |
+| `/edits [on\|off]` | Hold Codico's changes and review them when each request ends: all, change by change, or none |
+| `/commit [message]` | Commit with a message the model writes: what is staged, else what this conversation changed |
+| `/coverage [file\|report]` | Ask for tests of the lines no test runs, from the coverage report |
+| `/next` | Three requests you might make next, written by the model: choose one to send it |
+| `/reasoning [all]` | The model's whole reasoning in the last request, or in this session |
 | `/permissions` | Choose what Codico may do without asking, for the session or as the folder's default, and the commands that are always allowed |
 | `/rules` | The instruction and rule files, which apply now, and turning one off for this folder |
 | `/newrule [what]` | Turn a correction or a preference into a rule file |
 | `/compact` | Summarise the conversation into a new session to free up context |
+| `/duplicate` | Go on in a copy of this conversation; the original stays as it was (`/fork` too) |
 | `/status`, `/cost` | Model, plan model, mode, what is approved without asking, changes, session, token use and cost (when the provider reports it) |
 | `/skills` | Project agents and skills |
 | `/mcp` | MCP servers: status, tools, log, restart, sign in or out, on or off for this folder |
+| `/index [search <words>]` | The semantic index: build, update or remove it, or search it (see [Finding code by meaning](#finding-code-by-meaning-the-semantic-index)) |
+| `/marketplace [words]` | Community skills, agents, MCP servers and hooks: install one after its review and a security scan, update or remove it (see [The marketplace](#the-marketplace)) |
 | `/verbose` | Print tool output in full as it comes, or shortened (also `--verbose`); Ctrl+O opens it in full at any time |
 | `/help`, `/exit` | Short help; quit |
 
@@ -296,6 +315,50 @@ file in the transcript. `/diff last` shows the last request's changes, `/diff gi
 untracked files), and paths narrow any of them (`/diff src/api`). `--print` puts the diff in the transcript instead, and
 `--editor` opens each changed file side by side in VS Code (as it was, and as it is now). [Finding your
 way](#finding-your-way) lists the keys.
+
+### Edits mode
+
+`/edits` holds Codico's changes instead of writing them. When the request ends, you see each file with the lines it
+adds and removes, and choose:
+- accept all of it;
+- go through it change by change: accept or reject each part, the rest of a file, or everything left;
+- see the whole change first;
+- reject all of it.
+
+Only what you accept is written, and Codico is told what became of its changes with your next message. While changes
+are held, Codico reads them back as written, but commands see the files as they are on disk, so it does not test them.
+A file that changes on disk meanwhile is not overwritten. `/edits off` writes changes as they come again, asking first
+as your mode says. `/undo` puts back what was written.
+
+### Commits
+
+`/commit` writes a commit message for what is staged. When nothing is staged, it writes one for the files this
+conversation changed that are not committed. It commits after you say yes; `/commit <message>` uses your message.
+With `codico config set autoCommit true`, each request that changed files ends with a commit of those files: only them,
+never your other changes. Git's hooks run as for any commit. `/undo` puts the files back but leaves the commit.
+
+From a shell, `codico commit` writes the message for what is staged and commits after a yes (`--yes` does not ask).
+`codico commit --print` only prints the message, for `git commit -m "$(codico commit --print)"` or a
+`prepare-commit-msg` hook. The message comes from `summaryModel` when it is set, else from the model.
+
+### Tests for what no test runs
+
+Run the tests with coverage first (`npx jest --coverage`, `npx vitest run --coverage`,
+`npx c8 --reporter=lcov npm test`…). Then `/coverage` reads the report: LCOV (`coverage/lcov.info`) or Istanbul
+(`coverage-final.json`), found in the usual places, or the one you name. It lists the files with lines no test runs,
+the least covered first. Codico is then asked to write the tests for the file you choose, with its source marked where
+it is not covered. `/coverage src/parser.ts` goes straight to one file, and `codico coverage` lists them in a shell
+(`--json` for scripts).
+
+### What to ask next, and the model's reasoning
+
+**What next.** `/next` asks the model for three requests you might make next; choosing one sends it. With
+`codico config set followUps true`, they come after each answer, in a line above the box (one more request to the
+model each time).
+
+**The model's reasoning.** When a model reasons before it answers, the spinner shows its last words. `/reasoning`
+shows the whole of it for the last request (`/reasoning all`: for this session), and `codico config set showReasoning
+true` prints it in the transcript, dimmed, as it comes.
 
 ### Attaching files and images
 
@@ -341,6 +404,23 @@ agent has a role: **developer**, **tester**, **writer**, **explorer** (reads and
 same time. `codico agent --team "<task>"` does the same in a script; with `--json`, an `agent` line says how each ended.
 Agents need git to be installed.
 
+**Across repositories.** A team can change several repositories at once: a backend, the SDK it uses, a frontend.
+They are the project's own, those listed in `codico.repositories` of the project's `.vscode/settings.json` (as the VS
+Code extension reads them: `["../sdk", "../frontend"]`), and those added with **`/repos add ../sdk`** (`/repos` lists
+them, `/repos remove <name>` takes one out). The lead is told their names and the order changes go in, read from their
+manifests (`package.json` with its workspace packages, `go.mod`, `pyproject.toml`): a repository whose package another
+uses comes first.
+
+- An agent started with `repo: sdk` works in a copy of that repository, and its work is brought into that repository.
+- **Integrated tests.** `integrate` makes a fresh copy of every repository as it is now, side by side in one folder
+  (so that `../sdk` between them resolves as it does on disk), brings each agent's work into the copy of its repository
+  (one that conflicts is left out, and said), and runs the test command there, asked like any command. The
+  repositories themselves stay as they are.
+- **Linked pull requests.** `publish` puts each agent's work on a branch of its repository, made from its last commit,
+  pushes it, and opens a draft pull request, the dependency first. Each pull request then lists all of them in merge
+  order and says what it depends on. It shows the plan first (which branches, which repositories, in which order) and
+  asks every time, in every mode. One agent per repository is published; the checkouts stay as they are.
+
 ### One-shot runs and scripts
 
 ```sh
@@ -376,13 +456,44 @@ skips it (for a CI runner that leaves standard input open).
 | `--allow-desktop` | Let Codico read and use other applications' windows; each step asks (see Desktop control) |
 | `--allow-web` | Let Codico search the web and read pages; each request asks (`/web` does the same in the chat) |
 
-### Background jobs and schedules
+### Background tasks, jobs and schedules
+
+Hand a task to Codico and keep working: **`/background <task>`** in the chat starts it in a git worktree and branch
+of its own (`codico/<task>-<id>`, under `~/.codico/worktrees`), so it cannot disturb your files. It starts from your
+last commit; changes not committed are not part of it, and you are told so. First you choose what it may do without
+asking:
+
+- **Edit files; ask before commands** (recommended): it edits in its worktree freely, and each command waits for your
+  answer.
+- **Edit and run commands without asking**: commands run in the sandbox, where the system has one.
+- **Ask before everything.**
+
+A task runs as a Codico of its own, so it goes on when the chat closes. While the chat is open, it says above the box
+when a task asks something, is done or fails (with a desktop notification when `notify` is on). **`/jobs`** lists the
+tasks of the repository, and for each:
+
+- **Answer what it asks**, when it waits for an approval;
+- **See what it did**: what it was asked, and its answers;
+- **Review its changes**, everything since it started, committed or not, in the diff view;
+- **Merge it** into the branch checked out here: its work is committed on its branch, then merged. If it conflicts with
+  what changed here meanwhile, the merge is undone and nothing changes;
+- **Open a pull request** for its branch, as `/pr create` does;
+- **Reply**: it goes on with its conversation, in its worktree, with the same permissions;
+- **Stop** it, or **discard** it: its worktree and branch are removed.
+
+The same from a shell:
 
 ```sh
-codico agent "Update the dependencies and run the tests" --auto --background
-codico jobs                     # running and finished jobs
-codico jobs show <id>           # what a job did and answered
-codico jobs stop <id>
+codico agent "Update the dependencies" --background --worktree --auto   # a task on a branch of its own
+codico agent "Summarise src/" --background                              # a job in this folder
+codico jobs                     # tasks and jobs, running or finished, and what they ask
+codico jobs show <id>           # what it was asked and answered, run after run
+codico jobs diff <id>           # a task's changes since it started
+codico jobs merge <id>          # into the branch checked out here
+codico jobs pr <id>             # push its branch and open a pull request (--draft, --yes)
+codico jobs reply <id> "Also update the changelog"
+codico jobs answer <id> yes     # or no: what a task started with /background asks
+codico jobs stop <id>  ·  codico jobs discard <id>
 
 codico schedule add "0 9 * * 1-5" "Summarise yesterday's commits" --allow-commands --yes
 codico schedule list
@@ -390,10 +501,10 @@ codico schedule remove <id>
 codico schedule run             # the scheduler: keep it running (a terminal, or started at login)
 ```
 
-A job runs this same command line without a person, logging to `~/.codico/jobs`: it may change files or run commands
-only with the permission options it was given (`--auto`, or `--allow-edits`/`--allow-commands` with `--yes`); otherwise
-it reads and answers. Schedules use the five cron fields (minute, hour, day of month, month, day of week; `*`, lists,
-ranges and steps) and run as jobs while `codico schedule run` is running.
+A job started from a shell runs its command line without a person, logging to `~/.codico/jobs`: it may change files or
+run commands only with the permission options it was given (`--auto`, or `--allow-edits`/`--allow-commands` with
+`--yes`); otherwise it reads and answers. Schedules use the five cron fields (minute, hour, day of month, month, day of
+week; `*`, lists, ranges and steps) and run as jobs while `codico schedule run` is running.
 
 ### Saved conversations
 
@@ -406,6 +517,7 @@ codico history show <id>
 codico history replay <id>      # play it again as it happened, faster (--speed 4, --speed 0: all at once)
 codico history export <id> -o review.html     # or a .md name for Markdown
 codico history rename <id> "Login page"
+codico history duplicate <id>   # a copy to go on with differently, the original as it was (/duplicate in the chat)
 codico history delete <id>
 codico --resume <id>            # continue one; codico -c continues the latest
 ```
@@ -414,6 +526,82 @@ An id can be shortened to its first characters. Starring or renaming a conversat
 
 Continuing a conversation shows the latest part of it again, and `/rewind`, `/undo` and `/diff` know what it did before
 (the files for a week, as long as checkpoints are kept).
+
+### Pull requests and GitHub
+
+```sh
+codico pr                       # this branch's pull request: description, commits, files, latest review comments (--json)
+codico pr create                # push the branch and open a pull request into the default branch (asks; --draft, --yes)
+codico pr comments | codico agent --allow-edits --yes   # work through its open review comments, in a script
+codico auth set github <token>  # the token Codico uses for GitHub
+```
+
+In the chat:
+
+- **`/pr`** shares the pull request of the branch checked out with your next message: its description, commits,
+  changed files and latest review comments.
+- **`/pr create`** shows what would be published first: the repository, the branch and the one it goes into (the
+  repository's default branch), the title, the commits and the files they change, and how many changes are not
+  committed and so not part of it. Then it asks: a draft, a pull request, or nothing. Only then is the branch pushed to
+  `origin` and the pull request opened; its description quotes the commits. If one is already open for the branch, the
+  push goes to it. Publishing asks every time, in every mode.
+- **`/pr comments`** gives Codico the open review threads of the pull request: for each one it reads the code, decides
+  whether it asks for a change, makes it, and ends with what it did for each. Nothing is posted to GitHub: read the
+  result, then commit and push. It needs Agent or Auto.
+- **`/github <words>`** searches the issues and pull requests of this repository (all of GitHub when the folder has
+  none, and repositories too when the words name one, as `owner/name`), lists what it found, and shares it with your next
+  message. `/github` alone lists what is open.
+
+These run only when you type them: the agent has no GitHub tool. What comes from GitHub is other people's words, so it
+reaches the model as quoted outside text, and in the request that carries it, remembered commands ask again (as after a
+web page).
+
+**The token.** `GH_TOKEN` or `GITHUB_TOKEN` in the environment, else the one saved with `codico auth set github <token>`
+(or chosen in `codico auth`), else the GitHub CLI's when it is signed in (`gh auth login`). It needs read and write
+access to pull requests, and read access to issues; the push itself uses git's own credentials. A saved token is never
+put into the environment, so the commands, servers and hooks Codico starts do not see it. Repositories on github.com only.
+
+### Automations: issues and CI failures become pull requests
+
+```sh
+codico automate --allow-commands                    # once: what is due now, then exit
+codico automate --allow-commands --publish --watch 120   # on and on, publishing without asking
+codico automate workflow --model direct:deepseek/deepseek-chat   # the same on GitHub's own events
+```
+
+The extension's automations, without VS Code. Each run reads GitHub and does what is due:
+
+- **New work.** An open issue with the label (`codico`, or `--label`), and a new CI failure on the default branch (a
+  workflow whose latest run failed after one that passed), each become a job. Its agent works in a git worktree and
+  branch of its own, started from GitHub's default branch, with the issue or the end of the failing log quoted as
+  outside text. It is told to reproduce, fix and verify, and not to push. One job works at a time.
+- **Publishing.** With `--publish`, a finished job's work is committed, its branch pushed and a draft pull request
+  opened that resolves the issue (or names the failed run). Without it, the work waits, the run ends with code 2, and
+  a later run with `--publish` publishes it. A job that changed nothing ends without a pull request.
+- **Following its pull requests.** When CI fails on the latest commit, a reviewer requests changes or a new review
+  thread opens, the same agent resumes with its conversation, and the fix is pushed to the same pull request. It then
+  answers each review comment in its thread (`--no-replies` turns that off); threads are left for the reviewer to
+  resolve. Only the repository's owners, members and collaborators steer a job. Merged or closed, the job is done;
+  after five resumes it stops for you.
+
+Nobody is there to approve, so what jobs may do is given on the command line: `--allow-edits` (change files in their
+worktree) or `--allow-commands` (also run commands, in the sandbox where the system has one), with `--model`,
+`--max-steps`, `--effort`, `--timeout`, `--allow-web` and `--allow-hooks` for their runs. The rest is declined. Each
+job is a `codico agent` run, and its conversation a saved session, continued when it resumes.
+
+Jobs, their worktrees and their logs stay in the state folder (`--state-dir`, by default
+`~/.codico/automate/<repository>-<hash>`), so each run goes on from the last. The token is the one of
+[Pull requests and GitHub](#pull-requests-and-github). Exit codes: 0 nothing needs you, 1 the run failed (GitHub could
+not be read), 2 a job needs a person (work to publish, a failure, too many resumes). `codico automate --help` lists every
+option.
+
+**On GitHub.** `codico automate workflow --model <id>` writes `.github/workflows/codico.yml`. On an issue labelled, a CI
+run finished, a review submitted or checks finished, and every hour in case one was missed, it runs
+`npx codico_cli@<this version> automate --publish --allow-commands`, with the state folder cached between runs: no VS
+Code, no display. Commit it, then add two repository secrets: the model's key, and `CODICO_GITHUB_TOKEN`, a
+fine-grained token (contents, pull requests and issues: write; actions: read). With the workflow's own token, GitHub
+does not start your CI on Codico's pull requests, so there would be no CI result to act on. A model that runs only on
+your computer (`ollama/…`) or through a login (`claude-code/…`, `chatgpt/…`) cannot be used there.
 
 ### API keys, local models, MCP servers and skills
 
@@ -433,6 +621,8 @@ codico mcp add files -- npx -y @modelcontextprotocol/server-filesystem .
 codico mcp add docs https://example.com/mcp --header "Authorization: Bearer ${DOCS_TOKEN}"
 codico mcp login docs           # sign in to a remote server in the browser (OAuth); logout forgets the tokens
 codico mcp list  ·  codico mcp remove files
+codico mcp catalog              # known servers, each checked with Codico and pinned to a version
+codico mcp add playwright       # one of them, by its name
 
 codico skill add owner/repo     # every folder with a SKILL.md in that repository (--global: for every project)
 codico skill list  ·  codico skill remove <name>
@@ -461,7 +651,7 @@ With another server (LM Studio, llama.cpp), it measures the time to the first wo
 the environment). They start with `--allow-mcp`, or from the chat: `/mcp` offers to start the folder's servers. Each
 start and each tool call asks first. `/mcp` lists every server with its state (connected, failed, not approved, needs
 sign-in, off) and, for one, shows its tools and its log (what it wrote to stderr, and its errors), restarts it, starts
-it, signs in or out, or turns it off for this folder (it then no longer starts here; `/mcp` turns it back on).
+it, signs in or out, or turns it off for this folder (it then no longer starts here; `/mcp` turns it back on). When no server is configured, `/mcp` offers the catalog, and its list has "Add a server from the catalog…".
 
 A remote server that answers 401 needs a sign-in: `/mcp` (or `codico mcp login <name>`) opens its sign-in page in the
 browser. Codico follows the MCP authorization flow: it finds the server's authorization server, registers itself there,
@@ -469,11 +659,67 @@ signs in with PKCE through a one-time address on `127.0.0.1`, and keeps the toke
 (readable only by you), refreshing them when they expire. A server that does not let applications register needs its
 token as a header instead (`--header "Authorization: Bearer …"`).
 
+### The marketplace
+
+Community skills, agents, MCP servers and hooks come from the same registry as the extension's **Codico: Marketplace**.
+They are installed into the project the same way: into `.codico/skills`, `.codico/agents`, `.codico/hooks.json` and
+`.mcp.json`, recorded in `.codico/packages.json`. The extension and the CLI see each other's packages, and either can
+update or remove them.
+
+```sh
+codico marketplace                        # the packages: what each contains, the version installed here (✓ verified publisher)
+codico marketplace search react testing   # by name, description, tag or publisher
+codico marketplace show acme/react-kit    # its versions, and its review, without installing it
+codico marketplace install acme/react-kit # the review, then a question (acme/react-kit@1.2.0 for another version)
+codico marketplace update                 # installed packages with a newer version, each after its review
+codico marketplace remove acme/react-kit  # what it added; files you changed since are kept
+codico marketplace list --installed       # what is installed here, and its updates
+```
+
+In the chat, `/marketplace [words]` lists the same packages (typing filters them). When installed packages have a newer
+version, an "Update" line comes first. Choosing a package installs it, updates it, removes it, or shows where it comes
+from. The chat knows what a package adds at once:
+- its skills and agents are part of the next message;
+- its hooks run once approved;
+- its MCP servers start from `/mcp`.
+
+Once a day at most, the chat says when installed packages have a newer version.
+
+**Nothing is written before the review.** It shows:
+- the publisher (verified or not) and the commit the package comes from;
+- what it adds: each skill and agent, each MCP server's command line, each hook's command;
+- the permissions it declares: commands, network, environment variables;
+- the security scan of every file. The scan looks for commands that download and run code, reads of keys or
+  credentials, text written to steer the agent, hidden or encoded code, binaries, MCP servers without a fixed version,
+  and commands or addresses the package did not declare.
+
+Codico then asks. Without a terminal, `--yes` installs, updates or removes without asking (the review is printed all
+the same). When the scan found dangerous patterns, `--yes` is not enough: `--force` is needed too, and the exit code is
+3 without it. In the chat, "Cancel" then comes first.
+
+**What was reviewed is what is installed.** Each version is pinned to a commit of the publisher's GitHub repository and
+to a hash of its content. Codico downloads that commit and refuses it when its content differs, or when it does not come
+from the publisher's own account. Nothing in a package runs when it is installed.
+
+**The registry** is Codico's ([ehk2509/codico-registry](https://github.com/ehk2509/codico-registry)) unless you choose
+another, such as your company's: `codico config set marketplaceRegistry https://example.com/registry/index.json`, or
+`--registry <url>` for one command. It is your setting, never the project's: a cloned repository does not choose where
+packages come from. `CODICO_ARCHIVE_URL` names a mirror that serves `<owner>/<repo>/<commit>.tar.gz`; what it serves is
+still checked against the registry's hash.
+
+**Publishing a package.** Put a folder with a `codico-package.json` in a public GitHub repository, and commit it.
+`codico package check <folder>` validates and scans it, and prints its registry entry, with the commit and the content
+hash, on standard output (`codico package check pkg > entry.json`). Add the entry to the registry in a pull request. The
+registry's CI runs `codico registry verify index.json`: each package's latest version is downloaded at its commit, and its
+hash, manifest, publisher's account and scan are checked. Both exit with 0 when all is well, 1 for a problem and 3 for a
+high-risk scan.
+
 ### Instructions, rules and hooks
 
-Codico reads `AGENTS.md` and `.codico/instructions.md`, the rule files other AI coding tools keep in a project
-(`.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`), every `.md` file in `.codico/rules/`, and for every
-project `~/.codico/AGENTS.md` and `~/.codico/rules/`. A rule file can apply only to some files:
+Codico reads `AGENTS.md` and `.codico/instructions.md`, the VS Code extension's `.codico-instructions.md` and
+`.github/codico-instructions.md`, the rule files other AI coding tools keep in a project (`.cursorrules`,
+`.windsurfrules`, `.github/copilot-instructions.md`), every `.md` file in `.codico/rules/`, and for every project
+`~/.codico/AGENTS.md` and `~/.codico/rules/`. A rule file can apply only to some files:
 
 ```markdown
 ---
@@ -567,6 +813,67 @@ the servers it finds and says how to install one for the languages of the projec
 `npm install -g typescript`, whose version 7 serves editors itself, or `npm install -g @vtsls/language-server`);
 `/status` shows which run. The SDK takes them as `languageServers: new LanguageServers(folder, permit)`.
 
+### Finding code by meaning: the semantic index
+
+`search_code` ranks the project's code by its words. With a semantic index it also finds code by what it does: a
+question about retrying failed requests finds the loop with a backoff that never says "retry". The index cuts the
+project into the pieces `search_code` ranks, and an embeddings model turns each piece into a vector that stands for its
+meaning. The pieces closest in meaning to a search are then lifted among its results. The extension's
+**Codico: Index Workspace** does the same in VS Code.
+
+```sh
+ollama pull nomic-embed-text        # an embeddings model for this computer: free, and nothing leaves it
+codico index                        # build the index, or bring it up to date
+codico index status                 # its model, files and pieces, its age, the files changed since
+codico index search retry with backoff   # the pieces closest in meaning
+codico index clear                  # remove it
+```
+
+In the chat, `/index` builds it (it says first where the files' text goes and asks), updates it or removes it, and
+`/index search <words>` searches it. While a chat is open, it keeps the index up to date: at the start, and after each
+request that changed files.
+
+- **The model.** `codico index` takes an embeddings model that the local server (Ollama, LM Studio) has, such as
+  `nomic-embed-text`. To use a provider's instead: `codico config set embeddingModel direct:openai/text-embedding-3-small`
+  (also `direct:mistral/mistral-embed`, `direct:google/text-embedding-004`, or an OpenRouter id), or `--model <id>`
+  for one run. With a provider's model, the files' text is sent to it, and `codico index` says so before it starts.
+  Changing the model makes the index again.
+- **Only what changed is embedded again.** A piece whose text has not changed keeps its vector, even when it moved
+  within its file. An update that is stopped (Ctrl+C, Esc in the chat) keeps what it embedded, and the next one goes on
+  from there.
+- **What is embedded:** the files `search_code` reads. That leaves out `.env` files, keys and credentials, generated
+  and binary files, and what `.codicoignore` excludes. At most 20,000 pieces are embedded.
+- **What is kept:** in `~/.codico/index`, for each piece, its lines, a hash of its text and its vector. No source text
+  is kept.
+- **When a file changed** since it was embedded, its pieces are not lifted until the index is updated, since their
+  lines may have moved. A model that is slow to answer is not waited for (2.5 seconds at most): `search_code` goes on
+  with words only, and the answer serves the next search.
+
+### The debugger
+
+With commands allowed (Agent or Auto), Codico can debug instead of guessing from the source: it runs the program or
+the tests under the debugger, stops where they fail, and reads the call stack and the variables with their values.
+
+- **What it starts:** a program of the workspace (`.js`, `.mjs`, `.cjs`, and `.ts` that Node runs itself, with
+  Node; `.py` with debugpy); a command such as `npm test` or `node --test`, every Node process of which is debugged,
+  the test runner's included; or a configuration of `.vscode/launch.json`, by name (`node`, `node-terminal`, and
+  `python` or `debugpy` ones; `${workspaceFolder}` and `${env:…}` are filled in).
+- **Where it stops:** at breakpoints, which can have a condition or write a message instead of stopping (`{expression}`
+  in it is evaluated). By default it also stops where an exception is thrown, including a failing assertion that the
+  test runner catches. It stops at the program's own line, and exceptions thrown and caught inside Node or a package
+  do not stop it. Each stop is reported with its reason, the source around the line, the call stack, the variables and
+  the program's recent output.
+- **From there,** Codico continues, steps (over, into, out), pauses, evaluates an expression where it stopped, runs
+  the same thing again after a fix with the same breakpoints, or stops it.
+- **What asks:** starting a program asks like a command; in Auto mode it does not, and the program runs in the sandbox
+  where there is one. An expression that only reads runs without asking; one that could change the program's state
+  asks, and Node itself refuses side effects in what only looks like a read.
+
+Node is debugged through its own inspector: each Node process of the run opens it on a free port of this machine and
+waits for the debugger before its first line, so nothing is downloaded and breakpoints are in force from the start.
+Python needs debugpy (`python -m pip install debugpy`); `CODICO_PYTHON` names the Python to use. A run ends when
+Codico does.
+
 ### A review of each change
 
 A request that changed code ends with a review (`codico config set autoReview off` turns it off). The reviewer model
@@ -637,6 +944,35 @@ When a request reaches its budget, Codico stops before its next step and asks wh
 worth, or stop. An agent of `/team` that reaches its own stops and the lead is told; a message from the lead gives it
 another. The side panel shows the session's cost against its budget.
 
+### Smaller requests with ACCO
+
+[ACCO](https://github.com/elyrix-dev/ai-coding-context-optimizer) (AI Coding Context Optimizer) is a local service.
+Each request to OpenRouter or to a provider of your own key (Anthropic, OpenAI, Google, DeepSeek, Groq, Mistral, Grok,
+Cerebras) goes through it first. ACCO can send back a smaller copy, with large tool results and tool definitions
+shortened in ways it can recover exactly. Codico's own conversation, its edits and its checks do not change: only the
+copy that is sent does.
+
+```sh
+python -m pip install --upgrade acco     # Codico is made for ACCO 1.24 or later
+cd /path/to/your/project && acco sdk-serve .
+codico config set acco true              # then every session, and every background task, uses it
+codico doctor                            # is it answering, which version, for which project
+```
+
+- **It never stops a request.** When ACCO does not answer, is slower than `accoTimeoutMs` (3000 ms by default) or
+  declines, the request goes out as it was. The chat says so once.
+- **On this computer only:** `accoUrl` (default `http://127.0.0.1:8770`) must be a local address, because the copy
+  ACCO reads holds the conversation and the code.
+- **What it saved:** `/status` shows the requests that went through it, those it made smaller, the tokens saved (as
+  ACCO counts them) and the time it took. ACCO's own reports (`acco observability`) list them under `codico-cli`.
+- **The version:** Codico reads it from `/v1/health` once. An ACCO older than 1.24 still works, but is not sent the
+  options it does not know, and Codico suggests updating it. When ACCO serves another project than yours, Codico
+  says so: its recovery store and its savings are that project's.
+- **Not for local models, nor for logins:** requests to Ollama, Claude Code and ChatGPT do not go through it, because
+  ACCO has no request shape for them.
+
+The SDK takes it as `requestOptimizer: new AccoProviderOptimizer({ baseUrl, framework: 'my-agent' })`.
+
 ## Cross-platform tests
 
 CI already runs the main Node.js suite on `ubuntu-latest`, `windows-latest` and `macos-latest`; the standalone tests are added to that suite, the chat itself included (in a simulated terminal, with a fake local model). No platform-specific shell scripts are needed for installation or invocation. Terminal commands are launched with Codico's existing `terminalProcess` implementation, which uses the appropriate Windows or POSIX shell.
@@ -651,18 +987,18 @@ lexical symbol search, local TypeScript diagnostics, and authenticated Claude Co
 
 The npm package `codico_cli` (source in `packages/cli`) provides an independent `codico` executable and Node.js SDK.
 Build a local tarball with `npm run package:cli`; publishing to the npm registry requires a separate release.
-The packaged CLI also accepts `codico run` as a standalone one-shot alias; the repository's original
-`codico run` and `codico automate` remain editor-backed for backward compatibility.
+The packaged CLI also accepts `codico run` as a one-shot alias, and runs `codico automate` without an editor
+([Automations](#automations-issues-and-ci-failures-become-pull-requests)); in a clone of this repository,
+`node bin/codico.js run` and `automate` remain the editor-backed versions, for backward compatibility.
 
 CLI sessions persist to `~/.codico/sessions` in workspace-specific private directories. Use `--no-session`
 to opt out. External tools and MCP subprocesses execute with the current user's operating-system rights.
 All potentially mutating actions require an explicit opt-in and approval, except that `--yes` bypasses
 individual approvals for enabled tools; do not use it on untrusted workspaces or hosts.
 
-**Remaining gaps:** The standalone CLI does not replicate VS Code's interactive debugger, chat-app connectors, or
-the editor-backed automation watcher (`codico schedule` covers timed tasks). Definitions, references, hover and renames
-come from a language server where one is installed ([Language servers](#language-servers)); without one, `lsp_symbol`
-falls back to a lexical search. Therefore, this is not complete VS Code feature parity.
+**Remaining gaps:** Definitions, references, hover and renames come from a language server where one is installed
+([Language servers](#language-servers)); without one, `lsp_symbol` falls back to a lexical search. Therefore, this is
+not complete VS Code feature parity.
 
 For browser automation, private-network and localhost navigation are disabled by default. Pass `--allow-browser --browser-local` only for trusted local development servers; browser interactions still require approval.
 
