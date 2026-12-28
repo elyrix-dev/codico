@@ -427,12 +427,10 @@ test('the chat in a terminal', { concurrency: 4 }, async t => {
     }),
 
     t.test('the colours suit the background the terminal names; its answer is not typed', async t => {
-      const answer = '\x1b]11;rgb:ffff/ffff/ffff\x07';
       const env = { NO_COLOR: '', FORCE_COLOR: '1', COLORTERM: 'truecolor' };
-      const { session } = await setUp(t, { env });
-      for (let i = 0; i < 200 && !session.raw().includes('\x1b]11;?\x07'); i++) { await new Promise(resolve => setTimeout(resolve, 10)); }
-      await session.send(answer);
+      const { session } = await setUp(t, { env, background: 'rgb:ffff/ffff/ffff' });
       await session.until(READY, 'the prompt');
+      assert.match(session.raw(), /\x1b\]11;\?\x07/, 'the terminal was asked');
       assert.match(session.raw(), /\x1b\[38;2;5;80;174m/, 'the accent of the light theme');
       assert.doesNotMatch(session.text(), /rgb:/);
       await session.type('hello', KEYS.enter);

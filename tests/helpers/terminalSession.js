@@ -86,8 +86,11 @@ async function fakeModel(t, script, models = ['test-model']) {
 // eslint-disable-next-line no-control-regex
 const plain = text => text.replace(/\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[78]/g, '');
 
-/** Start the CLI. `args` replaces the usual ones (a local model, edits and commands allowed). */
-function start(t, { url, cwd, home, args, env = {}, columns = 80, rows = 24 }) {
+/**
+ * Start the CLI. `args` replaces the usual ones (a local model, edits and commands allowed). `background` (such as
+ * 'rgb:ffff/ffff/ffff') is the terminal's answer when the CLI asks for its background, given at once as a terminal does.
+ */
+function start(t, { url, cwd, home, args, env = {}, columns = 80, rows = 24, background }) {
   const child = cp.spawn(process.execPath, ['-r', PRELOAD, CLI, ...(args ?? ['--model', 'ollama/test-model', '--ollama-url', url, '--allow-edits', '--allow-commands'])], {
     cwd, stdio: ['pipe', 'pipe', 'pipe', 'ipc'], windowsHide: true,
     env: { ...process.env, HOME: home, USERPROFILE: home, CODICO_CONFIG: path.join(home, '.codico', 'config.json'), TEST_COLUMNS: String(columns), TEST_ROWS: String(rows),
@@ -95,7 +98,11 @@ function start(t, { url, cwd, home, args, env = {}, columns = 80, rows = 24 }) {
   });
   let output = '';
   let seen = 0;
-  child.stdout.on('data', chunk => { output += chunk; });
+  let answered = false;
+  child.stdout.on('data', chunk => {
+    output += chunk;
+    if (background && !answered && output.includes('\x1b]11;?\x07')) { answered = true; child.stdin.write(`\x1b]11;${background}\x07`); }
+  });
   child.stderr.on('data', chunk => { output += chunk; });
   const exited = new Promise(resolve => child.on('exit', resolve));
   const terminal = new Screen(columns, rows);

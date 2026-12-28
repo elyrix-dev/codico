@@ -1382,7 +1382,8 @@ export async function main(argv:string[]):Promise<number> {
         let themed:Promise<void>|undefined;
         if(keys&&stdout.isTTY&&pe.enabled&&!background&&(config.theme??'auto')==='auto'&&!legacyConsole&&!['dumb','linux'].includes(process.env.TERM??'')){
             themed=new Promise(resolve=>{
-                const timer=setTimeout(resolve,150);
+                // When the time is up, an answer that came meanwhile is read first: the start can be busy for longer.
+                const timer=setTimeout(()=>setImmediate(resolve),150);
                 keys.answered=reply=>{
                     const found=backgroundFrom(reply);
                     if(!found){return;}
