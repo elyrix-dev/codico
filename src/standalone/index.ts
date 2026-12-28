@@ -104,3 +104,7 @@ export { coverageCommand, coverageGaps, coverageRequest, lineRanges, NO_COVERAGE
 export { followUpPrompt, followUpsFrom } from './followUps';
 export { MCP_CATALOG } from './commands/mcpCommand';
 export { EDITS_HELD_PROMPT } from './agent';
+export { folderSection } from './agent';
+export { isSystemFolder, typedFolder, sameFolder } from './folders';
+export { recentFolders, carryConversation, sessionsRoot } from './sessions';
+export { movedArgs } from './cli';
