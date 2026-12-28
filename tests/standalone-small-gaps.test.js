@@ -191,3 +191,31 @@ test('in the chat: /reasoning shows the model\'s whole reasoning in the last req
   assert.match(session.screen().join('\n'), /They said "hello": I should answer briefly\./);
   await session.send(KEYS.esc);
 });
+
+// ── Follow-ups ──────────────────────────────────────────────────────────────────
+
+test('follow-up suggestions: asked from the end of the conversation, at most three, a JSON array found in a longer answer', () => {
+  assert.equal(m.followUpPrompt([{ role: 'user', content: 'hello' }]), undefined, 'nothing to go on before an answer');
+  const prompt = m.followUpPrompt([{ role: 'user', content: 'fix the parser' }, { role: 'assistant', content: 'Fixed it.' }, { role: 'tool', content: 'Wrote x', toolCallId: '1', toolName: 'write_file' }]);
+  assert.match(prompt, /suggest exactly 3 short, distinct follow-up requests[\s\S]*user: fix the parser\nassistant: Fixed it\.$/);
+  assert.deepEqual(m.followUpsFrom('["a", "b", "c", "d"]'), ['a', 'b', 'c']);
+  assert.deepEqual(m.followUpsFrom('Here you go:\n["Add tests", "Explain   it"]\nHope that helps.'), ['Add tests', 'Explain it']);
+  assert.deepEqual(m.followUpsFrom('no idea'), []);
+});
+
+test('in the chat: follow-up suggestions after an answer, and /next sends the one chosen', async t => {
+  const { start, KEYS, tempDir: sessionDir } = require('./helpers/terminalSession.js');
+  const dir = sessionDir(t, 'codico-next-chat-');
+  const { url, requests } = await scriptedModel(t, ({ said }) => /suggest exactly 3/.test(said) ? { text: '["Add tests for the parser", "Explain the cache", "Commit this"]' }
+    : /^Add tests for the parser/.test(said) ? { text: 'Adding the tests.' } : { text: 'Hello! What should we do?' });
+  const home = chatHome(sessionDir, t, 'codico-next-chat-home-', { followUps: true });
+  const session = start(t, { url, cwd: dir, home, columns: 140, rows: 30, args: chatArgs(url) });
+  await session.shows(/Ask Codico to do something/, 'the input box', 20_000);
+  await session.type('hello', KEYS.enter);
+  await session.until(/Next: 1 Add tests for the parser · 2 Explain the cache · 3 Commit this · \/next to send one/, 'the suggestions', 30_000);
+  await session.type('/next', KEYS.enter);
+  await session.shows(/What next\?/, 'the choice');
+  await session.send(KEYS.enter);
+  await session.until(/Adding the tests\./, 'the answer to the suggestion', 20_000);
+  assert.ok(requests.some(sent => sent.messages.at(-1).role === 'user' && /^Add tests for the parser/.test(String(sent.messages.at(-1).content))));
+});

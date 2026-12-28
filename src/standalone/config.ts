@@ -77,6 +77,8 @@ export interface UserConfig {
     accoUrl?: string;
     /** How long a request waits for ACCO before it goes out as it is. */
     accoTimeoutMs?: number;
+    /** After each answer of the chat, three requests one might make next are suggested (/next sends one). */
+    followUps?: boolean;
     /** The model's reasoning is printed in the transcript, dimmed, as it reasons (else /reasoning shows it). */
     showReasoning?: boolean;
 }
@@ -122,6 +124,7 @@ export const CONFIG_KEYS: Record<keyof UserConfig, string> = {
     acco: 'Send each request to OpenRouter or to a provider of your own key through ACCO first, a local service that makes it smaller; it goes out as it was when ACCO does not answer (true/false; start ACCO with: acco sdk-serve .)',
     accoUrl: 'ACCO\'s address, on this computer (default http://127.0.0.1:8770)',
     accoTimeoutMs: 'How long a request waits for ACCO before it goes out as it is, in milliseconds (100-60000, default 3000)',
+    followUps: 'After each answer of the chat, suggest three requests you might make next; /next sends one (true/false, default false: one more request to the model each time)',
     showReasoning: 'Print the model\'s reasoning in the transcript, dimmed, as it reasons (true/false, default false; /reasoning shows it either way)',
 };
 
@@ -240,7 +243,7 @@ function validate(key: string, value: unknown): unknown {
         case 'effort':
             if (value === 'low' || value === 'medium' || value === 'high') { return value; }
             throw new Error('effort must be low, medium or high');
-        case 'verbose': case 'notify': case 'mouse': case 'sandboxNetwork': case 'acco': case 'showReasoning':
+        case 'verbose': case 'notify': case 'mouse': case 'sandboxNetwork': case 'acco': case 'followUps': case 'showReasoning':
             if (typeof value === 'boolean') { return value; }
             if (value === 'true' || value === 'false') { return value === 'true'; }
             throw new Error(`${key} must be true or false`);

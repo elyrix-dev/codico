@@ -52,6 +52,7 @@ import { embeddingEndpoint, removeIndex, savedIndex } from './semanticIndex';
 import { accoOptimizer, accoSummary, ACCO_TIMEOUT_MS, ACCO_URL } from './acco';
 import type { ProviderRequestOptimizer } from '../accoProviderOptimizer';
 import { addToMcpJson, commandLine, McpCatalogEntry } from '../mcpCatalog';
+import { followUpPrompt, followUpsFrom, FOLLOW_UP_SYSTEM } from './followUps';
 import { GitHubError, planPullRequest, publishPullRequest, pullRequestContext, repositoryGitHub, reviewCommentsTask, searchGitHub } from './github';
 import { NodeWorkspace } from './nodeWorkspace';
 import { describe as describeRepositories } from '../crossRepo';
@@ -173,7 +174,7 @@ export const HELP = [
 '  /diff [last|git|--editor|--print] /undo /redo /rewind /permissions /rules /newrule',
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /index /verbose',
-'  /reasoning [all] /duplicate',
+'  /next /reasoning [all] /duplicate',
 '  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
 '  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove] /marketplace [words]',
 '',
@@ -459,6 +460,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/repos',description:'The repositories a team works across (/repos add <folder>, /repos remove <name>)'},
     {name:'/marketplace',description:'Community skills, agents, MCP servers and hooks: install one after its review, update, remove'},
     {name:'/index',description:'The semantic index: search_code also finds code by what it does (/index search <words>)'},
+    {name:'/next',description:'Three requests you might make next, written by the model: choose one to send it'},
     {name:'/reasoning',description:'The model\'s whole reasoning in the last request (/reasoning all: in this session)'},
     {name:'/duplicate',description:'Go on in a copy of this conversation; the original stays as it was'},
     {name:'/rewind',description:'Go back to before an earlier request: files, conversation or both (esc esc)'},
@@ -1399,6 +1401,8 @@ export async function main(argv:string[]):Promise<number> {
          * shared by its agents, made again when its settings change. What it has to say is said once.
          */
         let accoMade:{settings:string;optimizer:ProviderRequestOptimizer|undefined}|undefined;
+        /** Suggested next requests (followUps, /next), while they are still wanted: every request reads it, one-shot ones too. */
+        let followUps:{controller:AbortController;list:Promise<string[]>}|undefined;
         const requestOptimizer=():ProviderRequestOptimizer|undefined=>{
             const settings=`${config.acco}|${config.accoUrl}|${config.accoTimeoutMs}`;
             if(accoMade?.settings!==settings){accoMade={settings,optimizer:accoOptimizer(config,opts.cwd,message=>warn(pe.yellow('  '+message)))};}
@@ -1626,6 +1630,8 @@ export async function main(argv:string[]):Promise<number> {
             nextFromOutside=false;
             const typed=pendingTyped;
             pendingTyped=undefined;
+            followUps?.controller.abort();
+            followUps=undefined;
             const label=requestLabel(prompt,typed);
             todoItems=undefined;lastTasks=[];
             turnChanges=0;
@@ -1733,6 +1739,7 @@ export async function main(argv:string[]):Promise<number> {
                     // What this request changed in the files, counted when it edited files or ran commands.
                     if(turnChanges){files.current?.refresh();keepIndexFresh();}
                     if(mark.snapshot&&turnChanges){await reportChanges(mark.snapshot);}
+                    if(outcome==='done'&&!question&&config.followUps){void suggestFollowUps(true);}
                     // Long tasks notify when they end (codico config set notify true).
                     if(Date.now()-started>15_000){
                         const said=(outcome==='done'?lastAnswer:message??'').replace(/\s+/g,' ').trim();
@@ -2413,6 +2420,21 @@ export async function main(argv:string[]):Promise<number> {
             return chosen.id;
         };
 
+        /** Suggested next requests (followUps, /next): written after an answer; a new request makes them moot. */
+        const suggestFollowUps=(show:boolean):Promise<string[]>=>{
+            followUps?.controller.abort();
+            const prompt=followUpPrompt(agent!.history);
+            if(!prompt){followUps=undefined;return Promise.resolve([]);}
+            const controller=new AbortController();
+            const list=agent!.complete(prompt,FOLLOW_UP_SYSTEM,controller.signal).then(followUpsFrom,()=>[] as string[]);
+            followUps={controller,list};
+            if(show){void list.then(found=>{
+                if(!found.length||controller.signal.aborted||running){return;}
+                footer.above(fitted(`  ${p.gray('Next:')} ${found.map((item,at)=>`${p.accent(String(at+1))} ${item}`).join(p.gray(' · '))} ${p.gray('· /next to send one')}`)+'\n');
+            });}
+            return list;
+        };
+
         /** /mcp: each configured server, how it is doing, and what to do with it. */
         const mcpMenu=async():Promise<void>=>{
             let configs:ReturnType<typeof loadMcpConfig>;
@@ -3051,7 +3073,7 @@ export async function main(argv:string[]):Promise<number> {
             marketplaceRegistry:config.marketplaceRegistry??'Codico\'s',
             embeddingModel:config.embeddingModel??'one Ollama has',
             acco:!!config.acco,accoUrl:config.accoUrl??ACCO_URL,accoTimeoutMs:config.accoTimeoutMs??ACCO_TIMEOUT_MS,
-            showReasoning:!!config.showReasoning,
+            followUps:!!config.followUps,showReasoning:!!config.showReasoning,
         }[name]);
         /** Change one setting, from now on and for later sessions. */
         const changeSetting=async(name:Setting):Promise<void>=>{
@@ -3061,7 +3083,7 @@ export async function main(argv:string[]):Promise<number> {
             if(name==='theme'){await chooseTheme('');return;}
             if(name==='layout'){await chooseLayout('');return;}
             if((/Model$/.test(name)&&name!=='embeddingModel')||name==='fallback'){await modelsMenu();return;}
-            const options={effort:['low','medium','high'],links:['vscode','file','off'],team:['ask','auto'],verbose:['true','false'],notify:['true','false'],mouse:['true','false'],sandbox:['unattended','always','off'],sandboxNetwork:['true','false'],acco:['true','false'],showReasoning:['true','false'],languageServers:['ask','auto','off'],autoReview:['on','off'],webSearch:['auto','duckduckgo','brave','searxng']}[name as string];
+            const options={effort:['low','medium','high'],links:['vscode','file','off'],team:['ask','auto'],verbose:['true','false'],notify:['true','false'],mouse:['true','false'],sandbox:['unattended','always','off'],sandboxNetwork:['true','false'],acco:['true','false'],followUps:['true','false'],showReasoning:['true','false'],languageServers:['ask','auto','off'],autoReview:['on','off'],webSearch:['auto','duckduckgo','brave','searxng']}[name as string];
             const typed=options?await pick({title:name,quiet:true,footer:'enter to choose · esc leaves it',
                     choices:[...options.map(value=>({value,label:value,current:value===settingNow(name)})),{value:'default',label:'the usual one'}]})
                 :(await ask(p.gray(`  ${name} (now ${truncate(settingNow(name),40)}; empty leaves it, "default" is the usual one): `)))?.trim();
@@ -3887,6 +3909,19 @@ export async function main(argv:string[]):Promise<number> {
             }
             if(command==='/index'){
                 await indexMenu(rest);
+                continue;
+            }
+            if(command==='/next'){
+                let found=followUps&&!followUps.controller.signal.aborted?await followUps.list:[];
+                if(!found.length){
+                    renderer.spinner.start('Thinking of what to ask next');
+                    try{found=await suggestFollowUps(false);}finally{renderer.spinner.stop();}
+                }
+                if(!found.length){say(p.gray('  No suggestion: there is not enough conversation yet, or the model gave none.'));continue;}
+                const chosen=await pick<string>({title:'What next?',choices:found.map(item=>({value:item,label:item})),footer:'enter sends it · esc to type your own'});
+                if(!chosen){continue;}
+                pendingTyped=chosen;
+                if(opts.plan){await planFlow(chosen);}else{await converse(await run(chosen));}
                 continue;
             }
             if(command==='/reasoning'){
