@@ -1097,6 +1097,8 @@ export async function main(argv:string[]):Promise<number> {
     });
     /** The prompt label of the box (set once the chat starts). */
     let currentPrompt=():string=>p.accent(SYMBOLS.prompt)+' ';
+    /** Other colours (/theme, or the background the terminal named late): the box is drawn again in them, its prompt too. */
+    const restyled=():void=>{if(lineReader){footer.render();}else{footer.setPrompt(currentPrompt());}};
 
     /** Open the proposed file in an editor; the saved text is the person's version. */
     const editInEditor=(file:string,content:string):{content?:string;error?:string}=>{
@@ -1494,7 +1496,7 @@ export async function main(argv:string[]):Promise<number> {
                     if(!found){return;}
                     // Also when it comes late (a slow connection): what is drawn from then on suits it.
                     background=found;
-                    if((config.theme??'auto')==='auto'){applyTheme(undefined);}
+                    if((config.theme??'auto')==='auto'){applyTheme(undefined);restyled();}
                     clearTimeout(timer);
                     resolve();
                 };
@@ -3257,7 +3259,7 @@ export async function main(argv:string[]):Promise<number> {
             if(idlePrompt&&!running){injected=command;idlePrompt.abort();}
             else{queuedInputs.push(command);showFlash('runs when Codico is done');}
         };
-        const setTo=(theme:Theme|undefined):void=>{applyTheme(theme?.id);footer.render();};
+        const setTo=(theme:Theme|undefined):void=>{applyTheme(theme?.id);restyled();};
         /** /theme: the colours, tried on as the list moves. */
         const chooseTheme=async(name:string):Promise<void>=>{
             const wanted=name.toLowerCase();
@@ -3270,7 +3272,7 @@ export async function main(argv:string[]):Promise<number> {
                 choices:[{value:'auto',label:'Automatic',hint:'light or dark, to suit the terminal',current:(config.theme??'auto')==='auto'},
                     ...THEMES.map(theme=>({value:theme.id,label:theme.label,hint:theme.hint,current:config.theme===theme.id}))],
                 onMove:choice=>applyTheme(choice.value),preview:sample});
-            if(!chosen){setTheme(before);footer.render();return;}
+            if(!chosen){setTheme(before);restyled();return;}
             saveSetting('theme',chosen==='auto'?undefined:chosen);
             setTo(themeById(chosen));
             say(`  ${p.green(SYMBOLS.check)} ${chosen==='auto'?`Colours follow the terminal (now: ${currentTheme().label})`:`Theme: ${p.bold(currentTheme().label)}`}`);
