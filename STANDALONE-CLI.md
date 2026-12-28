@@ -891,6 +891,35 @@ When a request reaches its budget, Codico stops before its next step and asks wh
 worth, or stop. An agent of `/team` that reaches its own stops and the lead is told; a message from the lead gives it
 another. The side panel shows the session's cost against its budget.
 
+### Smaller requests with ACCO
+
+[ACCO](https://github.com/elyrix-dev/ai-coding-context-optimizer) (AI Coding Context Optimizer) is a local service.
+Each request to OpenRouter or to a provider of your own key (Anthropic, OpenAI, Google, DeepSeek, Groq, Mistral, Grok,
+Cerebras) goes through it first. ACCO can send back a smaller copy, with large tool results and tool definitions
+shortened in ways it can recover exactly. Codico's own conversation, its edits and its checks do not change: only the
+copy that is sent does.
+
+```sh
+python -m pip install --upgrade acco     # Codico is made for ACCO 1.24 or later
+cd /path/to/your/project && acco sdk-serve .
+codico config set acco true              # then every session, and every background task, uses it
+codico doctor                            # is it answering, which version, for which project
+```
+
+- **It never stops a request.** When ACCO does not answer, is slower than `accoTimeoutMs` (3000 ms by default) or
+  declines, the request goes out as it was. The chat says so once.
+- **On this computer only:** `accoUrl` (default `http://127.0.0.1:8770`) must be a local address, because the copy
+  ACCO reads holds the conversation and the code.
+- **What it saved:** `/status` shows the requests that went through it, those it made smaller, the tokens saved (as
+  ACCO counts them) and the time it took. ACCO's own reports (`acco observability`) list them under `codico-cli`.
+- **The version:** Codico reads it from `/v1/health` once. An ACCO older than 1.24 still works, but is not sent the
+  options it does not know, and Codico suggests updating it. When ACCO serves another project than yours, Codico
+  says so: its recovery store and its savings are that project's.
+- **Not for local models, nor for logins:** requests to Ollama, Claude Code and ChatGPT do not go through it, because
+  ACCO has no request shape for them.
+
+The SDK takes it as `requestOptimizer: new AccoProviderOptimizer({ baseUrl, framework: 'my-agent' })`.
+
 ## Cross-platform tests
 
 CI already runs the main Node.js suite on `ubuntu-latest`, `windows-latest` and `macos-latest`; the standalone tests are added to that suite, the chat itself included (in a simulated terminal, with a fake local model). No platform-specific shell scripts are needed for installation or invocation. Terminal commands are launched with Codico's existing `terminalProcess` implementation, which uses the appropriate Windows or POSIX shell.

@@ -49,6 +49,8 @@ import { latestVersion, RegistryPackage, RegistryVersion, search as searchPackag
 import type { MarketplaceInstaller } from '../marketplaceInstaller';
 import { destinationText, indexCommand, INDEX_HELP, indexedText, indexModel, searchProjectIndex, updateProjectIndex } from './commands/indexCommand';
 import { embeddingEndpoint, removeIndex, savedIndex } from './semanticIndex';
+import { accoOptimizer, accoSummary, ACCO_TIMEOUT_MS, ACCO_URL } from './acco';
+import type { ProviderRequestOptimizer } from '../accoProviderOptimizer';
 import { GitHubError, planPullRequest, publishPullRequest, pullRequestContext, repositoryGitHub, reviewCommentsTask, searchGitHub } from './github';
 import { NodeWorkspace } from './nodeWorkspace';
 import { describe as describeRepositories } from '../crossRepo';
@@ -1386,6 +1388,16 @@ export async function main(argv:string[]):Promise<number> {
         let hooks=loadHooks();
         if(hooks.problems.length){warn(pe.yellow(`codico: .codico/hooks.json: ${hooks.problems[0]}`));}
         if(hooks.hooks.length&&!opts.allowHooks&&!(interactive&&stdin.isTTY)){warn(pe.gray(`  This project has ${hooks.hooks.length} hook(s) in .codico/hooks.json; they run with --allow-hooks.`));}
+        /**
+         * ACCO in front of OpenRouter and your own keys' providers (codico config set acco true): one for the session,
+         * shared by its agents, made again when its settings change. What it has to say is said once.
+         */
+        let accoMade:{settings:string;optimizer:ProviderRequestOptimizer|undefined}|undefined;
+        const requestOptimizer=():ProviderRequestOptimizer|undefined=>{
+            const settings=`${config.acco}|${config.accoUrl}|${config.accoTimeoutMs}`;
+            if(accoMade?.settings!==settings){accoMade={settings,optimizer:accoOptimizer(config,opts.cwd,message=>warn(pe.yellow('  '+message)))};}
+            return accoMade.optimizer;
+        };
         // Checkpoints before requests that may change files, for /undo.
         const checkpoints=new Checkpoints(opts.cwd);
         if(interactive){void checkpoints.prune();}
@@ -1478,7 +1490,7 @@ export async function main(argv:string[]):Promise<number> {
                     approve:async(kind,description)=>kind==='write'?true:(await review(kind,description,{command:/^Run command: ([\s\S]*)$/.exec(description)?.[1]},{name:member.name,cwd:folder})).approved,
                     review:(kind,description,request)=>kind==='write'?Promise.resolve({approved:true}):team.asking(member,()=>review(kind,description,request,{name:member.name,cwd:folder})),
                     maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project:new ProjectContext(folder),mcp,web,canAsk:false,summaryModel:config.summaryModel,onModelFailure:modelFailure,
-                    compaction:opts.compaction,commandTimeoutSeconds:opts.commandTimeoutSeconds,sandbox:sandboxChoice(),
+                    compaction:opts.compaction,commandTimeoutSeconds:opts.commandTimeoutSeconds,sandbox:sandboxChoice(),requestOptimizer:requestOptimizer(),
                     budget:config.agentTokenBudget?{tokens:config.agentTokenBudget}:undefined,
                     onEvent:e=>{
                         onEvent(e);
@@ -1530,7 +1542,7 @@ export async function main(argv:string[]):Promise<number> {
         const currentModel=():string=>planning&&opts.planModel?opts.planModel:reviewing&&config.reviewerModel?config.reviewerModel:opts.model;
         const makeAgent=(history:ChatMessage[]):StandaloneAgent=>{
             const instance=new StandaloneAgent({
-                cwd:opts.cwd,model:currentModel(),permissions:opts.permissions,approve,review,
+                cwd:opts.cwd,model:currentModel(),permissions:opts.permissions,approve,review,requestOptimizer:requestOptimizer(),
                 maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,mcp,browser,web,desktop,apps,debugging,onEvent:event,
                 extraInstructions:opts.system,compaction:opts.compaction,canAsk:interactive,commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,
@@ -2495,7 +2507,7 @@ export async function main(argv:string[]):Promise<number> {
                 ['sandbox',(config.sandbox??'unattended')==='off'?'off':sandboxProblem?`not available: ${sandboxProblem}`:`${(config.sandbox??'unattended')==='always'?'every command':'commands that run without asking'}${config.sandboxNetwork===false?', without network':''}`],
                 ['tokens',`${formatTokens(renderer.totals.promptTokens)} in · ${formatTokens(renderer.totals.completionTokens)} out`],
                 ['web',opts.allowWeb&&web?`on · ${web.describe()}`:'off (/web turns it on)'],['browser',opts.allowBrowser?'on':'off'],['apps',apps.origins.join(', ')||'none running'],['desktop',opts.allowDesktop?'on: other windows, each step asked unless allowed':'off (--allow-desktop)'],
-                ['mcp',mcp?`${mcp.tools.length} tools`:'off'],['verbose',opts.verbose?'on':'off'],
+                ['mcp',mcp?`${mcp.tools.length} tools`:'off'],['acco',accoSummary(config)],['verbose',opts.verbose?'on':'off'],
                 ['config',configFile()],
             ];
             stdout.write(rows.map(([k,v])=>`  ${p.gray(k.padEnd(12))}`+wrapStyled(v,Math.max(20,(stdout.columns||80)-15)).join('\n'+' '.repeat(14))).join('\n')+'\n');
@@ -3006,6 +3018,7 @@ export async function main(argv:string[]):Promise<number> {
             reviewerModel:config.reviewerModel??'the main model',writerModel:config.writerModel??'the main model',summaryModel:config.summaryModel??'the main model',accent:config.accent??'the theme\'s',
             marketplaceRegistry:config.marketplaceRegistry??'Codico\'s',
             embeddingModel:config.embeddingModel??'one Ollama has',
+            acco:!!config.acco,accoUrl:config.accoUrl??ACCO_URL,accoTimeoutMs:config.accoTimeoutMs??ACCO_TIMEOUT_MS,
         }[name]);
         /** Change one setting, from now on and for later sessions. */
         const changeSetting=async(name:Setting):Promise<void>=>{
@@ -3014,8 +3027,8 @@ export async function main(argv:string[]):Promise<number> {
             if(name==='planModel'){await chooseModel('Which model should write plans?',true,'plan');return;}
             if(name==='theme'){await chooseTheme('');return;}
             if(name==='layout'){await chooseLayout('');return;}
-            if(/Model$/.test(name)||name==='fallback'){await modelsMenu();return;}
-            const options={effort:['low','medium','high'],links:['vscode','file','off'],team:['ask','auto'],verbose:['true','false'],notify:['true','false'],mouse:['true','false'],sandbox:['unattended','always','off'],sandboxNetwork:['true','false'],languageServers:['ask','auto','off'],autoReview:['on','off'],webSearch:['auto','duckduckgo','brave','searxng']}[name as string];
+            if((/Model$/.test(name)&&name!=='embeddingModel')||name==='fallback'){await modelsMenu();return;}
+            const options={effort:['low','medium','high'],links:['vscode','file','off'],team:['ask','auto'],verbose:['true','false'],notify:['true','false'],mouse:['true','false'],sandbox:['unattended','always','off'],sandboxNetwork:['true','false'],acco:['true','false'],languageServers:['ask','auto','off'],autoReview:['on','off'],webSearch:['auto','duckduckgo','brave','searxng']}[name as string];
             const typed=options?await pick({title:name,quiet:true,footer:'enter to choose · esc leaves it',
                     choices:[...options.map(value=>({value,label:value,current:value===settingNow(name)})),{value:'default',label:'the usual one'}]})
                 :(await ask(p.gray(`  ${name} (now ${truncate(settingNow(name),40)}; empty leaves it, "default" is the usual one): `)))?.trim();

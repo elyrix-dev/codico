@@ -69,7 +69,7 @@ Run entirely offline. Prefix any model ID with `ollama/` — e.g. `ollama/qwen2.
 ### ACCO context optimization (optional)
 
 Codico can send its **provider-facing request copy** through a local
-[ACCO — AI Coding Context Optimizer](https://github.com/ehk2509/ai-coding-context-optimizer)
+[ACCO — AI Coding Context Optimizer](https://github.com/elyrix-dev/ai-coding-context-optimizer)
 service before the request reaches the provider. This applies to OpenRouter and to
 the direct providers (your own key: Anthropic, OpenAI, Google, DeepSeek, Groq, Mistral,
 Grok, Cerebras). Codico keeps the canonical chat
@@ -84,6 +84,11 @@ acco sdk-serve .
 Then enable **`codico.accoEnabled`** in VS Code. The default service URL is
 `http://127.0.0.1:8770` and can be changed with `codico.accoBaseUrl`.
 `codico.accoTimeoutMs` controls how long Codico waits for local optimization.
+
+Codico is made for ACCO 1.24 or later. It reads ACCO's version from `/v1/health` and names itself in ACCO's
+observability reports (`codico-vscode`; `codico-cli` in the terminal, where `codico config set acco true` turns it
+on). An older ACCO still works, without that option. The standalone CLI also says when ACCO serves another project,
+and shows the tokens saved in `/status`.
 
 The integration is deliberately fail-open: if ACCO is unavailable, times out, or
 declines a transform, Codico sends the original request unchanged. Non-loopback

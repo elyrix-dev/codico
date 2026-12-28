@@ -60,6 +60,12 @@ export interface StandaloneConfig {
   budget?: { tokens?: number; costUsd?: number };
   /** The project's language servers: the agent's lsp tool, and the errors each of its edits brings. */
   languageServers?: LanguageServers;
+  /**
+   * Each request to OpenRouter or to a provider of your own key passes through it before it is sent, and may come back
+   * smaller (ACCO: new AccoProviderOptimizer()). The conversation is not changed, only the copy that is sent. Requests to
+   * Ollama, Claude Code and ChatGPT do not pass through it.
+   */
+  requestOptimizer?: { optimize(provider: string, body: Record<string, unknown>): Promise<Record<string, unknown>> };
   /** Dev servers started with the app tool, shared among agents (default: each agent its own). */
   apps?: AppRunner;
   /** Other applications' windows, read and used through the accessibility interface: the desktop tool (CliDesktop). */
@@ -155,6 +161,10 @@ export declare function parseCliArgs(args:string[]):Record<string,unknown>;
 export declare function main(args:string[]):Promise<number>;
 export declare const HELP:string;
 export declare const CLI_SYSTEM_PROMPT:string;
+/** ACCO (AI Coding Context Optimizer, 1.24 or later) at a local address (default http://127.0.0.1:8770): start it with "acco sdk-serve .". Fail-open. */
+export declare class AccoProviderOptimizer { constructor(options?: { baseUrl?: string; timeoutMs?: number; framework?: string }); optimize(provider: string, body: Record<string, unknown>): Promise<Record<string, unknown>>; health(): Promise<{ status: string; version: string; root?: string } | undefined>; }
+/** What ACCO did in this process: requests, those made smaller, characters and tokens saved, requests sent as they were. */
+export declare function getAccoProviderTelemetry(): { attempts: number; changed: number; failOpen: number; inputChars: number; outputChars: number; charsSaved: number; totalLatencyMs: number; inputTokens: number; outputTokens: number; tokensSaved: number; version?: string };
 export declare class CliWeb { constructor(approve:(kind:'write'|'command',description:string)=>Promise<boolean>); }
 
 export interface Paint { enabled: boolean; [style: string]: unknown }

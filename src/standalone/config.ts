@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { THEMES } from './tui/theme';
+import { isLoopbackUrl } from './acco';
 
 export interface UserConfig {
     model?: string;
@@ -70,6 +71,12 @@ export interface UserConfig {
     marketplaceRegistry?: string;
     /** The model that embeds the project for its semantic index (codico index): ollama/<name>, direct:openai/<name>, … */
     embeddingModel?: string;
+    /** Requests to OpenRouter and to providers of one's own key go first through ACCO, a local service that makes them smaller (fail-open). */
+    acco?: boolean;
+    /** ACCO's address, on this computer only (default http://127.0.0.1:8770). */
+    accoUrl?: string;
+    /** How long a request waits for ACCO before it goes out as it is. */
+    accoTimeoutMs?: number;
 }
 
 export const CONFIG_KEYS: Record<keyof UserConfig, string> = {
@@ -110,6 +117,9 @@ export const CONFIG_KEYS: Record<keyof UserConfig, string> = {
     favoriteModels: 'Favourite models, with commas between them (tab in /model marks one)',
     marketplaceRegistry: 'The marketplace\'s registry, an index.json address (https), such as your company\'s own (default: Codico\'s)',
     embeddingModel: 'The model that embeds the project for codico index: ollama/nomic-embed-text (on this computer), direct:openai/text-embedding-3-small, direct:mistral/…, direct:google/… or an OpenRouter id (default: one Ollama has)',
+    acco: 'Send each request to OpenRouter or to a provider of your own key through ACCO first, a local service that makes it smaller; it goes out as it was when ACCO does not answer (true/false; start ACCO with: acco sdk-serve .)',
+    accoUrl: 'ACCO\'s address, on this computer (default http://127.0.0.1:8770)',
+    accoTimeoutMs: 'How long a request waits for ACCO before it goes out as it is, in milliseconds (100-60000, default 3000)',
 };
 
 export function configFile(home = os.homedir()): string {
@@ -133,6 +143,16 @@ function validate(key: string, value: unknown): unknown {
             const address = String(value).trim();
             if (!/^https:\/\/[^\s/]+\/\S*$/i.test(address) && !/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\/\S*$/i.test(address)) { throw new Error('marketplaceRegistry must be an https address of an index.json (or http on this computer)'); }
             return address;
+        }
+        case 'accoUrl': {
+            const address = String(value).trim().replace(/\/+$/, '');
+            if (!isLoopbackUrl(address)) { throw new Error('accoUrl must be an address on this computer, such as http://127.0.0.1:8770: the requests it reads hold the conversation and the code'); }
+            return address;
+        }
+        case 'accoTimeoutMs': {
+            const n = typeof value === 'number' ? value : Number(value);
+            if (!Number.isInteger(n) || n < 100 || n > 60_000) { throw new Error('accoTimeoutMs must be a whole number of milliseconds from 100 to 60000'); }
+            return n;
         }
         case 'embeddingModel': {
             const id = String(value).trim();
@@ -217,7 +237,7 @@ function validate(key: string, value: unknown): unknown {
         case 'effort':
             if (value === 'low' || value === 'medium' || value === 'high') { return value; }
             throw new Error('effort must be low, medium or high');
-        case 'verbose': case 'notify': case 'mouse': case 'sandboxNetwork':
+        case 'verbose': case 'notify': case 'mouse': case 'sandboxNetwork': case 'acco':
             if (typeof value === 'boolean') { return value; }
             if (value === 'true' || value === 'false') { return value === 'true'; }
             throw new Error(`${key} must be true or false`);

@@ -131,6 +131,7 @@ In CI, give the key as an environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API
 - **Web and browser:** turn them on with `--allow-web` and `--allow-browser` (which needs Chrome or Chromium).
 - **Debugger:** with commands allowed, Codico runs your program or `npm test` under the debugger and stops where it fails, with the call stack and the variables. Node needs nothing more; Python needs `debugpy`.
 - **Search by meaning:** `codico index` (or `/index`) embeds the project with a model on your computer (`ollama pull nomic-embed-text`) or a provider's. Codico's code search then also finds code by what it does, not only by its words.
+- **Smaller requests:** with [ACCO](https://github.com/elyrix-dev/ai-coding-context-optimizer) 1.24 running (`acco sdk-serve .`), `codico config set acco true` sends each request to OpenRouter or to your own key's provider through it first. It shortens large tool results and tool definitions, and `/status` shows the tokens saved. If ACCO does not answer, requests go out as they are.
 - **GitHub:** `/pr create` opens a pull request for your branch, `/pr comments` works through its review comments, and `/github <words>` searches the repository's issues. Save a token with `codico auth set github <token>`, or sign in to the GitHub CLI.
 
 ## Node.js SDK

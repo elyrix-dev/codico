@@ -13,6 +13,7 @@ import { openWrittenCallStart, partialCallOpenerLength, writtenToolCalls } from 
 import { scanToolFences } from '../toolParser';
 import { NodeWorkspace, CliApproval, CliPermission, CliReview } from './nodeWorkspace';
 import { semanticEvidence } from './semanticIndex';
+import type { ProviderRequestOptimizer } from '../accoProviderOptimizer';
 import { ProjectContext } from './projectContext';
 import { StdioMcp } from './mcp';
 import { CliBrowser } from './browser';
@@ -400,6 +401,12 @@ export interface StandaloneConfig {
      */
     keys?: Record<string, string | undefined>;
     /**
+     * Each request to OpenRouter or to a provider of your own key passes through it before it is sent, and may come
+     * back smaller (ACCO: AccoProviderOptimizer). The conversation is not changed, only the copy that is sent.
+     * Requests to Ollama, Claude Code and ChatGPT do not pass through it.
+     */
+    requestOptimizer?: ProviderRequestOptimizer;
+    /**
      * Tools the host runs itself instead of this agent's workspace, by name: an editor with its own approval cards,
      * undo, open documents, terminal, hooks and sandbox, and tools only it has (its browser, debugger, MCP servers,
      * web search). They are offered as the permission tier allows, and the host asks about them on its own cards.
@@ -611,12 +618,12 @@ export class StandaloneAgent {
             if (!keyName) { throw new Error(`Unsupported provider: ${direct.providerId}`); }
             const key = this.config.keys?.[keyName] ?? process.env[keyName];
             if (!key) { throw new Error(`${keyName} is required for model ${model}`); }
-            return streamDirect(key, history, direct.providerId, direct.modelId, undefined, signal, effort, system, tools);
+            return streamDirect(key, history, direct.providerId, direct.modelId, undefined, signal, effort, system, tools, undefined, this.config.requestOptimizer);
         }
         if (model.startsWith('direct:')) { throw new Error(`Invalid direct model: ${model}`); }
         const apiKey = this.config.keys?.OPENROUTER_API_KEY ?? process.env.OPENROUTER_API_KEY;
         if (!apiKey) { throw new Error('OPENROUTER_API_KEY is required. Alternatively select --model direct:provider/model or ollama/model.'); }
-        return streamOpenRouter(apiKey, history, model, undefined, signal, effort, system, tools);
+        return streamOpenRouter(apiKey, history, model, undefined, signal, effort, system, tools, undefined, this.config.requestOptimizer);
     }
 
     /** The context window (tokens) of the model, when known: from config, or asked from a local server. */

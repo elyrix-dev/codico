@@ -12,6 +12,7 @@ import { configFile, loadUserConfig } from './config';
 import { Paint, SYMBOLS } from './tui/ansi';
 import { ollamaModels } from './models';
 import { findRipgrep } from './nodeWorkspace';
+import { accoCheck } from './acco';
 export { ollamaModels };
 
 export interface DoctorCheck { name: string; status: 'ok' | 'warn' | 'fail'; detail: string }
@@ -93,6 +94,9 @@ export async function runDoctor(model: string, ollamaUrl: string, cwd: string): 
     }
     const keys = ['OPENROUTER_API_KEY', ...Object.values(KEY_FOR_PROVIDER)].filter(k => process.env[k]);
     checks.push({ name: 'API keys', status: 'ok', detail: keys.length ? keys.join(', ') : 'none set (local Ollama or CLI logins only)' });
+    // ACCO in front of the providers, when it is on: is it answering, which version, for which project
+    const acco = await accoCheck(loadUserConfig().config, cwd);
+    if (acco) { checks.push({ name: 'ACCO', ...acco }); }
     let playwright = false;
     try { require.resolve('playwright-core'); playwright = true; } catch { /* optional */ }
     checks.push({ name: 'Browser tools', status: playwright ? 'ok' : 'warn', detail: playwright ? 'playwright-core available (--allow-browser)' : 'playwright-core not installed; --allow-browser unavailable' });
