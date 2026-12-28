@@ -860,7 +860,8 @@ the tests under the debugger, stops where they fail, and reads the call stack an
   `python` or `debugpy` ones; `${workspaceFolder}` and `${env:…}` are filled in).
 - **Where it stops:** at breakpoints, which can have a condition or write a message instead of stopping (`{expression}`
   in it is evaluated). By default it also stops where an exception is thrown, including a failing assertion that the
-  test runner catches. It stops at the program's own line, and exceptions thrown and caught inside Node or a package
+  test runner catches (with Node 22 or later: Node 20 does not stop on a caught exception that Node's own code, such
+  as `assert`, threw). It stops at the program's own line, and exceptions thrown and caught inside Node or a package
   do not stop it. Each stop is reported with its reason, the source around the line, the call stack, the variables and
   the program's recent output.
 - **From there,** Codico continues, steps (over, into, out), pauses, evaluates an expression where it stopped, runs

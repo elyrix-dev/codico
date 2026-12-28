@@ -96,6 +96,11 @@ test('evaluating what could change the program is asked for; Node refuses side e
   await run('stop');
 });
 
+// Node's own code (its assert) is left out of what the debugger stops in. From Node 22, V8 still stops on an exception
+// thrown there when the program's frames are between the throw and the catch; Node 20's V8 does not stop on a caught
+// exception whose top frame is left out.
+const STOPS_IN_NODE_CODE = Number(process.versions.node.split('.')[0]) >= 22;
+
 test('a failing assertion stops where the program asserts, even when a test runner catches it; uncaught only goes past it', async t => {
   const cwd = tempDir(t, 'codico-debug-');
   fs.writeFileSync(path.join(cwd, 'check.js'), [
@@ -104,15 +109,23 @@ test('a failing assertion stops where the program asserts, even when a test runn
     '  assert.strictEqual(value, 3);',
     '}',
     "try { check(2); } catch (error) { console.log('caught', error.code); }",
+    "function own() { throw new RangeError('out of range'); }",
+    "try { own(); } catch (error) { console.log('caught', error.name); }",
     '',
   ].join('\n'));
   const { run } = debuggerFor(t, cwd);
-  const stopped = await run('start', { program: 'check.js' });
-  assert.match(stopped, /Stopped \(exception: AssertionError\) in check at check\.js:3\./, 'at the program\'s own line, not in Node\'s assert');
-  assert.match(stopped, /Exception: AssertionError(?: \[ERR_ASSERTION\])?: Expected values to be strictly equal:\n\n2 !== 3/);
-  assert.match(stopped, /assert \(function\) = ƒ function assert\(\.\.\.args\)(?:\n|$)/, 'a function shown by its first line');
-  assert.match(stopped, /value \(number\) = 2/);
-  assert.match(await run('continue'), /ended with exit code 0[\s\S]*caught ERR_ASSERTION/);
+  let stopped = await run('start', { program: 'check.js' });
+  if (STOPS_IN_NODE_CODE) {
+    assert.match(stopped, /Stopped \(exception: AssertionError\) in check at check\.js:3\./, 'at the program\'s own line, not in Node\'s assert');
+    assert.match(stopped, /Exception: AssertionError(?: \[ERR_ASSERTION\])?: Expected values to be strictly equal:\n\n2 !== 3/);
+    assert.match(stopped, /assert \(function\) = ƒ function assert\(\.\.\.args\)(?:\n|$)/, 'a function shown by its first line');
+    assert.match(stopped, /value \(number\) = 2/);
+    stopped = await run('continue');
+  }
+  // Thrown by the program's own code and caught there: it stops on every Node
+  assert.match(stopped, /Stopped \(exception: RangeError\) in own at check\.js:6\./);
+  assert.match(stopped, /Exception: RangeError: out of range/);
+  assert.match(await run('continue'), /ended with exit code 0[\s\S]*caught RangeError/);
   assert.match(await run('start', { program: 'check.js', exceptions: 'uncaught' }), /Started node check\.js under the debugger \(exceptions: uncaught\)\.\nThe program ended with exit code 0/);
 });
 
