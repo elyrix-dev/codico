@@ -127,10 +127,18 @@ const NOT_THE_PROGRAM = ['^node:', '^internal/', '/node_modules/'];
 const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const anyCase = (text: string): string => process.platform === 'win32' ? text.replace(/[a-z]/gi, c => `[${c.toLowerCase()}${c.toUpperCase()}]`) : text;
 
-/** The scripts of a file, as Node names them: a file:// address, or the path itself; on Windows in any case. */
+/**
+ * The scripts of a file, as Node names them: a file:// address, or the path itself; on Windows in any case. The
+ * address as pathToFileURL writes it, and as the inspector does, which leaves some characters as they are: the ~ of
+ * a Windows short name (C:\Users\RUNNER~1) is %7E in one and ~ in the other.
+ */
 export function scriptRegex(file: string): string {
     const plain = file.split(/[\\/]/).map(escapeRegex).join('[\\\\/]');
-    return `^(?:${anyCase(escapeRegex(pathToFileURL(file).href))}|${anyCase(plain)})$`;
+    const href = pathToFileURL(file).href;
+    let decoded = href;
+    try { decoded = decodeURI(href); } catch { /* as written */ }
+    const urls = [...new Set([href, decoded])].map(url => anyCase(escapeRegex(url)));
+    return `^(?:${[...urls, anyCase(plain)].join('|')})$`;
 }
 
 function scriptPath(url: string): string | undefined {

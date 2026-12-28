@@ -8,6 +8,7 @@
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { nativeFolder } from '../../backgroundGit';
 import { CommandContext, takeOption } from './context';
 import type { Confirm } from './pr';
 
@@ -73,7 +74,9 @@ export async function uncommittedOf(cwd: string, files: string[]): Promise<strin
     if (!files.length) { return []; }
     const status = await git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', ...files]);
     if (status.code !== 0) { return []; }
-    const root = (await git(cwd, ['rev-parse', '--show-toplevel'])).stdout.trim();
+    // Both as the file system names them: git says C:\Users\runneradmin where the folder may be C:\Users\RUNNER~1
+    const root = nativeFolder((await git(cwd, ['rev-parse', '--show-toplevel'])).stdout.trim());
+    const here = nativeFolder(cwd);
     const changed = new Set<string>();
     const entries = status.stdout.split('\0');
     for (let i = 0; i < entries.length; i++) {
@@ -81,7 +84,7 @@ export async function uncommittedOf(cwd: string, files: string[]): Promise<strin
         if (entry.length < 4) { continue; }
         const code = entry.slice(0, 2);
         // Paths are the repository's: back to the folder's
-        changed.add(path.relative(cwd, path.join(root, entry.slice(3))).split(path.sep).join('/'));
+        changed.add(path.relative(here, path.join(root, entry.slice(3))).split(path.sep).join('/'));
         if (code[0] === 'R' || code[0] === 'C') { i++; }
     }
     return files.filter(file => changed.has(file.split(path.sep).join('/')));

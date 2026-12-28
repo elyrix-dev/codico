@@ -34,7 +34,7 @@ import { replayItems, replayText } from './replay';
 import { Choice, select, selectMany, SelectOptions } from './tui/select';
 import { Footer } from './tui/footer';
 import { CommandContext } from './commands/context';
-import { repositoryRoot } from '../backgroundGit';
+import { repositoryRoot, withinRepository } from '../backgroundGit';
 import { historyCommand } from './commands/history';
 import { configPath as mcpConfigPath, mcpCommand, MCP_CATALOG } from './commands/mcpCommand';
 import { authCommand, applyCredentials, PROVIDER_KEYS, SERVICE_KEYS } from './commands/auth';
@@ -846,7 +846,7 @@ export async function main(argv:string[]):Promise<number> {
         const dir=path.join(codicoHome(),'worktrees',`${path.basename(root)}-${new Date().toISOString().replace(/[:.]/g,'-').slice(0,19)}`);
         const added=spawnSync('git',['-C',root,'worktree','add','--detach',dir,'HEAD'],{encoding:'utf8',windowsHide:true});
         if(added.status!==0){stderr.write('codico: could not create the worktree: '+(added.stderr||'').trim().split('\n')[0]+'\n');return 1;}
-        opts.cwd=path.join(dir,path.relative(root,opts.cwd));
+        opts.cwd=path.join(dir,withinRepository(root,opts.cwd));
         stderr.write(pe.gray(`  Working in a new worktree: ${dir}\n  Your checkout is untouched. When done: commit there, or remove it with git -C "${root}" worktree remove "${dir}"`)+'\n');
     }
 

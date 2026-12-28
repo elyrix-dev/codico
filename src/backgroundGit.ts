@@ -22,6 +22,19 @@ const firstLine = (text: string) => text.trim().split('\n')[0]?.trim() ?? '';
 /** git's own reason: the line it marks as fatal or error, without the progress lines around it. */
 const gitReason = (text: string) => text.split('\n').map(line => line.trim()).find(line => /^(?:fatal|error):/i.test(line))?.replace(/^(?:fatal|error):\s*/i, '') ?? firstLine(text);
 
+/**
+ * A folder as the file system names it. git gives long names (C:\Users\runneradmin) where a folder handed to Codico
+ * may be in Windows' short form (C:\Users\RUNNER~1): compared as written, they are two places.
+ */
+export function nativeFolder(folder: string): string {
+    try { return fs.realpathSync.native(folder); } catch { return path.resolve(folder); }
+}
+
+/** Where `folder` is below the repository's top folder `root` ('' for the top), both named as the file system names them. */
+export function withinRepository(root: string, folder: string): string {
+    return path.relative(nativeFolder(root), nativeFolder(folder));
+}
+
 /** The top folder of the repository that holds `folder`, or undefined when it is not in one. */
 export async function repositoryRoot(folder: string): Promise<string | undefined> {
     const result = await git(folder, ['rev-parse', '--show-toplevel']);

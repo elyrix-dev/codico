@@ -180,6 +180,10 @@ test('breakpoint conditions and logpoints, as the inspector takes them', () => {
   assert.ok(regex.test(path.resolve('/work/app/src/a.js')));
   assert.equal(regex.test(path.resolve('/work/app/src/b.js')), false);
   if (process.platform === 'win32') { assert.ok(regex.test(path.resolve('/work/app/src/a.js').toUpperCase()), 'on Windows, in any case'); }
+  // A Windows short name (C:\Users\RUNNER~1): pathToFileURL writes its ~ as %7E, the inspector leaves it as it is
+  const shortName = new RegExp(m.scriptRegex(path.resolve('/work/RUNNER~1/a.js')));
+  const address = require('url').pathToFileURL(path.resolve('/work/RUNNER~1/a.js')).href;
+  assert.ok(shortName.test(address) && shortName.test(address.replace(/%7E/gi, '~')), address);
 });
 
 test('the agent\'s debug calls: asked like a command, refused without commands, and only for paths of the workspace', async t => {
@@ -195,7 +199,8 @@ test('the agent\'s debug calls: asked like a command, refused without commands, 
   assert.equal(asked.length, 1);
   assert.equal(asked[0][0], 'command');
   assert.equal(asked[0][1], 'Run under the debugger: node add.js');
-  assert.match(asked[0][2], /^node .*add\.js$/, 'the command line, for the rules of what runs without asking');
+  // Quoted where the path has a character a shell could read (the ~ of C:\Users\RUNNER~1)
+  assert.match(asked[0][2], /^node (?:\S*add\.js|"[^"]*add\.js"|'[^']*add\.js')$/, 'the command line, for the rules of what runs without asking');
   assert.equal(await debug({ action: 'stop' }), '[debug stop] Stopped.');
   assert.match(await debug({ action: 'breakpoint', file: '../elsewhere.js', line: 1 }), /^\[debug breakpoint\] ERROR: Path escapes the workspace/);
   const reading = new m.NodeWorkspace(cwd, 'edits', async () => true);

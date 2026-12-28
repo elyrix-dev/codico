@@ -20,7 +20,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { commitTaskWork, createWorktree, git, mergeTask, removeWorktree, repositoryRoot, taskChanges, uncommittedCount } from '../../backgroundGit';
+import { commitTaskWork, createWorktree, git, mergeTask, removeWorktree, repositoryRoot, taskChanges, uncommittedCount, withinRepository } from '../../backgroundGit';
 import { branchName, worktreeFolderName } from '../../backgroundTasks';
 import { codicoHome } from '../projectContext';
 import { CommandContext, timeAgo } from './context';
@@ -105,7 +105,7 @@ export async function startTask(options: { task: string; cwd: string; args: stri
     const made = await createWorktree(repoRoot, where, branch, 'HEAD');
     if ('error' in made) { return { error: made.error }; }
     const uncommitted = await uncommittedCount(repoRoot);
-    const cwd = path.join(where, path.relative(repoRoot, options.cwd));
+    const cwd = path.join(where, withinRepository(repoRoot, options.cwd));
     const job = startJob(options.task, cwd, options.args, options.entry, undefined, options.input, {
         id, env: options.asks ? { CODICO_JOB_ASKS: options.asks } : {},
         job: { worktree: { path: where, branch, baseCommit: made.baseCommit, repoRoot, ...(made.baseBranch ? { baseBranch: made.baseBranch } : {}) }, flags: options.flags, ...(options.asks ? { asks: options.asks } : {}) },
