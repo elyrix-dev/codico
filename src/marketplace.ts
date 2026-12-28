@@ -1,3 +1,4 @@
+import { HOOK_EVENTS } from './hooks';
 import { PackageFile } from './packageArchive';
 import { nameProblem } from './userExtensions';
 
@@ -69,7 +70,6 @@ const ID_RE = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9-]{0,49}$/;
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/;
 const COMMIT_RE = /^[0-9a-f]{40}$/;
 const HASH_RE = /^sha256-[0-9a-f]{64}$/;
-const HOOK_EVENTS = ['beforeEdit', 'afterEdit', 'beforeCommand', 'afterCommand'];
 
 /** Version order: -1, 0 or 1 (pre-releases before their release). */
 export function compareVersions(a: string, b: string): number {
@@ -145,7 +145,7 @@ export function readManifest(files: PackageFile[]): PackageManifest | { error: s
     }
     const hooks = Array.isArray(raw.hooks) ? raw.hooks as Array<Record<string, unknown>> : [];
     for (const hook of hooks) {
-        if (!HOOK_EVENTS.includes(String(hook?.event)) || typeof hook?.command !== 'string' || !hook.command.trim()) { problems.push(`a hook needs an event (${HOOK_EVENTS.join(', ')}) and a command`); }
+        if (!HOOK_EVENTS.some(event => event === hook?.event) || typeof hook?.command !== 'string' || !hook.command.trim()) { problems.push(`a hook needs an event (${HOOK_EVENTS.join(', ')}) and a command`); }
     }
     if (problems.length) { return { error: problems.join('; ') }; }
     return {

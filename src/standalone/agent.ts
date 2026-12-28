@@ -15,6 +15,7 @@ import { NodeWorkspace, CliApproval, CliPermission, CliReview } from './nodeWork
 import { semanticEvidence } from './semanticIndex';
 import type { ProviderRequestOptimizer } from '../accoProviderOptimizer';
 import { ProjectContext } from './projectContext';
+import { Lifecycle, HookDenied, type HookData, type HookStatus, type LifecycleSource } from './lifecycle';
 import type { PluginHost } from './plugins/host';
 import { StdioMcp } from './mcp';
 import { CliBrowser } from './browser';
@@ -410,7 +411,8 @@ export interface StandaloneConfig {
     /** 'off': never summarise the conversation to fit the window (default 'auto'). */
     compaction?: 'auto' | 'off';
     /** Project hooks run around edits and commands (.codico/hooks.json). */
-    hooks?: { before(tool: ToolCall, signal: AbortSignal): Promise<string>; after(tool: ToolCall, result: string, signal: AbortSignal): Promise<string> };
+    lifecycle?: Lifecycle;
+    hooks?: LifecycleSource & { before(tool: ToolCall, signal: AbortSignal): Promise<string>; after(tool: ToolCall, result: string, signal: AbortSignal): Promise<string> };
     /**
      * API keys by the name of the environment variable that would hold them (OPENROUTER_API_KEY, ANTHROPIC_API_KEY…),
      * given by a host that keeps them elsewhere (VS Code's secret storage); the environment is read for the others.
@@ -496,14 +498,39 @@ export class StandaloneAgent {
     /** Messages queued too late for the turn that just ended (the caller runs them next). */
     takePendingSteers(): string[] { return this.pendingSteers.splice(0); }
     private readonly config: StandaloneConfig;
+    private readonly lifecycle: Lifecycle;
     private readonly listeners = new Set<(event: StandaloneEvent) => void>();
+    private turn?: { id: string; signal: AbortSignal };
+
+    private fire(data: Omit<HookData, 'model'> & { model?: string }, signal?: AbortSignal): Promise<void> {
+        return this.lifecycle.fire({ model: this.config.model, ...data, turnId: this.turn?.id, step: this.turn ? this.lastSteps : undefined }, signal);
+    }
+
+    private async permission<T extends { approved: boolean }>(kind: string, action: () => Promise<T>): Promise<T> {
+        const signal = this.turn?.signal;
+        await this.fire({ event: 'permissionRequest', subject: kind }, signal);
+        signal?.throwIfAborted();
+        let status: HookStatus = 'error';
+        try {
+            const answer = await action();
+            status = answer.approved ? 'success' : 'denied';
+            return answer;
+        } finally {
+            await this.fire({ event: 'permissionResult', subject: kind, status }, signal);
+        }
+    }
 
     /** Rules for some files that already apply, so each is announced once. */
     private readonly appliedRules = new Set<string>();
 
     constructor(config: StandaloneConfig) {
         this.config = config;
-        this.workspace = new NodeWorkspace(config.cwd, config.permissions ?? 'read', config.approve, config.review);
+        this.lifecycle = config.lifecycle ?? new Lifecycle(() => [config.plugins, config.hooks], text => this.emit({ type: 'thinking', text }));
+        const approve: CliApproval = async (kind, description, always) =>
+            (await this.permission(kind, async () => ({ approved: await config.approve?.(kind, description, always) ?? false }))).approved;
+        const review: CliReview | undefined = config.review && ((kind, description, request) =>
+            this.permission(kind, () => config.review!(kind, description, request)));
+        this.workspace = new NodeWorkspace(config.cwd, config.permissions ?? 'read', approve, review);
         this.workspace.unsaved = config.unsaved;
         if (config.commandTimeoutSeconds) { this.workspace.commandTimeoutMs = config.commandTimeoutSeconds * 1000; }
         this.budget = config.budget;
@@ -629,6 +656,24 @@ export class StandaloneAgent {
             .filter(Boolean).join('\n\n');
     }
 
+    /** Observe the transport itself, including retries, summaries and review calls. Never send history to hooks. */
+    private async *modelStream(purpose: NonNullable<HookData['purpose']>, history: ChatMessage[], signal: AbortSignal,
+        tools: NativeToolDefinition[], system: string, model = this.config.model): AsyncIterable<StreamChunk> {
+        const data = { subject: model, model, purpose };
+        await this.fire({ event: 'beforeModel', ...data }, signal);
+        let status: HookStatus = 'success';
+        let tokens: number | undefined;
+        try {
+            const stream = this.config.stream?.(history, tools, signal) ?? this.provider(history, signal, tools, system, model);
+            for await (const chunk of stream) {
+                if (chunk.type === 'usage') { tokens = chunk.totalTokens; }
+                if (chunk.type === 'stream_error' || (chunk.type === 'finish' && chunk.reason === 'error')) { status = 'error'; }
+                yield chunk;
+            }
+        } catch (error) { status = 'error'; throw error; }
+        finally { await this.fire({ event: 'afterModel', ...data, status, tokens }, signal); }
+    }
+
     private provider(history: ChatMessage[], signal: AbortSignal, tools: NativeToolDefinition[], systemOverride?: string, model = this.config.model): AsyncIterable<StreamChunk> {
         const effort = this.config.effort ?? 'medium';
         const system = systemOverride ?? this.systemPrompt();
@@ -716,11 +761,13 @@ export class StandaloneAgent {
         const budgets = compactionBudgets(window);
         const plan = planCompaction(this.history, { maxTailChars: budgets.maxTailChars });
         if (!plan) { return false; }
+        const model = this.config.summaryModel ?? this.config.model;
+        await this.fire({ event: 'beforeCompact', subject: model, model }, signal);
         const overhead = this.systemPrompt().length + JSON.stringify(this.definitions()).length;
         const before = this.estimateTokens(this.outgoingHistory(window), overhead);
         this.emit({ type: 'thinking', text: 'Compacting' });
         const request: ChatMessage[] = [{ role: 'user', content: summarizerPrompt(plan, budgets.transcriptChars) }];
-        const transport = this.config.stream?.(request, [], signal) ?? this.provider(request, signal, [], SUMMARIZER_SYSTEM, this.config.summaryModel);
+        const transport = this.modelStream('compact', request, signal, [], SUMMARIZER_SYSTEM, model);
         let summary = '';
         for await (const chunk of transport) {
             if (signal.aborted) { throw new Error('Agent stopped'); }
@@ -738,6 +785,7 @@ export class StandaloneAgent {
         this.history.splice(0, this.history.length, ...buildCompactedHistory(summary, plan));
         this.lastPromptTokens = 0;
         const after = this.estimateTokens(this.outgoingHistory(window), overhead);
+        await this.fire({ event: 'afterCompact', subject: model, model, tokens: after }, signal);
         this.emit({ type: 'compacted', ok: true, text: `Compacted the conversation to fit the model (${formatK(before)} → ${formatK(after)} tokens)`, promptTokens: before, completionTokens: after });
         return true;
     }
@@ -748,7 +796,7 @@ export class StandaloneAgent {
      */
     async complete(prompt: string, system: string, signal: AbortSignal = new AbortController().signal): Promise<string> {
         const request: ChatMessage[] = [{ role: 'user', content: prompt }];
-        const transport = this.config.stream?.(request, [], signal) ?? this.provider(request, signal, [], system, this.config.summaryModel);
+        const transport = this.modelStream('complete', request, signal, [], system, this.config.summaryModel);
         let answer = '';
         for await (const chunk of transport) {
             if (signal.aborted) { throw new Error('Agent stopped'); }
@@ -763,25 +811,39 @@ export class StandaloneAgent {
     /** Run one user request; preserve history when the same agent handles another prompt. */
     async run(prompt: string, signal: AbortSignal = new AbortController().signal, images: string[] = []): Promise<string> {
         // Another model may take over for this request (onModelFailure); the next one starts with this one again.
+        if (!prompt.trim()) { return ''; }
         const chosen = this.config.model;
+        this.turn = { id: randomUUID(), signal };
+        this.lastSteps = 0;
+        this.changes = 0;
+        this.lastVerification = undefined;
+        Object.assign(this.spent, { tokens: 0, costUsd: 0 });
+        let status: HookStatus = 'error';
         try {
+            await this.fire({ event: 'beforePrompt', subject: 'prompt', prompt }, signal);
             const answer = await this.request(prompt, signal, images);
+            signal.throwIfAborted();
+            await this.fire({ event: 'afterPrompt', subject: 'prompt', output: answer.slice(-8000) }, signal);
             if (answer && this.config.permissions === 'all') {
                 await this.config.plugins?.turnEnd({ model: this.config.model, steps: this.lastSteps, changes: this.changes },
                     signal, text => this.emit({ type: 'thinking', text }));
             }
+            status = 'success';
             return answer;
+        } catch (error) {
+            if (error instanceof HookDenied) { status = 'denied'; }
+            throw error;
+        } finally {
+            if (signal.aborted) { status = 'cancelled'; }
+            try {
+                await this.fire({ event: 'stop', subject: status, status, changes: this.changes, tokens: this.spent.tokens },
+                    signal.aborted ? AbortSignal.timeout(2000) : signal);
+            } finally { this.turn = undefined; this.config.model = chosen; }
         }
-        finally { this.config.model = chosen; }
     }
 
     private async request(prompt: string, signal: AbortSignal, images: string[]): Promise<string> {
-        if (!prompt.trim()) { return ''; }
-        Object.assign(this.spent, { tokens: 0, costUsd: 0 });
-        this.lastVerification = undefined;
-        this.lastSteps = 0;
         this.changedFrom.clear();
-        this.changes = 0;
         let reviews = 0;
         let reviewedAt = -1;
         let remaining: string[] = [];
@@ -822,6 +884,7 @@ export class StandaloneAgent {
             // results they were typed during), so the model reads them at this step. The projector sees
             // the edited last message and re-sends it.
             for (const text of this.pendingSteers.splice(0)) {
+                await this.fire({ event: 'beforePrompt', subject: 'steer', prompt: text }, signal);
                 addSteer(this.history, text);
                 this.emit({ type: 'steered', text });
             }
@@ -839,7 +902,7 @@ export class StandaloneAgent {
             let readUpTo: 'repeated' | 'many' | undefined;
             let callsRead = 0, callsReadEnd = 0;
             const sameCalls = new Map<string, number>();
-            const transport = this.config.stream?.(outgoing, definitions, replyStop.signal) ?? this.provider(outgoing, replyStop.signal, definitions, system);
+            const transport = this.modelStream('turn', outgoing, replyStop.signal, definitions, system);
             try {
                 for await (const chunk of transport) {
                     if (signal.aborted) { throw new Error('Agent stopped'); }
@@ -888,6 +951,7 @@ export class StandaloneAgent {
             } catch (error) {
                 // Codico stopped reading the reply itself (a call written again): what it read is the reply
                 if (!readUpTo || signal.aborted) {
+                    if (error instanceof HookDenied) { throw error; }
                     // A request refused for its size: compact once and send it again instead of failing the task.
                     const message = error instanceof Error ? error.message : String(error);
                     if (!signal.aborted && !overflowRetried && !response && isContextOverflow(message)) {
@@ -1111,7 +1175,7 @@ export class StandaloneAgent {
         const request: ChatMessage[] = [{ role: 'user', content: `[The user's request]\n${prompt.trim()}\n\n[The agent's answer]\n${answer.trim()}\n\n[Checks]\n${report?.note ?? 'None were run.'}\n\n[The change]\n${pieces.join('\n')}` }];
         let text = '';
         try {
-            const transport = this.config.stream?.(request, [], signal) ?? this.provider(request, signal, [], REVIEW_SYSTEM, model);
+            const transport = this.modelStream('review', request, signal, [], REVIEW_SYSTEM, model);
             for await (const chunk of transport) {
                 if (signal.aborted) { throw new Error('Agent stopped'); }
                 if (chunk.type === 'content') { text += chunk.text; }
@@ -1219,18 +1283,20 @@ export class StandaloneAgent {
         const guarded = async (run: () => Promise<string>): Promise<string> => {
             const refused = await this.config.plugins?.hook(tool, signal) || await this.config.hooks?.before(tool, signal);
             if (refused) { before = undefined; return refused; }
+            signal.throwIfAborted();
             const output = await run();
             return output + (await this.config.hooks?.after(tool, output, signal) ?? '')
                 + (await this.config.plugins?.hook(tool, signal, output) ?? '');
         };
+        let items: StandaloneEvent['items'];
+        const data = { subject: tool.type, tool, callId };
         try {
+            await this.fire({ event: 'beforeTool', ...data }, signal);
             if (tool.type === 'update_todo') {
-                const items = tool.items.slice(0, 20).map(item => ({ status: item.status, text: item.text.slice(0, 200) }));
+                items = tool.items.slice(0, 20).map(item => ({ status: item.status, text: item.text.slice(0, 200) }));
                 const symbols = { done: 'x', active: '~', pending: ' ', failed: '!' };
                 result = items.map(item => `- [${symbols[item.status]}] ${item.text}`).join('\n');
                 this.activePlan = result;
-                this.emit({ type: 'toolResult', callId, argument, items, tool: tool.type, text: result, ok: true });
-                return result;
             } else if (hosted) {
                 before = tool.type === 'write_file' || tool.type === 'edit_file' ? this.readForDiff(tool.filepath) : undefined;
                 result = await guarded(() => hosted.run(tool, signal));
@@ -1251,12 +1317,20 @@ export class StandaloneAgent {
             } else if (tool.type === 'delegate' && this.config.allowDelegation !== false) {
                 const watch = this.config.onHelper?.(tool.task);
                 const helper = new StandaloneAgent({ ...this.config, ...(watch ? { model: watch.model } : {}), permissions: 'read', approve: async () => false, review: undefined, hostTools: undefined, pause: undefined,
-                    allowDelegation: false, team: undefined, onHelper: undefined, plugins: undefined, mcp: undefined, browser: undefined, web: undefined, onEvent: watch?.event, canAsk: false,
+                    allowDelegation: false, team: undefined, onHelper: undefined, plugins: undefined, hooks: undefined, lifecycle: undefined, mcp: undefined, browser: undefined, web: undefined, onEvent: watch?.event, canAsk: false,
                     maxSteps: Math.min(8, this.config.maxSteps ?? 8) });
+                const child = { subject: 'delegate', callId, model: watch?.model ?? this.config.model };
+                await this.fire({ event: 'subagentStart', ...child }, signal);
+                let status: HookStatus = 'error';
                 try {
                     result = (await helper.run(tool.task, signal)).slice(0, 12000);
+                    status = 'success';
                     watch?.end(result);
                 } catch (error) { watch?.end(undefined, (error as Error).message); throw error; }
+                finally {
+                    await this.fire({ event: 'subagentStop', ...child, status: signal.aborted ? 'cancelled' : status },
+                        signal.aborted ? AbortSignal.timeout(2000) : signal);
+                }
             } else if (tool.type === 'team' && this.config.team) {
                 result = await this.config.team.run(tool, signal);
             } else if (tool.type === 'lsp' && this.config.languageServers) {
@@ -1265,7 +1339,7 @@ export class StandaloneAgent {
                 before = tool.type === 'write_file' || tool.type === 'edit_file' ? this.readForDiff(tool.filepath) : undefined;
                 result = await guarded(() => this.workspace.execute(tool, signal, text => this.emit({ type: 'toolOutput', callId, tool: tool.type, text })));
             }
-        } catch (error) { result = `Tool error: ${error instanceof Error ? error.message : String(error)}`; }
+        } catch (error) { result = error instanceof HookDenied ? error.message : `Tool error: ${error instanceof Error ? error.message : String(error)}`; }
         const failed = /^(?:Not a file|File too large|Binary file:|Denied:|Tool error:|Edit rejected:|Tool '|\[MCP tool error\]|Memory error:|\[team \w+\] ERROR|Stopped(?:$|\s)|\[\w+\] Refused by the project's)/.test(result);
         const commandFailed = (tool.type === 'run_terminal' || tool.type === 'get_diagnostics') &&
             (!/^Exit code: 0(?:\s|$)/.test(result) || /\((?:timed out|stopped)\)/.test(result));
@@ -1276,7 +1350,9 @@ export class StandaloneAgent {
         // What the language server sees in the file now: the model reads it at once and can correct what it broke.
         const problems = ok && (tool.type === 'write_file' || tool.type === 'edit_file') ? await this.problemsAfter(tool.filepath) : undefined;
         if (problems) { result += problems.text; }
-        this.emit({ type: 'toolResult', callId, argument, tool: tool.type, text: result.slice(0, 12000), ok, diff, ...(problems ? { problems: problems.counts } : {}) });
+        const status = ok ? 'success' : /^(Denied:|Edit rejected:|\[\w+\] Refused by)/.test(result) ? 'denied' : 'error';
+        await this.fire({ event: ok ? 'afterTool' : 'toolError', ...data, status, output: result.slice(-8000) }, signal);
+        this.emit({ type: 'toolResult', callId, argument, ...(items ? { items } : {}), tool: tool.type, text: result.slice(0, 12000), ok, diff, ...(problems ? { problems: problems.counts } : {}) });
         return result;
     }
 }

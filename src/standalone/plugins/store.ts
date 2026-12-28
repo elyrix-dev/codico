@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { z } from 'zod';
 import { codicoHome } from '../projectContext';
+import { HOOK_EVENTS } from '../../hooks';
 import { guest } from './runtime';
 
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,29}$/);
@@ -20,7 +21,7 @@ const contribution = z.discriminatedUnion('kind', [
     z.strictObject({ ...item, kind: z.literal('tool'), inputSchema: z.looseObject({ type: z.literal('object') }) }),
     z.strictObject({ ...item, kind: z.literal('provider'), models: z.array(z.string().regex(/^[a-zA-Z0-9._/-]{1,120}$/)).max(50).optional() }),
     z.strictObject({ ...item, kind: z.literal('command') }),
-    z.strictObject({ ...item, kind: z.literal('hook'), event: z.enum(['beforeEdit', 'afterEdit', 'beforeCommand', 'afterCommand']) }),
+    z.strictObject({ ...item, kind: z.literal('hook'), event: z.enum(HOOK_EVENTS), match: z.string().min(1).max(200).optional() }),
     z.strictObject({ ...item, kind: z.literal('integration'), event: z.enum(['manual', 'turnEnd']) }),
 ]);
 const bundle = z.strictObject({ manifest, source: z.string().min(1).max(256 * 1024) });

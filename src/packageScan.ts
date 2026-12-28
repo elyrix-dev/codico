@@ -85,7 +85,7 @@ export function scanPackage(manifest: PackageManifest, files: PackageFile[]): Sc
             if (value && /(?:key|token|secret|password)/i.test(key)) { findings.push({ severity: 'warning', file: `MCP server ${name}`, rule: 'bundled-secret', text: `ships a value for ${key}; you should set your own` }); }
         }
     }
-    for (const hook of manifest.hooks ?? []) { findings.push({ severity: 'info', file: `hook ${hook.name ?? hook.event}`, rule: 'hook', text: `runs "${hook.command}" ${hook.event === 'beforeEdit' || hook.event === 'beforeCommand' ? 'before' : 'after'} ${/Edit$/.test(hook.event) ? 'file edits' : 'commands'}${hook.match ? ` matching ${hook.match}` : ''} (asked once before it first runs)` }); }
+    for (const hook of manifest.hooks ?? []) { findings.push({ severity: 'info', file: `hook ${hook.name ?? hook.event}`, rule: 'hook', text: `runs "${hook.command}" on ${hook.event}${hook.match ? ` matching ${hook.match}` : ''} (asked once before it first runs)` }); }
     const allowed = (declared.network ?? []).map(h => h.toLowerCase());
     const network = [...hosts].sort();
     const undeclared = network.filter(host => !allowed.some(a => host === a || host.endsWith(`.${a}`)));

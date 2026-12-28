@@ -34,7 +34,7 @@ const originalLoad = Module._load;
 Module._load = function (request, parent, isMain) { return request === 'vscode' ? vscodeStub : originalLoad.call(this, request, parent, isMain); };
 test.after(() => { Module._load = originalLoad; });
 
-const { parseHooks, matcher, hooksFor, hookSubject, hookFingerprint, hookCommandLine, shellQuote, hookInput, toolOutcome, refusalText, reportText, HOOKS_TEMPLATE } = require('../out/hooks.js');
+const { parseHooks, matcher, hooksFor, hookSubject, hookFingerprint, hookCommandLine, shellQuote, hookInput, toolOutcome, refusalText, reportText, HOOKS_TEMPLATE, HOOK_EVENTS } = require('../out/hooks.js');
 const { HookRunner, createHooksFile, APPROVED_HOOKS_KEY } = require('../out/hookRunner.js');
 
 const memento = { get: (k, d) => state.get(k) ?? d, update: async (k, v) => { state.set(k, v); } };
@@ -68,7 +68,7 @@ test('the hooks file: valid entries are used, and each bad one is named', () => 
     { event: 'afterCommand', command: 'x', timeoutSeconds: 600 },
   ]);
   assert.deepEqual(problems, [
-    'hooks[2]: "event" must be one of beforeEdit, afterEdit, beforeCommand, afterCommand',
+    'hooks[2]: "event" must be one of ' + HOOK_EVENTS.join(', '),
     'hooks[3]: "command" is required',
     'hooks[4]: "timeoutSeconds" must be a positive number',
     'hooks[5]: "match" must be a non-empty string',

@@ -10,10 +10,17 @@ import { ToolCall } from './toolParser';
  *   beforeCommand  before a terminal command runs; a non-zero exit refuses it
  *   afterCommand   after a terminal command finished; its output is shown to the agent
  *
+ * The standalone CLI also exposes the lifecycle events listed below.
  * This module is the format and the rules; running the commands is in hookRunner.
  */
 
-export const HOOK_EVENTS = ['beforeEdit', 'afterEdit', 'beforeCommand', 'afterCommand'] as const;
+export const LIFECYCLE_EVENTS = [
+    'sessionStart', 'sessionEnd', 'beforePrompt', 'afterPrompt', 'beforeModel', 'afterModel',
+    'beforeTool', 'afterTool', 'toolError', 'permissionRequest', 'permissionResult',
+    'beforeCompact', 'afterCompact', 'subagentStart', 'subagentStop', 'stop',
+] as const;
+export type LifecycleEvent = typeof LIFECYCLE_EVENTS[number];
+export const HOOK_EVENTS = ['beforeEdit', 'afterEdit', 'beforeCommand', 'afterCommand', ...LIFECYCLE_EVENTS] as const;
 export type HookEvent = typeof HOOK_EVENTS[number];
 
 export interface Hook {
@@ -70,7 +77,7 @@ export function parseHooks(text: string): { hooks: Hook[]; problems: string[] } 
  */
 export function matcher(glob: string, kind: 'file' | 'command'): RegExp {
     const escape = (text: string): string => text.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-    if (kind === 'command') { return new RegExp(`^${glob.trim().split('*').map(escape).join('[\\s\\S]*')}$`); }
+    if (kind === 'command') { return new RegExp(`^${glob.trim().split('*').map(part => escape(part).replace(/\?/g, '\\?')).join('[\\s\\S]*')}$`); }
     let pattern = '';
     for (let i = 0; i < glob.length; i++) {
         if (glob.startsWith('**/', i)) { pattern += '(?:.*/)?'; i += 2; }

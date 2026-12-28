@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { cliOutcome } from '../hooks';
-import { hookSubject } from '../../hooks';
+import { canRefuse, type HookInput } from '../lifecycle';
+import { hookSubject, matcher } from '../../hooks';
 import type { ChatMessage, StreamChunk } from '../../openRouterClient';
 import type { NativeToolDefinition } from '../../nativeTools';
 import type { ToolCall } from '../../toolParser';
@@ -77,6 +78,26 @@ export class PluginHost {
         }
     }
 
+    async lifecycle(input: HookInput, signal: AbortSignal): Promise<string> {
+        const reports: string[] = [];
+        for (const binding of this.active) {
+            const { entry, fullName } = binding;
+            if (entry.kind !== 'hook' || entry.event !== input.event || signal.aborted) { continue; }
+            if (entry.match && !matcher(entry.match, 'command').test(input.subject)) { continue; }
+            let message: string;
+            try {
+                const value = await this.invoke(binding, input, signal);
+                if (value === null || value === '') { continue; }
+                if (typeof value !== 'string') { throw new Error('Hook must return a string or nothing'); }
+                message = value;
+            } catch (e) { message = 'Hook failed: ' + (e as Error).message; }
+            const text = fullName + ': ' + message.slice(0, 4000);
+            if (canRefuse(input.event)) { return text; }
+            reports.push(text);
+        }
+        return reports.join('\n');
+    }
+
     async hook(tool: ToolCall, signal: AbortSignal, output?: string): Promise<string> {
         const subject = hookSubject(tool);
         if (!subject || (output !== undefined && !cliOutcome(tool, output).succeeded)) { return ''; }
@@ -84,6 +105,7 @@ export class PluginHost {
         let reports = '';
         for (const binding of this.active) {
             if (binding.entry.kind !== 'hook' || binding.entry.event !== event) { continue; }
+            if (binding.entry.match && !matcher(binding.entry.match, subject.kind).test(subject.subject)) { continue; }
             try {
                 const value = await this.invoke(binding, { event, subject: subject.subject, tool, output: output?.slice(-8000) }, signal);
                 if (value === null || value === '') { continue; }

@@ -19,6 +19,7 @@ import { getNativeToolDefinitions } from '../nativeTools';
 import { RequestMark, SavedSession, SessionStore, carryConversation, recentFolders, restoredMarks } from './sessions';
 import { isSystemFolder, sameFolder, typedFolder } from './folders';
 import { ProjectContext } from './projectContext';
+import { Lifecycle } from './lifecycle';
 import { PluginHost } from './plugins/host';
 import { PLUGIN_HELP, pluginCommand } from './commands/plugins';
 import { runAcp } from './acp';
@@ -164,7 +165,7 @@ export const HELP = [
 '  --command-timeout <seconds>       Stop a command that runs longer (default 120)',
 '  --system <text>                   Add instructions to the system prompt',
 '  --compaction <auto|off>           Summarise long conversations to fit the model (default auto)',
-'  --allow-hooks                     Run the project hooks (.codico/hooks.json) without asking each',
+'  --allow-hooks                     Run project lifecycle hooks (.codico/hooks.json) without asking each',
 '  --worktree                        Work in a new git worktree; the checkout stays as it is',
 '  --background                      With agent: run as a background job and return at once',
 '                                    (with --worktree: a task on a branch of its own, to review and merge)',
@@ -1466,11 +1467,13 @@ export async function main(argv:string[]):Promise<number> {
         renderer.handle(e);
     };
     /** What the chat holds is let go, once: when it ends, or before /cd starts it again in another folder. */
+    let closeSession:(()=>Promise<void>)|undefined;
     let shutting:Promise<void>|undefined;
     const shutDown=():Promise<void>=>shutting??=(async()=>{
         renderer.spinner.stop();
         releaseTerminal();
         keys?.dispose();
+        await closeSession?.();
         void languageServers?.killAll();
         await mcp?.close();
         await browser?.close();
@@ -1537,8 +1540,10 @@ export async function main(argv:string[]):Promise<number> {
         const loadHooks=():CliHooks=>new CliHooks(opts.cwd,interactive&&stdin.isTTY?hook=>approve('command',
             `Run this project's ${hook.event} hook${hook.name?` "${hook.name}"`:''} (from .codico/hooks.json), now and each time it applies:\n${hook.command}`,true):undefined,opts.allowHooks);
         let hooks=loadHooks();
+        const lifecycle=new Lifecycle(()=>[plugins,hooks],text=>warn(pe.gray(text)));
+        closeSession=()=>lifecycle.end();
         if(hooks.problems.length){warn(pe.yellow(`codico: .codico/hooks.json: ${hooks.problems[0]}`));}
-        if(hooks.hooks.length&&!opts.allowHooks&&!(interactive&&stdin.isTTY)){warn(pe.gray(`  This project has ${hooks.hooks.length} hook(s) in .codico/hooks.json; they run with --allow-hooks.`));}
+        if(hooks.hooks.length&&!opts.allowHooks&&!(interactive&&stdin.isTTY)){warn(pe.gray(`  This project has ${hooks.hooks.length} hook(s) in .codico/hooks.json. Only approved hooks run without --allow-hooks.`));}
         /**
          * ACCO in front of OpenRouter and your own keys' providers (codico config set acco true): one for the session,
          * shared by its agents, made again when its settings change. What it has to say is said once.
@@ -1606,6 +1611,7 @@ export async function main(argv:string[]):Promise<number> {
         /** The checkpoint stores of the other repositories, made as agents need them. */
         const repoCheckpoints=new Map<string,Checkpoints>();
         const team:Team=new Team({
+            lifecycle,
             checkpoints,folder:path.join(codicoHome(),'agents'),
             most:()=>config.maxAgents??4,
             repositories:()=>teamRepos,
@@ -1697,7 +1703,7 @@ export async function main(argv:string[]):Promise<number> {
         const currentModel=():string=>planning&&opts.planModel?opts.planModel:reviewing&&config.reviewerModel?config.reviewerModel:opts.model;
         const makeAgent=(history:ChatMessage[]):StandaloneAgent=>{
             const instance=new StandaloneAgent({
-                cwd:opts.cwd,model:currentModel(),plugins,permissions:opts.permissions,approve,review,requestOptimizer:requestOptimizer(),holdEdits,
+                cwd:opts.cwd,model:currentModel(),plugins,lifecycle,permissions:opts.permissions,approve,review,requestOptimizer:requestOptimizer(),holdEdits,
                 maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,mcp,browser,web,desktop,apps,debugging,onEvent:event,
                 extraInstructions:opts.system,compaction:opts.compaction,canAsk:interactive,moveFolder:interactive,movedFrom:session?.movedFrom,
                 commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
@@ -1954,6 +1960,7 @@ export async function main(argv:string[]):Promise<number> {
                     model:currentModel(),session:session?.id,verification:agent?.lastVerification?.status,
                     usage:{promptTokens:usage.promptTokens,completionTokens:usage.completionTokens,...(usage.costUsd?{costUsd:usage.costUsd}:{})}})+'\n');
             };
+            await lifecycle.start(session?.id,currentModel(),resumed?'resume':'new');
             if(teaming){agent=makeAgent(agent.history);}
             try{await run(opts.plan?PLAN_PROMPT+opts.prompt:opts.team?TEAM_REQUEST+opts.prompt:opts.prompt);}
             catch(error){result(false,(error as Error).message);throw error;}
@@ -2129,6 +2136,7 @@ export async function main(argv:string[]):Promise<number> {
                 stdout.write('\n');
             }
         }
+        await lifecycle.start(session?.id,currentModel(),resumed?'resume':'new');
         footer.print(welcome(p,{version,model:shortModel(opts.model),local:opts.model.startsWith('ollama/'),mode:[MODE_NAME[modeOf(opts)],MODE_MEANS[modeOf(opts)]],
             auto:opts.auto,folder:tildify(opts.cwd),resumed},transcriptWidth(),!!problem||askMode));
         if(resumed&&session){showEarlier(session);}
@@ -4302,6 +4310,7 @@ export async function main(argv:string[]):Promise<number> {
                 let copy:SavedSession;
                 try{copy=store.duplicate(original.id);}catch(error){warn(pe.red(`  The copy failed: ${(error as Error).message}`));continue;}
                 session=copy;
+                await lifecycle.start(session.id,currentModel(),'duplicate');
                 say(`  ${p.green(SYMBOLS.check)} Now in a copy of this conversation, ${p.bold(copy.id.slice(0,8))} "${truncate(copy.title??'',60)}".`+p.gray(` The original stays as it was: /resume ${original.id.slice(0,8)} goes back to it.`));
                 continue;
             }
@@ -4309,6 +4318,7 @@ export async function main(argv:string[]):Promise<number> {
                 await endTeam();
                 persist();
                 session=store?.create(opts.model);
+                await lifecycle.start(session?.id,currentModel(),'new');
                 agent=makeAgent([]);
                 newConversation();
                 say(p.gray('  Started a new conversation'+(session?' '+session.id.slice(0,8):'')));
@@ -4336,6 +4346,7 @@ export async function main(argv:string[]):Promise<number> {
                     const match=id==='last'?store.latest():found?store.load(found.id):undefined;
                     if(!match){throw new Error('No matching session');}
                     session=match;opts.model=match.model;agent=makeAgent(match.history);
+                    await lifecycle.start(session.id,currentModel(),'resume');
                     newConversation();
                     adoptMarks(match);
                     stdout.write(p.gray(`  Resumed ${match.id.slice(0,8)} · ${opts.model}`)+'\n\n');
