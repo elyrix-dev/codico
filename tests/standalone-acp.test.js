@@ -202,7 +202,7 @@ test('ACP runs granted plugin lifecycle hooks across turns and keeps diagnostics
     source: `
       codico.registerHook({name:'start', description:'start', event:'sessionStart'}, () => 'opened');
       codico.registerHook({name:'guard', description:'guard', event:'beforePrompt', match:'prompt'},
-        ({prompt}) => prompt === 'private' ? 'do not send' : '');
+        ({prompt}) => prompt === 'blocked-prompt-f74d90b8' ? 'do not send' : '');
       codico.registerHook({name:'other',description:'other',event:'beforeModel',match:'direct:*'}, () => 'wrong model');
       codico.registerHook({name:'disabled',description:'disabled',event:'beforeModel'}, () => 'not granted');
       codico.registerHook({name:'end', description:'end', event:'sessionEnd'}, () => 'closed');
@@ -212,12 +212,12 @@ test('ACP runs granted plugin lifecycle hooks across turns and keeps diagnostics
   plugin('grant', 'policy', 'hook:guard', 'hook:start', 'hook:end', 'hook:other');
   await ui.request('initialize', init);
   const { sessionId } = await ui.newSession();
-  await assert.rejects(ui.prompt(sessionId, 'private'), /do not send/);
+  await assert.rejects(ui.prompt(sessionId, 'blocked-prompt-f74d90b8'), /do not send/);
   assert.equal(ui.requests.length, 0);
   await ui.prompt(sessionId, 'public');
   await ui.prompt(sessionId, 'again');
   assert.equal(ui.requests.length, 2);
-  assert.doesNotMatch(JSON.stringify(ui.requests), /private/);
+  assert.doesNotMatch(JSON.stringify(ui.requests), /blocked-prompt-f74d90b8/);
   await ui.request('session/close', { sessionId });
   for (let i = 0; i < 50 && !ui.stderr().includes('policy.end'); i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(ui.stderr().match(/policy\.start: opened/g)?.length, 1);

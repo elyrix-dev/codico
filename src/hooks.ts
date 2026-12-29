@@ -76,8 +76,8 @@ export function parseHooks(text: string): { hooks: Hook[]; problems: string[] } 
  * anything and the rest is literal.
  */
 export function matcher(glob: string, kind: 'file' | 'command'): RegExp {
-    const escape = (text: string): string => text.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-    if (kind === 'command') { return new RegExp(`^${glob.trim().split('*').map(part => escape(part).replace(/\?/g, '\\?')).join('[\\s\\S]*')}$`); }
+    const escape = (text: string): string => text.replace(/[.?+^${}()|[\]\\]/g, '\\$&');
+    if (kind === 'command') { return new RegExp(`^${glob.trim().split('*').map(escape).join('[\\s\\S]*')}$`); }
     let pattern = '';
     for (let i = 0; i < glob.length; i++) {
         if (glob.startsWith('**/', i)) { pattern += '(?:.*/)?'; i += 2; }

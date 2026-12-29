@@ -235,3 +235,10 @@ test('New Hooks File writes a valid starting file and does not overwrite an exis
   await createHooksFile();
   assert.equal(fs.readFileSync(file, 'utf8'), '{"hooks":[]}');
 });
+
+test('command matchers treat question marks and backslashes as literals', () => {
+  const match = matcher('C:\\work\\tool.exe ? *', 'command');
+  assert.ok(match.test('C:\\work\\tool.exe ? test'));
+  assert.ok(!match.test('C:\\work\\tool.exe  test'));
+  assert.ok(!match.test('C:/work/tool.exe ? test'));
+});
