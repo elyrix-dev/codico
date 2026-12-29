@@ -40,7 +40,7 @@ export { ProjectCopy } from './projectCopy';
 export { commandBox, sandboxMissing } from './sandbox';
 export { LanguageServers, LanguageServer, SERVERS, findProgram, applyEdits, serverPrograms, confinedLaunch, plainLaunch } from './lsp';
 export { reviewFindings } from './agent';
-export { Team, TEAM_DEFINITION, leadPrompt, AGENT_ROLES, agentSeconds, isBusy, teamRepositories } from './agents';
+export { Team, TEAM_DEFINITION, MEMBER_TEAM_DEFINITION, memberPrompt, leadPrompt, AGENT_ROLES, agentSeconds, isBusy, teamRepositories } from './agents';
 export { cronMatches, startJob, startTask, jobsCommand, jobState, listJobs, jobChanges, mergeJob, discardJob, replyToJob, askThroughJob, pendingAsk, answerAsk } from './commands/jobs';
 export { parseRule, codicoHome } from './projectContext';
 export { historyCommand, sessionHtml, readableTurns } from './commands/history';

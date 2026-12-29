@@ -442,6 +442,11 @@ agent has a role: **developer**, **tester**, **writer**, **explorer** (reads and
 - Work comes in file by file. A file that changed in the project meanwhile is merged; when changes meet on the same
   lines, nothing is written, the agent's copy gets the current state with the conflicts marked, and the lead asks
   it to resolve them. `/undo` takes back what came in, like any other change.
+- **The agents talk to each other**, not only through the lead. An agent sees the others of the team (their roles,
+  tasks and states, and the reports of those that finished) and sends one of them a message, or the lead: a question
+  about the interface another provides, its answer, a file they both change. An agent at work reads a message at its
+  next step; the lead gets its messages with its next team call, and a wait ends for them. Each message shows above
+  the box (`✉ frontend → backend: …`) and in the agent's conversation. A team sends 100 messages at most.
 - **Ctrl+G** (or `/agents`) lists the agents: see what one does, its changes, tell it something, stop it, or bring its
   work in yourself. Above the box, a line for each agent at work says what it does; the side panel of the Standard and
   Advanced layouts has them too, with the files each changed.

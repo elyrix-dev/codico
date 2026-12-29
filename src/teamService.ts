@@ -77,6 +77,7 @@ export class TeamService {
                 case 'merge': return await this._merge(tool, call, tag);
                 case 'integrate': return await this._integrate(tool, call, tag);
                 case 'publish': return await this._publish(tool, call, tag);
+                default: return `${tag} ERROR: use start, wait, changes, review, message, merge, integrate or publish.`;
             }
         } catch (error) {
             return `${tag} ERROR: ${error instanceof Error ? error.message : String(error)}`;

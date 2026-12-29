@@ -7,8 +7,9 @@ import { BackgroundTask, WorkerRole } from './backgroundTasks';
  * result. This file holds the `team` tool and the rules about it; nothing here touches
  * VS Code, git or the disk.
  */
-export type TeamAction = 'start' | 'wait' | 'changes' | 'review' | 'message' | 'merge' | 'integrate' | 'publish';
-export const TEAM_ACTIONS: readonly TeamAction[] = ['start', 'wait', 'changes', 'review', 'message', 'merge', 'integrate', 'publish'];
+/** `agents` and `send`: what the standalone CLI's agents use to see each other and to talk, the lead included. */
+export type TeamAction = 'start' | 'wait' | 'changes' | 'review' | 'message' | 'merge' | 'integrate' | 'publish' | 'agents' | 'send';
+export const TEAM_ACTIONS: readonly TeamAction[] = ['start', 'wait', 'changes', 'review', 'message', 'merge', 'integrate', 'publish', 'agents', 'send'];
 
 export interface TeamTool {
     type: 'team';
