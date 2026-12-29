@@ -1,11 +1,10 @@
 /**
- * Project hooks for the CLI: commands declared in `.codico/hooks.json` that run around the agent's edits
- * and commands (a formatter after an edit, a check that refuses a command). Same format and rules as the
- * editor's hooks (../hooks.ts).
+ * Project hooks for the CLI. The four editor-compatible edit and command hooks and the additional
+ * standalone lifecycle events share the same .codico/hooks.json format and approval store.
  *
  * A cloned repository could put any command in that file, so a hook runs only once the user allowed it:
  * asked once per hook and folder in a terminal (remembered in ~/.codico/approved-hooks.json), or all of
- * them with --allow-hooks. Without a terminal or the flag, hooks do not run.
+ * them with --allow-hooks. Scripts without the flag can only use previously granted hooks.
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -15,6 +14,7 @@ import {
     Hook, hookCommandLine, hookFingerprint, hookInput, hookLabel, hooksFor, hookSubject, parseHooks, refusalText, reportText, toolOutcome,
 } from '../hooks';
 import { buildTerminalEnvironment, runTerminalProcess } from '../terminalProcess';
+import { canRefuse, type HookInput } from './lifecycle';
 import type { ToolCall } from '../toolParser';
 
 export const HOOKS_FILE = path.join('.codico', 'hooks.json');
@@ -87,13 +87,51 @@ export class CliHooks {
         return added;
     }
 
-    private async allowed(hook: Hook): Promise<boolean> {
+    /** Serialize permission cards even when up to four independent read tools run together. */
+    private pending = Promise.resolve();
+    private async allowed(hook: Hook, ask = true): Promise<boolean> {
         if (this.allowAll) { return true; }
+        const result = this.pending.then(() => this.authorize(hook, ask));
+        this.pending = result.then(() => {}, () => {});
+        return result;
+    }
+
+    async lifecycle(input: HookInput, signal: AbortSignal): Promise<string> {
+        const { event, subject, sessionId, turnId, tool } = input;
+        const reports: string[] = [];
+        // Never open a permission card during shutdown or after cancellation.
+        if (event === 'sessionStart' && this.ask) {
+            for (const hook of this.hooks) {
+                if (hook.event === 'sessionEnd' || hook.event === 'stop') { await this.allowed(hook); }
+            }
+        }
+        for (const hook of hooksFor(this.hooks, event, 'command', subject)) {
+            if (signal.aborted || !await this.allowed(hook, event !== 'sessionEnd' && event !== 'stop')) { continue; }
+            if (signal.aborted) { break; }
+            const result = await this.execute(hook, hook.command, signal, {
+                json: { ...input, tool: tool?.type, input: tool },
+                env: {
+                    CODICO_HOOK_EVENT: event, CODICO_HOOK_TOOL: tool?.type ?? '',
+                    CODICO_HOOK_SESSION_ID: sessionId, CODICO_HOOK_TURN_ID: turnId ?? '',
+                    CODICO_HOOK_STATUS: input.status ?? '', CODICO_HOOK_MODEL: input.model,
+                },
+            });
+            if (canRefuse(event)) {
+                if (result.timedOut || result.exitCode !== 0) { return reportText(hook, result); }
+            } else {
+                const report = reportText(hook, result);
+                if (report) { reports.push(report); }
+            }
+        }
+        return reports.join('\n');
+    }
+
+    private async authorize(hook: Hook, ask: boolean): Promise<boolean> {
         const fingerprint = hookFingerprint(hook);
         const key = workspaceKey(this.cwd);
         const approvals = loadApprovals();
         if (approvals[key]?.includes(fingerprint)) { return true; }
-        if (this.declined.has(fingerprint) || !this.ask) { return false; }
+        if (this.declined.has(fingerprint) || !this.ask || !ask) { return false; }
         if (!await this.ask(hook)) { this.declined.add(fingerprint); return false; }
         approvals[key] = [...(approvals[key] ?? []), fingerprint];
         try {
@@ -105,13 +143,17 @@ export class CliHooks {
 
     private async run(hook: Hook, tool: ToolCall, subject: string, signal: AbortSignal, extra: { exitCode?: number; output?: string }):
         Promise<{ exitCode: number; timedOut: boolean; output: string }> {
-        const input = hookInput(hook, tool, extra);
+        return this.execute(hook, hookCommandLine(hook, subject), signal, hookInput(hook, tool, extra));
+    }
+
+    private async execute(hook: Hook, command: string, signal: AbortSignal, input: ReturnType<typeof hookInput>):
+        Promise<{ exitCode: number; timedOut: boolean; output: string }> {
         // The full tool call (file content included) is too large for the environment: it goes in a file.
         const inputFile = path.join(os.tmpdir(), `codico-hook-${crypto.randomBytes(8).toString('hex')}.json`);
         try {
-            fs.writeFileSync(inputFile, JSON.stringify(input.json), { mode: 0o600 });
+            fs.writeFileSync(inputFile, JSON.stringify(input.json), { mode: 0o600, flag: 'wx' });
             const result = await runTerminalProcess({
-                command: hookCommandLine(hook, subject), cwd: this.cwd, timeoutMs: hook.timeoutSeconds * 1000, signal,
+                command, cwd: this.cwd, timeoutMs: hook.timeoutSeconds * 1000, signal,
                 env: { ...buildTerminalEnvironment(), ...input.env, CODICO_HOOK_INPUT: inputFile },
             });
             return { exitCode: result.error ? 127 : result.exitCode, timedOut: result.timedOut, output: result.error ? `${hookLabel(hook)}: ${result.error}` : result.output };

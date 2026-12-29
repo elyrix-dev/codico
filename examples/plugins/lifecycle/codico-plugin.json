@@ -1,0 +1,6 @@
+{
+  "sdk": 1,
+  "id": "lifecycle",
+  "version": "1.0.0",
+  "description": "Prevent delegated work and report tool failures and turn outcomes"
+}

@@ -7,6 +7,7 @@ import { Readable, Writable } from 'node:stream';
 import type { CliOptions } from './cli';
 import { type UserConfig, workspaceSettings } from './config';
 import { isSystemFolder, sameFolder } from './folders';
+import { Lifecycle } from './lifecycle';
 import { PluginHost } from './plugins/host';
 import { StandaloneAgent } from './agent';
 import { SessionStore, type SavedSession } from './sessions';
@@ -18,6 +19,8 @@ import { accoOptimizer } from './acco';
 import { PLAN_PROMPT } from '../agentPrompts';
 
 interface Session {
+    lifecycle: Lifecycle;
+    opened: Promise<void>;
     store: SessionStore;
     saved: SavedSession;
     mode: string;
@@ -77,7 +80,7 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
         session.mode = mode.id;
     }
 
-    function open(params: ACP.NewSessionRequest | ACP.LoadSessionRequest | ACP.ResumeSessionRequest): Session {
+    async function open(params: ACP.NewSessionRequest | ACP.LoadSessionRequest | ACP.ResumeSessionRequest): Promise<Session> {
         const store = workspace(params.cwd);
         let saved: SavedSession;
         if ('sessionId' in params) {
@@ -99,7 +102,10 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
         if (servers.length > 20 || new Set(servers.map(s => s.name)).size !== servers.length) {
             return invalid('Use up to 20 MCP servers with unique names');
         }
-        const session: Session = { store, saved, mode: initial, servers, cost: 0 };
+        // ACP never starts project shell hooks. Only installed and explicitly granted plugins participate.
+        const plugins = new PluginHost(store.workspace);
+        const lifecycle = new Lifecycle(() => [plugins], text => process.stderr.write(text + '\n'));
+        const session: Session = { store, saved, lifecycle, opened: Promise.resolve(), mode: initial, servers, cost: 0 };
         const seen = new Set<string>();
         for (const option of params.configOptions ?? []) {
             if (seen.has(option.configId)) { return invalid('Duplicate config option'); }
@@ -109,6 +115,8 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
             }
         }
         sessions.set(saved.id, session);
+        session.opened = lifecycle.start(saved.id, opts.model, 'sessionId' in params ? 'resume' : 'new');
+        await session.opened;
         return session;
     }
 
@@ -117,10 +125,12 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
         if (!session) { return; }
         session.closing = true;
         session.running?.controller.abort();
+        await session.opened;
         await session.running?.done.catch(() => undefined);
         session.agent?.workspace.apps.stop();
         await session.agent?.workspace.debugging?.stop();
         await session.mcp?.close();
+        await session.lifecycle.end();
         sessions.delete(id);
     }
 
@@ -137,6 +147,7 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
         if (ctx.signal.aborted) { cancel(); }
         const timer = opts.timeoutSeconds ? setTimeout(cancel, opts.timeoutSeconds * 1000) : undefined;
         try {
+            await session.opened;
             const writable = mode === 'agent';
             const permissions = !writable ? 'read' : opts.permissionsExplicit ? opts.permissions : 'all';
             if (permissions === 'all' && session.servers.length && !session.mcp) {
@@ -155,7 +166,7 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
                 throw new Error('Session cost budget reached');
             }
             const agent = new StandaloneAgent({
-                cwd, model, plugins: new PluginHost(cwd), project: new ProjectContext(cwd), mcp: writable ? session.mcp : undefined,
+                cwd, model, lifecycle: session.lifecycle, plugins: new PluginHost(cwd), project: new ProjectContext(cwd), mcp: writable ? session.mcp : undefined,
                 permissions,
                 approve: (kind, text) => turn.approve(kind, text),
                 review: async (kind, text, request) => ({ approved: await turn.approve(kind, text, request), asked: true }),
@@ -207,8 +218,8 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
         }
         return modeState(initial);
     });
-    app.onRequest('session/new', ({ params }) => {
-        const session = open(params);
+    app.onRequest('session/new', async ({ params }) => {
+        const session = await open(params);
         return { sessionId: session.saved.id, ...modeState(session.mode) };
     });
     if (!opts.noSession) {
@@ -216,9 +227,9 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
             const store = workspace(params.cwd ?? opts.cwd);
             return { sessions: store.list().map(({ id, title, updatedAt }) => ({ sessionId: id, cwd: store.workspace, title, updatedAt })) };
         });
-        app.onRequest('session/resume', ({ params }) => modeState(open(params).mode));
+        app.onRequest('session/resume', async ({ params }) => modeState((await open(params)).mode));
         app.onRequest('session/load', async ({ params, client }) => {
-            const session = open(params);
+            const session = await open(params);
             for (const { role, text } of readableTurns(session.saved.history)) {
                 // History retains tool names without reliable outcomes. Never report a replayed denial as success.
                 const update: ACP.SessionUpdate = {

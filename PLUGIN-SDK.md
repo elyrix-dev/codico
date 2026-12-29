@@ -53,6 +53,27 @@ The host supplies the global `codico`. Include [plugin.d.ts](packages/cli/plugin
 
 Native and text models use `plugin_call` with `{"tool":"package.name","args":{}}`. Returned provider calls go through Codico's normal tool availability and approval checks. Provider responses are delivered as a complete reply. Use the SDK declaration for usage reporting and message shapes.
 
+## Lifecycle hooks
+
+The [lifecycle example](examples/plugins/lifecycle/plugin.js) registers three independent hooks. Try a turn summary
+without granting the other two.
+
+```sh
+codico plugin install examples/plugins/lifecycle
+codico plugin grant lifecycle hook:summary
+```
+
+```js
+codico.registerHook({
+  name: 'solo', description: 'Keep work in the main agent', event: 'beforeTool', match: 'delegate'
+}, () => 'Please inspect the code directly.');
+```
+
+Use `hook:solo` to enable this guard. A matching `beforeTool` can return a reason to block a call.
+For reporting events such as `stop`, a returned string becomes a diagnostic. Nothing is printed when a handler
+returns nothing. The SDK infers callback fields from the event name. See [events and payloads](STANDALONE-CLI.md#lifecycle-hooks)
+for all 20 events and the approval rules. Grant prompt, tool and output hooks only to packages trusted with that data.
+
 ## Permission model
 
 - Inspect the source and use `codico plugin check <folder-or-bundle>` to see the registrations and permissions. A content digest identifies the snapshot. It does not authenticate the publisher.

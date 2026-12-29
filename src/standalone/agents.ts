@@ -96,6 +96,7 @@ export interface Agent {
 }
 
 export interface TeamHost {
+    lifecycle?: import('./lifecycle').Lifecycle;
     checkpoints: Checkpoints;
     /** Where the copies are made. */
     folder: string;
@@ -573,7 +574,9 @@ export class Team {
         Object.assign(agent, { state: 'working', activity: 'thinking', since: Date.now(), note: undefined });
         this.host.changed();
         const runner = this.runners.get(agent)!;
+        const child = { subject: agent.role, name: agent.name, model: agent.model, callId: agent.id };
         try {
+            await this.host.lifecycle?.fire({ event: 'subagentStart', ...child }, stop.signal);
             let next: string | undefined = text;
             // Messages that came too late for one turn are the next one.
             while (next !== undefined) {
@@ -588,6 +591,8 @@ export class Team {
             agent.state = stop.signal.aborted || budget ? 'stopped' : 'failed';
             agent.note = budget ? `it has ${budget[1]}, its budget is ${budget[2]} (a message gives it another)` : stop.signal.aborted ? undefined : message.slice(0, 300);
         }
+        await this.host.lifecycle?.fire({ event: 'subagentStop', ...child,
+            status: agent.state === 'done' ? 'success' : agent.state === 'stopped' ? 'cancelled' : 'error' }, AbortSignal.timeout(5000));
         this.recorders.get(agent)?.close();
         if (agent.copy) { await this.count(agent); }
         if (agent.changes.length) { agent.merged = false; }

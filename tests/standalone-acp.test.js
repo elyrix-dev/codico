@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { Writable, Readable } = require('node:stream');
 const { once } = require('node:events');
 const { fakeModel, tempDir } = require('./helpers/terminalSession');
@@ -23,7 +23,7 @@ async function editor(t, script, flags = []) {
   const { url, requests } = await fakeModel(t, script);
   const updates = [], permissions = [];
   const client = new ClientApp();
-  const ui = { cwd, requests, updates, permissions, decide: () => selected('deny') };
+  const ui = { cwd, config, stderr: () => stderr, requests, updates, permissions, decide: () => selected('deny') };
   client.onNotification('session/update', ({ params }) => { updates.push(params); });
   client.onRequest('session/request_permission', ({ params }) => {
     permissions.push(params);
@@ -187,4 +187,39 @@ test('ACP options, plan updates, and approval-gated client MCP servers', { timeo
   assert.equal(ui.updates.find(p => p.update.sessionUpdate === 'plan').update.entries[0].status, 'in_progress');
   assert.match(JSON.stringify(ui.requests.at(-1).messages.filter(m => m.role === 'tool')), /hello from MCP/);
   await ui.request('session/close', { sessionId });
+});
+
+test('ACP runs granted plugin lifecycle hooks across turns and keeps diagnostics off stdout', { timeout: 30000 }, async t => {
+  const ui = await editor(t, () => ({ text: 'ok' }));
+  const plugin = (...args) => {
+    const p = spawnSync(process.execPath, [bin, 'plugin', ...args], {
+      cwd: ui.cwd, env: { ...process.env, CODICO_CONFIG: ui.config }, encoding: 'utf8',
+    });
+    assert.equal(p.status, 0, p.stderr);
+  };
+  fs.writeFileSync(path.join(ui.cwd, 'policy.json'), JSON.stringify({
+    manifest: { id: 'policy', version: '1.0.0', sdk: 1, description: 'Lifecycle test' },
+    source: `
+      codico.registerHook({name:'start', description:'start', event:'sessionStart'}, () => 'opened');
+      codico.registerHook({name:'guard', description:'guard', event:'beforePrompt', match:'prompt'},
+        ({prompt}) => prompt === 'blocked-prompt-f74d90b8' ? 'do not send' : '');
+      codico.registerHook({name:'other',description:'other',event:'beforeModel',match:'direct:*'}, () => 'wrong model');
+      codico.registerHook({name:'disabled',description:'disabled',event:'beforeModel'}, () => 'not granted');
+      codico.registerHook({name:'end', description:'end', event:'sessionEnd'}, () => 'closed');
+    `,
+  }));
+  plugin('install', 'policy.json');
+  plugin('grant', 'policy', 'hook:guard', 'hook:start', 'hook:end', 'hook:other');
+  await ui.request('initialize', init);
+  const { sessionId } = await ui.newSession();
+  await assert.rejects(ui.prompt(sessionId, 'blocked-prompt-f74d90b8'), /do not send/);
+  assert.equal(ui.requests.length, 0);
+  await ui.prompt(sessionId, 'public');
+  await ui.prompt(sessionId, 'again');
+  assert.equal(ui.requests.length, 2);
+  assert.doesNotMatch(JSON.stringify(ui.requests), /blocked-prompt-f74d90b8/);
+  await ui.request('session/close', { sessionId });
+  for (let i = 0; i < 50 && !ui.stderr().includes('policy.end'); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(ui.stderr().match(/policy\.start: opened/g)?.length, 1);
+  assert.equal(ui.stderr().match(/policy\.end: closed/g)?.length, 1);
 });

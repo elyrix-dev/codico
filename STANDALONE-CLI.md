@@ -802,13 +802,67 @@ preference into a rule file: say what Codico should always (or never) do (`/newr
 writes the rule from that and the conversation; you read it, then save it for this project (`.codico/rules/`) or for
 every project (`~/.codico/rules/`), or not at all.
 
-Hooks are commands a project runs around the agent's edits and commands, declared in `.codico/hooks.json` (the same
-file the editor extension uses): `beforeEdit` and `beforeCommand` can refuse (a non-zero exit), `afterEdit` and
-`afterCommand` report back to the agent (a formatter, a linter). A cloned project could put any command there, so each
-hook runs only once you allowed it: asked once per hook in the terminal (remembered for the folder, even in Auto mode),
-or all of them with `--allow-hooks`. Without a terminal or that option, hooks do not run.
+Project hooks run commands from `.codico/hooks.json`. The original `beforeEdit` and `beforeCommand` hooks can refuse
+a change with a nonzero exit. The `afterEdit` and `afterCommand` hooks can report formatter or linter output to the agent.
+Each shell hook requires approval, even in Auto mode. A previous approval for the same workspace and definition also
+applies to noninteractive runs. `--allow-hooks` approves all project hooks for that run. Only use it with trusted code.
 
 `codico config list|get|set|unset` manages `~/.codico/config.json` (`model`, `planModel`, `ollamaUrl`, `maxSteps`, `commandTimeout`, `effort`, `verbose`, `notify`, `links`); `codico --version` prints the version.
+
+### Lifecycle hooks
+
+Use a plugin for portable JavaScript hooks in the terminal or ACP. Use a project shell hook for local tools such as formatters.
+These 16 additional events run in the standalone CLI. The VS Code extension continues to run the four edit and command hooks.
+
+| Event | What happens | What `match` checks |
+| --- | --- | --- |
+| `sessionStart` | A new, resumed or duplicated conversation opens | `new`, `resume`, `duplicate` |
+| `sessionEnd` | A conversation closes normally or gives way to another | `close`, `switch` |
+| `beforePrompt` | Can refuse the incoming request or a steering message before it enters model history | `prompt`, `steer` |
+| `afterPrompt` | The agent returned an answer | `prompt` |
+| `beforeModel` | Can refuse a provider request, including retries, summaries and reviews | Model ID |
+| `afterModel` | A model stream ended or failed | Model ID |
+| `beforeTool` | Can refuse a dispatched tool before any edit or command hook runs | Tool name, e.g. `read_file`, `mcp_call`, `plugin_call` |
+| `afterTool` | A tool succeeded | Tool name |
+| `toolError` | A tool failed or was denied, including a nonzero command exit | Tool name |
+| `permissionRequest`, `permissionResult` | A workspace edit or command passes through its approval callback, including automatic decisions | `write`, `command` |
+| `beforeCompact` | Can skip a planned history summary before a model sees it | Summary model ID |
+| `afterCompact` | History was successfully compacted | Summary model ID |
+| `subagentStart`, `subagentStop` | A delegated helper or a team worker begins or ends work | `delegate` or the worker role |
+| `stop` | A nonempty turn ends, including failure or cancellation | `success`, `denied`, `error`, `cancelled` |
+
+A `match` pattern uses `*` for any sequence of characters. Omitting it matches all subjects.
+For example, put this in `.codico/hooks.json` to block delegated helpers and report failed tool names.
+
+```json
+{
+  "hooks": [
+    { "event": "beforeTool", "match": "delegate", "command": "node -e \"process.exit(1)\"" },
+    { "event": "toolError", "command": "node -e \"console.log(process.env.CODICO_HOOK_TOOL)\"" }
+  ]
+}
+```
+
+Only `beforePrompt`, `beforeModel`, `beforeTool` and `beforeCompact` can veto actions among the new events.
+A nonzero shell exit, timeout, plugin error or nonempty plugin response refuses that action. A tool refusal goes back to
+the model, which may choose another approach. A refused compaction leaves history unchanged. Permission hooks observe
+decisions and cannot grant access. Observer messages go to stderr, separately from model output and JSON.
+The original `afterEdit` and `afterCommand` hooks still append their reports to tool results.
+
+The new events share `event`, `subject`, `sessionId` and `model`. Turn events add `turnId` and `step`.
+Tool events include a `callId` to correlate parallel calls. The shell's `CODICO_HOOK_INPUT` points to a temporary
+JSON file. Tool events put the tool name in `tool` and the structured call in `input`. Plugins receive the call in
+`tool`. Prompt hooks can see the prepared prompt (including attached text) or the last 8,000 characters of the answer.
+Tool results are also limited to the last 8,000 characters. Model events report the request purpose and usage when
+available, without the conversation history. The shell also receives `CODICO_HOOK_EVENT`, `CODICO_HOOK_TOOL`,
+`CODICO_HOOK_SESSION_ID`, `CODICO_HOOK_TURN_ID`, `CODICO_HOOK_MODEL` and `CODICO_HOOK_STATUS`.
+Read untrusted fields as data. Avoid evaluating them in a shell.
+
+Plugin hooks run before project shell hooks for each new event. Shell approval is per workspace and hook definition.
+The terminal asks about stop and session-end commands at session start so shutdown never needs a new approval.
+Cancellation skips pending ordinary hooks. The `stop` hook gets a separate two-second cleanup window after cancellation,
+and `sessionEnd` has a five-second window. A forced process exit cannot guarantee cleanup. The parent observes worker
+boundaries. It does not forward these hooks into the worker's own tool loop. ACP only runs explicitly granted plugin hooks.
 
 ### What Codico may do without asking
 
