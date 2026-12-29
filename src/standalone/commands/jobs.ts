@@ -22,6 +22,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { commitTaskWork, createWorktree, git, mergeTask, removeWorktree, repositoryRoot, taskChanges, uncommittedCount, withinRepository } from '../../backgroundGit';
 import { branchName, worktreeFolderName } from '../../backgroundTasks';
+import { alive, claim, writeJson } from '../localState';
 import { codicoHome } from '../projectContext';
 import { CommandContext, timeAgo } from './context';
 import { Confirm, prCommand } from './pr';
@@ -46,14 +47,6 @@ const jobsDir = (): string => path.join(codicoHome(), 'jobs');
 const schedulesFile = (): string => path.join(codicoHome(), 'schedules.json');
 const jobFile = (id: string, ending: string): string => path.join(jobsDir(), `${id}${ending}`);
 
-/** Written whole and moved into place: whoever reads it never sees half of it. */
-function writeJson(file: string, value: unknown): void {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const temporary = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
-    fs.renameSync(temporary, file);
-}
-
 const saveJob = (job: Job): void => writeJson(jobFile(job.id, '.json'), job);
 
 /** A run of a job: `codico <args> --json --cwd <cwd>`, detached, its events added to the job's log. */
@@ -71,6 +64,10 @@ function spawnRun(id: string, cwd: string, args: string[], entry: string, input:
     delete base.CODICO_JOB_POLICY_ROOT;
     const child = spawn(process.execPath, [entry, ...args, '--json', '--cwd', cwd], {
         cwd, detached: true, stdio: [stdinFd, log, log], windowsHide: true, env: { ...base, ...env, CODICO_JOB_ID: id },
+    });
+    child.once('error', error => {
+        try { fs.appendFileSync(jobFile(id, '.log'), JSON.stringify({ type: 'error', message: error.message }) + '\n'); }
+        catch { /* the job was discarded */ }
     });
     child.unref();
     fs.closeSync(log);
@@ -114,22 +111,30 @@ export async function startTask(options: { task: string; cwd: string; args: stri
     return { job, uncommitted };
 }
 
-function alive(pid: number): boolean {
-    if (!pid) { return false; }
-    try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
-}
-
 // ── Asking the person, from a job ───────────────────────────────────────────
 
 /** What a job waits for the person to answer. */
 export interface JobAsk { seq: string; kind: 'write' | 'command'; description: string; command?: string; at: string }
 
 export function pendingAsk(id: string): JobAsk | undefined {
-    try { return JSON.parse(fs.readFileSync(jobFile(id, '.ask.json'), 'utf8')) as JobAsk; } catch { return undefined; }
+    try {
+        const ask = JSON.parse(fs.readFileSync(jobFile(id, '.ask.json'), 'utf8')) as JobAsk;
+        const reply = jobFile(id, '.answer.json');
+        if (fs.existsSync(reply) && JSON.parse(fs.readFileSync(reply, 'utf8')).seq === ask.seq) { return undefined; }
+        return ask;
+    } catch { return undefined; }
 }
 
 /** The person's answer to what a job asks. */
-export function answerAsk(id: string, ask: JobAsk, approved: boolean): void { writeJson(jobFile(id, '.answer.json'), { seq: ask.seq, approved }); }
+export function answerAsk(id: string, ask: JobAsk, approved: boolean): void {
+    // The TUI, jobs command and daemon can all be looking at the same question.
+    const release = claim(jobFile(id, '.answer.lock'));
+    if (!release) { throw new Error('Another client is answering this question'); }
+    try {
+        if (pendingAsk(id)?.seq !== ask.seq) { throw new Error('Approval expired or already answered'); }
+        writeJson(jobFile(id, '.answer.json'), { seq: ask.seq, approved });
+    } finally { release(); }
+}
 
 let asking: Promise<unknown> = Promise.resolve();
 
@@ -398,12 +403,44 @@ export function cronMatches(expression: string, at: Date): boolean {
     return minutes.has(at.getMinutes()) && hours.has(at.getHours()) && months.has(at.getMonth() + 1) && dateOk;
 }
 
-function loadSchedules(): Schedule[] {
-    try { return JSON.parse(fs.readFileSync(schedulesFile(), 'utf8')) as Schedule[]; } catch { return []; }
+export function loadSchedules(): Schedule[] {
+    try {
+        const data = JSON.parse(fs.readFileSync(schedulesFile(), 'utf8'));
+        if (!Array.isArray(data)) { throw new Error('Invalid schedules file'); }
+        return data;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return []; }
+        throw error;
+    }
 }
-function saveSchedules(schedules: Schedule[]): void {
-    fs.mkdirSync(path.dirname(schedulesFile()), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(schedulesFile(), JSON.stringify(schedules, null, 2) + '\n', { mode: 0o600 });
+
+/** Serialize changes with both scheduler entry points. Record the minute before launching:
+ * after a crash, never blindly repeat a potentially mutating job. */
+function changeSchedules(change: (current: Schedule[]) => Schedule[] | undefined): void {
+    const release = claim(schedulesFile() + '.lock');
+    if (!release) { throw new Error('Schedules are busy. Try again.'); }
+    try {
+        const changed = change(loadSchedules());
+        if (changed) { writeJson(schedulesFile(), changed); }
+    } finally { release(); }
+}
+
+export function runDueSchedules(now = new Date(), entry = process.argv[1]): Job[] {
+    const minute = now.toISOString().slice(0, 16);
+    const due: Schedule[] = [];
+    changeSchedules(schedules => {
+        for (const s of schedules) {
+            try {
+                if (s.lastRun?.slice(0, 16) === minute || !cronMatches(s.cron, now)) { continue; }
+                if (!path.isAbsolute(s.cwd) || typeof s.task !== 'string' || !Array.isArray(s.args) ||
+                    !s.args.every(a => typeof a === 'string')) { continue; }
+            } catch { continue; }
+            s.lastRun = now.toISOString();
+            due.push(s);
+        }
+        return due.length ? schedules : undefined;
+    });
+    return due.map(s => startJob(s.task, s.cwd, ['agent', s.task, ...s.args], entry, s.id));
 }
 
 export async function scheduleCommand(args: string[], ctx: CommandContext, stop?: AbortSignal): Promise<number> {
@@ -416,7 +453,7 @@ export async function scheduleCommand(args: string[], ctx: CommandContext, stop?
         for (const s of schedules) {
             out.write(`${p.bold(s.id)}  ${p.cyan(s.cron.padEnd(16))} ${s.task.replace(/\s+/g, ' ').slice(0, 60)}  ${p.gray(`${s.cwd}${s.lastRun ? ' · last ' + timeAgo(s.lastRun) : ''}`)}\n`);
         }
-        out.write(p.gray('\nTasks run while the scheduler is running: codico schedule run') + '\n');
+        out.write(p.gray('\nTasks run with codico daemon start or codico schedule run') + '\n');
         return 0;
     }
     if (action === 'add') {
@@ -424,20 +461,23 @@ export async function scheduleCommand(args: string[], ctx: CommandContext, stop?
         if (!cron || !task) { throw new Error('codico schedule add "<minute hour day month weekday>" "<task>" [options]'); }
         cronMatches(cron, new Date());   // validates
         const schedule: Schedule = { id: randomUUID().slice(0, 6), cron, task, cwd: ctx.cwd, args: options, created: new Date().toISOString() };
-        saveSchedules([...loadSchedules(), schedule]);
+        changeSchedules(current => [...current, schedule]);
         out.write(`${p.green('✓')} Scheduled ${schedule.id}: "${task}" at ${cron} in ${ctx.cwd}\n`);
-        out.write(p.gray('  It runs while the scheduler is running: codico schedule run') + '\n');
+        out.write(p.gray('  It runs with codico daemon start or codico schedule run') + '\n');
         if (!options.some(o => /^--(auto|allow-edits|allow-commands|yes)$/.test(o))) {
             out.write(p.yellow('  Without --auto (or --allow-edits/--allow-commands with --yes) the task can read and answer, but not change anything.') + '\n');
         }
         return 0;
     }
     if (action === 'remove') {
-        const schedules = loadSchedules();
-        const kept = schedules.filter(s => !s.id.startsWith(rest[0] ?? '\u0000'));
-        if (kept.length === schedules.length) { throw new Error(`No schedule ${rest[0] ?? ''}`); }
-        saveSchedules(kept);
-        out.write(`${p.green('✓')} Removed ${schedules.length - kept.length} schedule(s)\n`);
+        let removed = 0;
+        changeSchedules(schedules => {
+            const kept = schedules.filter(s => !s.id.startsWith(rest[0] ?? '\u0000'));
+            removed = schedules.length - kept.length;
+            if (!removed) { throw new Error(`No schedule ${rest[0] ?? ''}`); }
+            return kept;
+        });
+        out.write(`${p.green('✓')} Removed ${removed} schedule(s)\n`);
         return 0;
     }
     if (action === 'run') {
@@ -447,21 +487,18 @@ export async function scheduleCommand(args: string[], ctx: CommandContext, stop?
             const now = new Date();
             const minute = now.toISOString().slice(0, 16);
             if (minute !== lastMinute) {
-                lastMinute = minute;
-                const schedules = loadSchedules();
-                let changed = false;
-                for (const s of schedules) {
-                    let due = false;
-                    try { due = cronMatches(s.cron, now); } catch { continue; }
-                    if (!due || s.lastRun?.slice(0, 16) === minute) { continue; }
-                    const job = startJob(s.task, s.cwd, ['agent', s.task, ...s.args], process.argv[1], s.id);
-                    s.lastRun = now.toISOString();
-                    changed = true;
-                    out.write(`${p.gray(now.toLocaleTimeString())} started job ${p.bold(job.id)} for schedule ${s.id}: ${s.task.slice(0, 60)}\n`);
-                }
-                if (changed) { saveSchedules(schedules); }
+                try {
+                    for (const job of runDueSchedules(now)) {
+                        out.write(`${p.gray(now.toLocaleTimeString())} started job ${p.bold(job.id)} for schedule ${job.schedule}: ${job.task.slice(0, 60)}\n`);
+                    }
+                    lastMinute = minute;
+                } catch (error) { ctx.err.write((error as Error).message + '\n'); }
             }
-            await new Promise<void>(resolve => { const timer = setTimeout(resolve, 15_000); stop?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true }); });
+            await new Promise<void>(resolve => {
+                const done = () => { clearTimeout(timer); stop?.removeEventListener('abort', done); resolve(); };
+                const timer = setTimeout(done, 15_000);
+                stop?.addEventListener('abort', done, { once: true });
+            });
         }
         return 0;
     }

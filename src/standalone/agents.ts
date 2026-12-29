@@ -476,6 +476,7 @@ export class Team {
         void this.work(agent, text);
     }
 
+    signalFor(agent: Agent): AbortSignal | undefined { return this.stops.get(agent)?.signal; }
     stop(agent: Agent): void { this.stops.get(agent)?.abort(); }
     stopAll(): void { for (const agent of this.busy) { this.stop(agent); } }
 
