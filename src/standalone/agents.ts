@@ -19,6 +19,7 @@ import type { StandaloneAgent, StandaloneEvent } from './agent';
 import type { Checkpoints } from './checkpoints';
 import type { RepositoryGitHub } from './github';
 import { ProjectCopy } from './projectCopy';
+import { isTaskStatus, TaskBoard, TaskStatus } from './taskBoard';
 
 /** A git repository the team works in: the project's own, or another it goes with (an SDK, a frontend). */
 export interface Repository { name: string; root: string }
@@ -93,6 +94,8 @@ export interface Agent {
     /** Another repository than the project's, that it works in: its name, and its folder. */
     repo?: string;
     root?: string;
+    /** The task of the board it works on: its state follows the agent's. */
+    boardTask?: string;
 }
 
 export interface TeamHost {
@@ -127,6 +130,8 @@ export interface TeamHost {
     say(agent: Agent, what: 'started' | 'ended'): void;
     /** For the transcript: an agent sent a message to another, or to the lead ("lead"). */
     told?(from: Agent, to: string, text: string): void;
+    /** The task board, kept with the lead's conversation. None: the team keeps one while it lasts. */
+    board?(): TaskBoard | undefined;
 }
 
 const WAIT_SECONDS = 600;
@@ -148,31 +153,49 @@ const firstLine = (text: string): string => text.replace(/\s+/g, ' ').trim().sli
 export const agentSeconds = (agent: Agent): number => agent.seconds + (agent.since ? (Date.now() - agent.since) / 1000 : 0);
 export const isBusy = (agent: Agent): boolean => agent.state === 'starting' || agent.state === 'working' || agent.state === 'waiting';
 
+/** The task board's arguments, for the lead and the agents. */
+const BOARD_PROPERTIES = {
+    id: { type: 'string', description: 'task: the task changed (t1, t2…); absent, a new one. start: the task of the board the agent works on.' },
+    title: { type: 'string', description: 'task: a new task\'s title, or a new title.' },
+    status: { type: 'string', enum: ['todo', 'doing', 'done', 'blocked', 'failed'], description: 'task: its state.' },
+    after: { type: 'array', items: { type: 'string' }, description: 'task: the tasks it waits for.' },
+    note: { type: 'string', description: 'task: a note written on it: what was found, what is left.' },
+};
+
 /** The team tool as the lead sees it. */
 export const TEAM_DEFINITION: NativeToolDefinition = {
     name: 'team',
     description: 'Lead other agents that work at the same time as each other. "start" one (name, role, text = its complete task; worker = another agent whose work it starts from); "wait" until they have finished (workers = names, all by default) and read their reports; '
         + '"changes" shows what one changed; "review" has a reviewer check it (text = what to look at most); "message" sends one a correction or an answer (text); "merge" brings its work into the project. '
         + 'The agents can message each other and you: what they send you comes with "wait" and your other team calls. '
+        + 'The task board, kept with this conversation, holds the work and its state for you and the agents: "tasks" shows it; "task" adds one (title, text = what is to be done, worker = whom it is for, after = the tasks it waits for) '
+        + 'or changes one (id, with status, worker, after, title, text or a note). "start" with id starts an agent on a task of the board: its state follows the agent\'s, and its report becomes a note. '
         + 'Across several repositories: "start" with repo = the repository it works in; "integrate" (command; repo = where it runs) runs the tests with every repository side by side and the agents\' work in, '
         + 'leaving the projects as they are; "publish" (workers = names) pushes each one\'s work as a branch and opens linked draft pull requests, a dependency first, after the user agrees.',
     inputSchema: {
         type: 'object',
         properties: {
-            action: { type: 'string', enum: ['start', 'wait', 'changes', 'review', 'message', 'merge', 'integrate', 'publish'] },
+            action: { type: 'string', enum: ['start', 'wait', 'changes', 'review', 'message', 'merge', 'integrate', 'publish', 'tasks', 'task'] },
             repo: { type: 'string', description: 'start: the repository the agent works in (when there are several). integrate: the one the command runs in (by default the last in dependency order).' },
             command: { type: 'string', description: 'integrate: the test command, run with every repository side by side.' },
             role: { type: 'string', enum: Object.keys(AGENT_ROLES), description: 'start: ' + Object.entries(AGENT_ROLES).map(([role, { what }]) => `${role} ${what}`).join('; ') },
             name: { type: 'string', description: 'start: a short name after its part of the work (backend, frontend, docs).' },
-            text: { type: 'string', description: 'start: the complete task; the agent sees nothing of this conversation. message: what to tell it. review: what to look at most.' },
+            text: { type: 'string', description: 'start: the complete task (with id, the task\'s title and details when absent); the agent sees nothing of this conversation. message: what to tell it. review: what to look at most. task: what is to be done.' },
             worker: { type: 'string', description: 'The agent\'s name. start: the agent whose work the new one starts from.' },
             workers: { type: 'array', items: { type: 'string' }, description: 'wait: the agents waited for; all when absent. publish: the agents whose work is published, one per repository.' },
             timeout_seconds: { type: 'number', description: 'wait: how long at most (600 by default).' },
+            ...BOARD_PROPERTIES,
         },
         required: ['action'],
         additionalProperties: false,
     },
 };
+
+/** What is told of a task of the board. */
+const taskLine = (task: { id: string; status: string; title: string; owner?: string }): string => `${task.id} [${task.status}] ${task.title}${task.owner ? ` · ${task.owner}` : ''}`;
+
+/** The states a task of the board can be in, as said. */
+const STATUS_WORDS = 'todo, doing, done, blocked or failed';
 
 /** What the lead is told about leading. */
 export const leadPrompt = (most: number): string => `[Team]
@@ -185,6 +208,7 @@ At most ${most} work at once. Split the work so that agents change different fil
 3. wait, then read the reports. Look at the changes, or have review check them. Send corrections with message, then wait again.
 4. merge the work you accept. If it conflicts with what came in meanwhile, the agent's copy gets the current state: message it to resolve the marked conflicts, wait, and merge again.
 The agents can talk to each other (one asks the other about the interface it provides, say) and to you. Their messages to you come with wait; answer with message.
+For work of several parts, put them on the task board first (task, with title, text and after for what a part waits for), then start an agent on each part that can begin (start with id). The board is kept with this conversation: the agents see it and write their notes on it, and it is there when the conversation goes on later.
 5. When everything is in, run the project's build and tests yourself and fix what fails. Report it as done only when they pass.
 Make small changes yourself: an agent is for a part of some size.
 Without native tool calls, write:
@@ -203,13 +227,15 @@ action: wait
 export const MEMBER_TEAM_DEFINITION: NativeToolDefinition = {
     name: 'team',
     description: 'Talk to the other agents of your team, who work at the same time as you, and to the lead. "agents": who they are, their roles, tasks and states, and the reports of those that have finished. '
-        + '"send" (worker = an agent\'s name, or "lead"; text): a message. It reaches them at their next step, and an answer comes to you the same way.',
+        + '"send" (worker = an agent\'s name, or "lead"; text): a message. It reaches them at their next step, and an answer comes to you the same way. '
+        + '"tasks": the team\'s task board. "task": changes a task that is yours or nobody\'s (id, with status, note: what you found or what is left), or adds one you found (title, text).',
     inputSchema: {
         type: 'object',
         properties: {
-            action: { type: 'string', enum: ['agents', 'send'] },
+            action: { type: 'string', enum: ['agents', 'send', 'tasks', 'task'] },
             worker: { type: 'string', description: 'send: who it is for: an agent\'s name, or "lead".' },
-            text: { type: 'string', description: 'send: the message.' },
+            text: { type: 'string', description: 'send: the message. task: what is to be done, for a task you add.' },
+            ...BOARD_PROPERTIES,
         },
         required: ['action'],
         additionalProperties: false,
@@ -220,6 +246,7 @@ export const MEMBER_TEAM_DEFINITION: NativeToolDefinition = {
 export const memberPrompt = (name: string): string => `[Team]
 You are "${name}". With the team tool you see the other agents ("agents": their roles, tasks and states, the reports of those that finished) and message one of them or the lead ("send", worker = its name or "lead"): a question, an answer, or what another needs to know (an interface or a schema you provide, a file you both change, a change that affects its part).
 Messages come to you as [From <name>]. When one asks you something, answer it with send. Do not wait for an answer: go on with your task, and an answer comes at a later step. Send only what the work needs, briefly.
+The team's task board ("tasks") shows all the work and its state. Write on your task what the others need to know ("task" with id and note), and add a task for work you found that is not yours.
 Without native tool calls, write:
 \`\`\`team
 action: send
@@ -278,9 +305,39 @@ export class Team {
                 case 'integrate': return `${tag} ${await this.integrateCall(tool, signal)}`;
                 case 'publish': return `${tag} ${await this.publishCall(tool)}`;
                 case 'agents': return `${tag} ${this.roster()}`;
-                default: return `${tag} ERROR: use start, wait, changes, review, message, merge, integrate or publish.`;
+                case 'tasks': return `${tag} ${this.board.render()}`;
+                case 'task': return `${tag} ${this.taskCall('lead', tool)}`;
+                default: return `${tag} ERROR: use start, wait, changes, review, message, merge, integrate, publish, tasks or task.`;
             }
         } catch (error) { return `${tag} ERROR: ${(error as Error).message}`; }
+    }
+
+    /** The board of the lead's conversation, or the team's own while it lasts. */
+    get board(): TaskBoard { return this.host.board?.() ?? (this.ownBoard ??= new TaskBoard()); }
+    private ownBoard?: TaskBoard;
+
+    /**
+     * A task added (no id) or changed (id). An agent changes only a task that is its own or nobody's, and is its
+     * only owner when it takes one; the lead changes any.
+     */
+    private taskCall(by: string, tool: TeamTool, member?: Agent): string {
+        const status = tool.status;
+        if (status !== undefined && !isTaskStatus(status)) { throw new Error(`a task's status is ${STATUS_WORDS}.`); }
+        const owner = (name: string | undefined): string | undefined => {
+            if (name === undefined) { return undefined; }
+            const wanted = name.trim().toLowerCase();
+            if (member && wanted && wanted !== member.name) { throw new Error('you can take a task for yourself only (worker: your name): ask the lead for the rest.'); }
+            return wanted === 'lead' ? 'lead' : cleanWorkerName(wanted) ?? '';
+        };
+        if (!tool.id) {
+            if (!tool.title?.trim()) { throw new Error('give a new task its title, and what is to be done in text; id changes a task already on the board.'); }
+            const task = this.board.add(by, { title: tool.title, details: tool.text, owner: owner(tool.worker), after: tool.after, status: status as TaskStatus | undefined });
+            return `Added ${taskLine(task)}${task.after.length ? `, after ${task.after.join(', ')}` : ''}.`;
+        }
+        const task = this.board.find(tool.id);
+        if (member && task?.owner && task.owner !== member.name) { throw new Error(`${task.id} is ${whose(task.owner)} task: send what you found to ${task.owner}, or to the lead.`); }
+        const changed = this.board.update(by, tool.id, { status: status as TaskStatus | undefined, owner: owner(tool.worker), after: tool.after, title: tool.title, details: tool.text, note: tool.note });
+        return `${taskLine(changed)}: changed.`;
     }
 
     /** What agents sent the lead since its last team call: it comes at the end of this one's answer. */
@@ -307,7 +364,9 @@ export class Team {
             switch (tool.action) {
                 case 'agents': return `${tag} ${this.roster(from)}`;
                 case 'send': return `${tag} ${this.send(from, tool.worker ?? tool.name, tool.text)}`;
-                default: return `${tag} ERROR: you can use "agents" and "send". The lead starts the agents, waits for them and brings their work in.`;
+                case 'tasks': return `${tag} ${this.board.render()}`;
+                case 'task': return `${tag} ${this.taskCall(from.name, tool, from)}`;
+                default: return `${tag} ERROR: you can use "agents", "send", "tasks" and "task". The lead starts the agents, waits for them and brings their work in.`;
             }
         } catch (error) { return `${tag} ERROR: ${(error as Error).message}`; }
     }
@@ -362,7 +421,11 @@ export class Team {
     }
 
     private async startCall(tool: TeamTool): Promise<string> {
-        const task = tool.text?.trim();
+        // A task of the board: the agent's task is its title and details, unless the text says more
+        const onBoard = tool.id ? this.board.find(tool.id) : undefined;
+        if (tool.id && !onBoard) { throw new Error(`no task "${tool.id}" on the board: team tasks shows them.`); }
+        if (onBoard && this.agents.some(agent => agent.boardTask === onBoard.id && isBusy(agent))) { throw new Error(`an agent works on ${onBoard.id} already.`); }
+        const task = tool.text?.trim() || (onBoard ? [onBoard.title, onBoard.details].filter(Boolean).join('\n\n') : '');
         if (!task) { throw new Error('give the agent its task in "text": complete, since it sees nothing of this conversation.'); }
         const role = tool.role ?? (isAgentRole(tool.roleName) ? tool.roleName : 'developer');
         const from = tool.worker ? this.named(tool) : undefined;
@@ -371,8 +434,10 @@ export class Team {
         const named = this.repository(tool.repo);
         if (from && tool.repo?.trim() && named?.root !== from.root) { throw new Error(`${from.name} works in ${from.repo ?? 'the project'}: an agent starts from the work of one in the same repository.`); }
         const repo = named ?? (from?.root ? { name: from.repo!, root: from.root } : undefined);
-        const agent = await this.start(role, tool.name, task, from, repo);
-        return `Started ${agent.name} (${role}${repo ? `, in ${repo.name}` : ''})${from ? ` from ${whose(from.name)} work` : ''}. Start the other independent parts now, if there are any, then wait.`;
+        const agent = await this.start(role, tool.name, task, from, repo, onBoard?.id);
+        const waiting = onBoard?.after.filter(id => this.board.find(id)?.status !== 'done') ?? [];
+        return `Started ${agent.name} (${role}${repo ? `, in ${repo.name}` : ''})${from ? ` from ${whose(from.name)} work` : ''}${onBoard ? ` on ${onBoard.id}` : ''}.`
+            + `${waiting.length ? ` Note: ${onBoard!.id} waits for ${waiting.join(', ')}, not done yet.` : ''} Start the other independent parts now, if there are any, then wait.`;
     }
 
     /** The repository named, when it is another than the project's; undefined for the project's own, or none named. */
@@ -619,7 +684,7 @@ export class Team {
 
     // ── One agent ──────────────────────────────────────────────────────────────────────────────────────
 
-    async start(role: AgentRole, wanted: string | undefined, task: string, from?: Agent, repo?: Repository): Promise<Agent> {
+    async start(role: AgentRole, wanted: string | undefined, task: string, from?: Agent, repo?: Repository, boardTask?: string): Promise<Agent> {
         const most = this.host.most();
         const working = this.busy.filter(agent => !agent.helper).length;
         if (working >= most) { throw new Error(`${working} agents are working, the most allowed at once. Wait for one to finish first.`); }
@@ -629,6 +694,7 @@ export class Team {
         const checkpoints = repo ? this.host.checkpointsFor!(repo.root) : this.host.checkpoints;
         const agent = this.add(role, wanted, task);
         if (repo) { agent.repo = repo.name; agent.root = repo.root; }
+        if (boardTask) { agent.boardTask = boardTask; }
         const { name } = agent;
         let folder = checkpoints.cwd;
         if (AGENT_ROLES[role].writes) {
@@ -645,7 +711,8 @@ export class Team {
         agent.talk.add({ kind: 'you', text: task });
         const place = agent.copy ? `You work in a copy of ${repo ? `the ${repo.name} repository` : 'the project'} of your own, as it was when you started: change files freely, they are checked before they go into it. Installed packages are linked from it, so do not install, update or remove any; if one is missing, say so in your report. `
             + 'Files that hold secrets, such as .env, are not in the copy. git shows your own changes; there is no history and nowhere to push. ' : '';
-        void this.work(agent, `[Agent: ${role}] ${AGENT_ROLES[role].brief}\nYou are "${name}", one of several agents that work for a lead at the same time, on other parts. ${place}Use no fixed ports. Keep to the task.\n\n${task}`);
+        const onBoard = boardTask ? `Your task is ${boardTask} on the team's task board: write on it what the others need to know (team task, id ${boardTask}, note). ` : '';
+        void this.work(agent, `[Agent: ${role}] ${AGENT_ROLES[role].brief}\nYou are "${name}", one of several agents that work for a lead at the same time, on other parts. ${place}${onBoard}Use no fixed ports. Keep to the task.\n\n${task}`);
         return agent;
     }
 
@@ -682,6 +749,7 @@ export class Team {
         const stop = new AbortController();
         this.stops.set(agent, stop);
         Object.assign(agent, { state: 'working', activity: 'thinking', since: Date.now(), note: undefined });
+        this.followBoard(agent);
         this.host.changed();
         const runner = this.runners.get(agent)!;
         const child = { subject: agent.role, name: agent.name, model: agent.model, callId: agent.id };
@@ -709,9 +777,28 @@ export class Team {
         agent.seconds = agentSeconds(agent);
         agent.since = undefined;
         agent.activity = '';
+        this.followBoard(agent);
         this.host.say(agent, 'ended');
         this.host.changed();
         this.wake();
+    }
+
+    /**
+     * The task of the board an agent works on follows it: doing while it works; then done with its report as a note,
+     * failed with why, or blocked when it was stopped. A board that cannot be written does not stop the agent.
+     */
+    private followBoard(agent: Agent): void {
+        if (!agent.boardTask) { return; }
+        try {
+            if (isBusy(agent)) { this.board.update(agent.name, agent.boardTask, { status: 'doing', owner: agent.name }); return; }
+            const outcome: Record<string, { status: TaskStatus; note?: string }> = {
+                done: { status: 'done', note: agent.report?.trim().slice(0, 1500) },
+                failed: { status: 'failed', note: agent.note ? `It failed: ${agent.note}` : 'It failed.' },
+                stopped: { status: 'blocked', note: agent.note ? `It was stopped: ${agent.note}` : 'It was stopped.' },
+            };
+            const { status, note } = outcome[agent.state] ?? { status: 'blocked' as TaskStatus };
+            this.board.update(agent.name, agent.boardTask, { status, note });
+        } catch { /* the task left the board, or the board could not be written */ }
     }
 
     private event(agent: Agent, e: StandaloneEvent): void {

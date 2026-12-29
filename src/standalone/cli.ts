@@ -18,6 +18,7 @@ import type { ChatMessage } from '../openRouterClient';
 import { getNativeToolDefinitions } from '../nativeTools';
 import { RequestMark, SavedSession, SessionStore, carryConversation, recentFolders, restoredMarks } from './sessions';
 import { isSystemFolder, namedFolder, sameFolder, typedFolder } from './folders';
+import { TaskBoard, boardFile, copyBoard } from './taskBoard';
 import type { ChatCommandTool } from '../toolParser';
 import { ProjectContext } from './projectContext';
 import { Lifecycle } from './lifecycle';
@@ -195,7 +196,7 @@ export const HELP = [
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /index /verbose',
 '  /commit [message] /coverage [file] /edits [on|off] /next /reasoning [all] /duplicate /cd [folder]',
-'  /plan <task> /plan run [file] /review <task> /team <task> /agents /exit',
+'  /plan <task> /plan run [file] /review <task> /team <task> /agents /tasks /exit',
 '  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove] /marketplace [words]',
 '',
 'Project instructions: AGENTS.md, .codico/instructions.md and .codico/agents|skills.',
@@ -475,6 +476,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/review',description:'Review code for bugs and risks',arg:'What should be reviewed?'},
     {name:'/team',description:'Let several agents work on a task at the same time, each in its own copy',arg:'What should the agents do?'},
     {name:'/agents',description:'The agents at work: what each does, its changes, a message, stop'},
+    {name:'/tasks',description:'The task board of this conversation: the team\'s tasks, their state and notes'},
     {name:'/diff',description:'See what changed, file by file (last: the last request, git: uncommitted)'},
     {name:'/find',description:'Search the conversation, and move through it'},
     {name:'/copy',description:'Copy the latest answer (code: only its code)'},
@@ -1655,7 +1657,15 @@ export async function main(argv:string[]):Promise<number> {
         if(!interactive){await reposLooked;}
         /** The checkpoint stores of the other repositories, made as agents need them. */
         const repoCheckpoints=new Map<string,Checkpoints>();
+        /** The task board of this conversation, kept with it (in memory only, without a saved conversation). */
+        let boardOf:{id:string;board:TaskBoard}|undefined;
+        const conversationBoard=():TaskBoard|undefined=>{
+            if(!session||!store){return undefined;}
+            if(boardOf?.id!==session.id){boardOf={id:session.id,board:new TaskBoard(boardFile(session.id))};}
+            return boardOf.board;
+        };
         const team:Team=new Team({
+            board:conversationBoard,
             lifecycle,
             checkpoints,folder:path.join(codicoHome(),'agents'),
             most:()=>config.maxAgents??4,
@@ -1806,7 +1816,7 @@ export async function main(argv:string[]):Promise<number> {
                 extraInstructions:opts.system,compaction:opts.compaction,canAsk:interactive,chatCommand:interactive?chatCommand:undefined,movedFrom:session?.movedFrom,
                 commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,
-                team:leading()?{definition:TEAM_DEFINITION,prompt:leadPrompt(config.maxAgents??4)+(teamReposSection?`\n\n${teamReposSection}`:''),run:(tool,signal)=>team.run(tool,signal),unfinished:()=>team.unfinished(),nudge:()=>team.nudge()}:undefined,
+                team:leading()?{definition:TEAM_DEFINITION,prompt:leadPrompt(config.maxAgents??4)+(teamReposSection?`\n\n${teamReposSection}`:'')+(team.board.all.length?`\n\nThe task board of this conversation has ${team.board.summary()}: team tasks shows it.`:''),run:(tool,signal)=>team.run(tool,signal),unfinished:()=>team.unfinished(),nudge:()=>team.nudge()}:undefined,
                 onHelper:task=>team.helper(task),
                 summaryModel:config.summaryModel,onModelFailure:modelFailure,
             });
@@ -4375,6 +4385,18 @@ export async function main(argv:string[]):Promise<number> {
                     ...entry.text.split('\n').map(line=>({text:line}))])));
                 continue;
             }
+            if(command==='/tasks'){
+                // The board of this conversation: each task, its state, whom it is for, what it waits for, its last notes
+                const board=team.board;
+                if(!board.all.length){say(p.gray('  The task board of this conversation is empty. In /team, the lead puts the parts of the work on it.'));continue;}
+                say(`  ${p.bold('Task board')} ${p.gray(`· ${board.summary()}${session?'':' · not saved: this conversation is not'}`)}`);
+                const mark:Record<string,string>={todo:p.gray('○'),doing:p.accent('◐'),done:p.green(SYMBOLS.check),blocked:p.yellow('■'),failed:p.red(SYMBOLS.cross)};
+                for(const task of board.all){
+                    say(`  ${mark[task.status]??'·'} ${p.bold(task.id)} ${task.title}${p.gray(`${task.owner?` · ${task.owner}`:''}${task.after.length?` · after ${task.after.join(', ')}`:''} · ${task.status}`)}`);
+                    for(const note of task.notes.slice(-2)){say(p.gray(`      ${note.by}: ${truncate(note.text.replace(/\s+/g,' '),110)}`));}
+                }
+                continue;
+            }
             if(command==='/cd'){
                 // Another folder: typed (relative to this one, ~ for home, - for where the conversation was before), or chosen
                 let target:string|undefined;
@@ -4420,7 +4442,7 @@ export async function main(argv:string[]):Promise<number> {
                 // The conversation goes with it: a copy kept with that folder's conversations (this one stays here as it is)
                 let carried:SavedSession|undefined;
                 if(store&&session&&agent?.history.length){
-                    try{carried=carryConversation(session,target);}
+                    try{carried=carryConversation(session,target);copyBoard(session.id,carried.id);}
                     catch(error){warn(pe.red(`  The conversation cannot go with it: ${(error as Error).message}`));continue;}
                 }
                 // Asked by the model (chat_command): it goes on with its task in the new chat
@@ -4435,7 +4457,7 @@ export async function main(argv:string[]):Promise<number> {
                 persist();
                 const original=session;
                 let copy:SavedSession;
-                try{copy=store.duplicate(original.id);}catch(error){warn(pe.red(`  The copy failed: ${(error as Error).message}`));continue;}
+                try{copy=store.duplicate(original.id);copyBoard(original.id,copy.id);}catch(error){warn(pe.red(`  The copy failed: ${(error as Error).message}`));continue;}
                 session=copy;
                 await lifecycle.start(session.id,currentModel(),'duplicate');
                 say(`  ${p.green(SYMBOLS.check)} Now in a copy of this conversation, ${p.bold(copy.id.slice(0,8))} "${truncate(copy.title??'',60)}".`+p.gray(` The original stays as it was: /resume ${original.id.slice(0,8)} goes back to it.`));

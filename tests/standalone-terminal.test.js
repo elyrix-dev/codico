@@ -599,7 +599,7 @@ test('the chat in a terminal', { concurrency: 4 }, async t => {
       // The agent has the team tool of the agents: the others, and messages to them or to the lead
       const asked = requests.find(request => /^\[Agent: writer\]/.test(request.messages.find(message => message.role === 'user')?.content ?? ''));
       const its = asked.tools.find(tool => tool.function.name === 'team');
-      assert.deepEqual(its.function.parameters.properties.action.enum, ['agents', 'send']);
+      assert.deepEqual(its.function.parameters.properties.action.enum, ['agents', 'send', 'tasks', 'task']);
       assert.match(asked.messages[0].content, /You are "notes"\. With the team tool you see the other agents/);
       await session.send(ctrl('g'));
       await session.until(/\? Agents\s+❯ 1\. ✓ notes +writer · its work is in/, 'the agents');

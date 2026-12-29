@@ -7,9 +7,12 @@ import { BackgroundTask, WorkerRole } from './backgroundTasks';
  * result. This file holds the `team` tool and the rules about it; nothing here touches
  * VS Code, git or the disk.
  */
-/** `agents` and `send`: what the standalone CLI's agents use to see each other and to talk, the lead included. */
-export type TeamAction = 'start' | 'wait' | 'changes' | 'review' | 'message' | 'merge' | 'integrate' | 'publish' | 'agents' | 'send';
-export const TEAM_ACTIONS: readonly TeamAction[] = ['start', 'wait', 'changes', 'review', 'message', 'merge', 'integrate', 'publish', 'agents', 'send'];
+/**
+ * The standalone CLI's own: `agents` and `send`, what its agents use to see each other and to talk, the lead included;
+ * `tasks` and `task`, the team's task board.
+ */
+export type TeamAction = 'start' | 'wait' | 'changes' | 'review' | 'message' | 'merge' | 'integrate' | 'publish' | 'agents' | 'send' | 'tasks' | 'task';
+export const TEAM_ACTIONS: readonly TeamAction[] = ['start', 'wait', 'changes', 'review', 'message', 'merge', 'integrate', 'publish', 'agents', 'send', 'tasks', 'task'];
 
 export interface TeamTool {
     type: 'team';
@@ -31,6 +34,16 @@ export interface TeamTool {
     /** wait: the workers waited for; all of the team's unmerged workers when absent. */
     workers?: string[];
     timeoutSeconds?: number;
+    /** task: the board's task changed (absent: a new one); start: the task the agent works on. */
+    id?: string;
+    /** task: a new task's title, or a new title. */
+    title?: string;
+    /** task: its state (todo, doing, done, blocked, failed). */
+    status?: string;
+    /** task: the tasks it waits for. */
+    after?: string[];
+    /** task: a note written on it. */
+    note?: string;
 }
 
 export const DEFAULT_WAIT_SECONDS = 600;
@@ -67,6 +80,9 @@ export function teamToolFromArgs(args: Record<string, unknown>): TeamTool | null
     const workers = Array.isArray(args.workers) ? args.workers.filter((w): w is string => typeof w === 'string' && w.trim() !== '').map(w => w.trim())
         : str('workers')?.split(/[\s,]+/).filter(Boolean);
     const seconds = typeof args.timeout_seconds === 'number' ? args.timeout_seconds : Number(str('timeout_seconds'));
+    const after = Array.isArray(args.after) ? args.after.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map(id => id.trim())
+        : str('after')?.split(/[\s,]+/).filter(Boolean);
+    const id = str('id') ?? (typeof args.id === 'number' ? String(args.id) : undefined);
     return {
         type: 'team', action,
         ...(isRole(role) ? { role } : role ? { roleName: role } : {}),
@@ -77,6 +93,11 @@ export function teamToolFromArgs(args: Record<string, unknown>): TeamTool | null
         ...(str('worker') ? { worker: str('worker') } : {}),
         ...(workers && workers.length ? { workers } : {}),
         ...(Number.isFinite(seconds) && seconds > 0 ? { timeoutSeconds: seconds } : {}),
+        ...(id ? { id } : {}),
+        ...(str('title') ? { title: str('title') } : {}),
+        ...(str('status') ? { status: str('status')!.toLowerCase() } : {}),
+        ...(after ? { after } : {}),
+        ...(str('note') ? { note: str('note') } : {}),
     };
 }
 

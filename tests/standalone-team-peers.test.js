@@ -113,7 +113,7 @@ test('an agent that has finished reads no more messages, a name that is none is 
   assert.match(seen.nobody, /^\[team send\] ERROR: no agent "nobody"\. The lead is "lead"\.\n- docs \(explorer\): finished\./);
   assert.match(seen.empty, /ERROR: give the message in "text"\./);
   assert.match(seen.self, /ERROR: that is you\./);
-  assert.match(seen.notMine, /ERROR: you can use "agents" and "send"\. The lead starts the agents/);
+  assert.match(seen.notMine, /ERROR: you can use "agents", "send", "tasks" and "task"\. The lead starts the agents/);
   assert.match(team.unfinished(), /asker is still working\.[\s\S]*A message from your agents waits for you: team \(action agents\) shows it\./);
   const roster = await lead(team, { action: 'agents' });
   assert.match(roster, /^\[team agents\] The agents:\n- docs \(explorer\): finished\. Its task: Read the docs\.\n  Its report: Read the docs: they cover the API\.\n- asker \(explorer\): working/);
@@ -132,7 +132,7 @@ test('an agent that has finished reads no more messages, a name that is none is 
 });
 
 test('what an agent of a team is given: the two actions, and who it is', () => {
-  assert.deepEqual(m.MEMBER_TEAM_DEFINITION.inputSchema.properties.action.enum, ['agents', 'send']);
+  assert.deepEqual(m.MEMBER_TEAM_DEFINITION.inputSchema.properties.action.enum, ['agents', 'send', 'tasks', 'task']);
   assert.equal(m.MEMBER_TEAM_DEFINITION.name, 'team');
   assert.match(m.memberPrompt('backend'), /^\[Team\]\nYou are "backend"\. With the team tool you see the other agents/);
   assert.match(m.leadPrompt(4), /The agents can talk to each other .* and to you\. Their messages to you come with wait; answer with message\./);
