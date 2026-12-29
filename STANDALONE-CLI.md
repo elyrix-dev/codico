@@ -454,6 +454,12 @@ agent has a role: **developer**, **tester**, **writer**, **explorer** (reads and
   blocked when it was stopped. The agents see the board, write their notes on their own tasks, and add the tasks they
   find. The board is kept with the conversation (`~/.codico/boards`), so it is there again when the conversation goes
   on later (`codico --continue`), and goes with it to a copy (`/duplicate`, `/cd`). `/tasks` shows it.
+- **Tasks that run by themselves.** A task the lead gives a role runs on its own: an agent with that role starts on it
+  as soon as the tasks it waits for are done, as many at once as `maxAgents` allows, and is told what those tasks found.
+  A task can start from another's work (`from`): a tester from the developer's copy, with its changes in. One that
+  waits for a task that failed does not start; set that task to todo again, and it goes back to the agent that had it,
+  then the rest follows. The lead's `wait` waits for all of it, and above the box a line says each start
+  (`▶ api starts on t2`).
 - **Ctrl+G** (or `/agents`) lists the agents: see what one does, its changes, tell it something, stop it, or bring its
   work in yourself. Above the box, a line for each agent at work says what it does; the side panel of the Standard and
   Advanced layouts has them too, with the files each changed.

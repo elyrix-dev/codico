@@ -1746,6 +1746,11 @@ export async function main(argv:string[]):Promise<number> {
                 if(opts.json){stdout.write(JSON.stringify({type:'agent',name:member.name,role:member.role,state:member.state,seconds,files:member.changes.map(f=>f.path),...(member.note?{error:member.note}:{})})+'\n');return;}
                 warn(`  ${mark} ${pe.accent(member.name)} ${member.state==='done'?'has finished':member.state==='stopped'?'was stopped':'failed'}${pe.gray(` · ${seconds}s · ${member.steps} step${member.steps===1?'':'s'}${changed}`)}${member.note?pe.red(` · ${truncate(member.note,80)}`):''}`);
             },
+            // An agent that started by itself on a task of the board, the tasks before it being done
+            scheduled:(member,task)=>{
+                if(opts.json){stdout.write(JSON.stringify({type:'agent_scheduled',name:member.name,role:member.role,task:task.id,title:task.title})+'\n');return;}
+                warn(`  ${pe.accent('▶')} ${pe.accent(member.name)} ${pe.gray(`starts on ${task.id} · ${truncate(task.title,60)} · what it waited for is done`)}`);
+            },
             // A message between agents, or to the lead: one line of it, above the box
             told:(from,to,text)=>{
                 if(opts.json){stdout.write(JSON.stringify({type:'agent_message',from:from.name,to,text})+'\n');return;}
@@ -4392,7 +4397,8 @@ export async function main(argv:string[]):Promise<number> {
                 say(`  ${p.bold('Task board')} ${p.gray(`· ${board.summary()}${session?'':' · not saved: this conversation is not'}`)}`);
                 const mark:Record<string,string>={todo:p.gray('○'),doing:p.accent('◐'),done:p.green(SYMBOLS.check),blocked:p.yellow('■'),failed:p.red(SYMBOLS.cross)};
                 for(const task of board.all){
-                    say(`  ${mark[task.status]??'·'} ${p.bold(task.id)} ${task.title}${p.gray(`${task.owner?` · ${task.owner}`:''}${task.after.length?` · after ${task.after.join(', ')}`:''} · ${task.status}`)}`);
+                    const runs=task.role?` · runs by itself: ${task.role}${task.from?` from ${task.from}`:''}`:'';
+                    say(`  ${mark[task.status]??'·'} ${p.bold(task.id)} ${task.title}${p.gray(`${task.owner?` · ${task.owner}`:''}${task.after.length?` · after ${task.after.join(', ')}`:''}${runs} · ${task.status}`)}`);
                     for(const note of task.notes.slice(-2)){say(p.gray(`      ${note.by}: ${truncate(note.text.replace(/\s+/g,' '),110)}`));}
                 }
                 continue;
