@@ -8,6 +8,7 @@ import type { CliOptions } from './cli';
 import { type UserConfig, workspaceSettings } from './config';
 import { isSystemFolder, sameFolder } from './folders';
 import { Lifecycle } from './lifecycle';
+import { announceAgents } from './daemonPresence';
 import { loadPolicy } from './risk';
 import { PluginHost } from './plugins/host';
 import { StandaloneAgent } from './agent';
@@ -268,7 +269,11 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
     const stop = () => connection.close();
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
-    await connection.closed;
+    const withdraw = announceAgents(() => [...sessions.values()].map(s => ({
+        source: 'acp', cwd: s.store.workspace, model: s.saved.model, session: opts.noSession ? undefined : s.saved.id,
+        state: s.running ? 'working' : 'idle', signal: s.running?.controller.signal, interrupt: () => s.running?.controller.abort(),
+    })));
+    try { await connection.closed; } finally { withdraw(); }
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
     await Promise.all([...sessions.keys()].map(close));

@@ -547,13 +547,62 @@ codico jobs stop <id>  ·  codico jobs discard <id>
 codico schedule add "0 9 * * 1-5" "Summarise yesterday's commits" --allow-commands --yes
 codico schedule list
 codico schedule remove <id>
-codico schedule run             # the scheduler: keep it running (a terminal, or started at login)
+codico daemon start             # detached service, includes the scheduler
+codico schedule run             # standalone foreground scheduler
 ```
 
 A job started from a shell runs its command line without a person, logging to `~/.codico/jobs`: it may change files or
 run commands only with the permission options it was given (`--auto`, or `--allow-edits`/`--allow-commands` with
 `--yes`); otherwise it reads and answers. Schedules use the five cron fields (minute, hour, day of month, month, day of
-week; `*`, lists, ranges and steps) and run as jobs while `codico schedule run` is running.
+week, `*`, lists, ranges and steps) and run as jobs while the daemon or `codico schedule run` is running.
+
+### Persistent agent daemon
+
+Start one local service for the projects you work on. It stays running after you close the terminal.
+Starting it also activates all schedules in this Codico home. Review them first with `codico schedule list`.
+
+```sh
+codico daemon start
+codico daemon submit "Review the checkout" --cwd ./shop
+codico daemon submit "Fix the failing tests" --cwd ./api --worktree --allow-commands
+codico daemon status --json
+codico daemon jobs
+codico daemon approvals
+codico daemon answer <job> <sequence> yes
+codico jobs show <job>
+codico daemon reply <job> "Check the edge cases too"
+codico daemon sessions --cwd ./shop
+codico daemon submit "Continue the review" --cwd ./shop --resume <session>
+codico daemon agents
+codico daemon interrupt <turn>
+codico daemon cancel <job>
+codico daemon schedules
+codico daemon restart
+codico daemon stop
+```
+
+| Command | Behavior |
+| --- | --- |
+| `start`, `run` | `start` detaches and waits for readiness. Starting again returns the existing service. `run` stays in the foreground for a process supervisor. |
+| `status`, `agents` | See the scheduler and counts, or active CLI, chat, team and ACP agents. An active turn has a temporary ID. `interrupt` requests cancellation of just that turn, keeping the editor or chat open. Discovery and interruption can take a few seconds. |
+| `submit` | Runs a detached job in the selected workspace. Use the usual agent flags for the model, tools, timeouts, `--team` or `--worktree`. Desktop control is unavailable. The default is read-only. |
+| `jobs`, `reply`, `cancel` | See existing background jobs and daemon submissions. Reply continues a saved job with its permissions. Cancel stops its worker. Review and merge isolated work with `codico jobs diff` and `codico jobs merge`. |
+| `approvals`, `answer` | Inspect the action and use its job ID and sequence to answer `yes` or `no`. A stale sequence is refused. Approval requests from interactive chats and ACP remain in their originating client. |
+| `sessions` | Lists saved conversation summaries across available workspaces, up to 300 per folder. Pass `--cwd` and `--resume` to submit a follow-up in the original folder. Select permissions again on a new submission. |
+| `schedules` | Lists schedules. Use `codico schedule add` and `codico schedule remove` to change them. The daemon checks the current minute on startup and picks up changes at the next minute. |
+| `stop`, `restart` | Stop dispatching schedules. Existing detached workers and their pending questions survive. A restarted daemon discovers them through the same job records. |
+
+**Approvals and recovery.** Daemon submissions wait for required approvals, including high-risk actions in Auto.
+Workspace denials still win. Scheduled jobs keep their existing unattended behavior. The two scheduler entry points
+share a lock and record each scheduled minute before launching. If the machine fails between recording and launching,
+that run may be missed. The daemon never automatically replays missed minutes or interrupted jobs.
+After a machine restart, run `codico daemon start` again, inspect `codico jobs show`, and resume saved work explicitly.
+
+**Local access.** The daemon uses an authenticated loopback connection on a random port. Its owner record and agent
+metadata are private files under `~/.codico/daemon`, or next to `CODICO_CONFIG`. Keep that directory outside untrusted
+projects. Anyone with access to the owner record can control the service. Workers inherit the daemon's environment.
+Restart after changing environment credentials or upgrading Codico. No login service is installed.
+Pass `--json` for structured output or `--cwd <folder>` to filter a list. A worktree has its own folder.
 
 ### Saved conversations
 

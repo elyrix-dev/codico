@@ -8,6 +8,8 @@
 
 An autonomous coding agent embedded directly in VS Code.
 
+**[Persistent CLI daemon](STANDALONE-CLI.md#persistent-agent-daemon)** — Run `codico daemon start` to manage agents, scheduled tasks, approvals and saved sessions across projects. Submit a job with `codico daemon submit "Review this project"` and check its progress from another terminal with `codico daemon jobs`.
+
 **Standalone CLI and Node.js SDK (Windows, macOS, Linux):** Run `codico` without launching VS Code: install it with `npm install -g codico_cli` ([package](packages/cli/README.md)). It streams answers in the terminal and works in four modes: **Ask** (answers, changes nothing), **Plan** (a read-only plan you approve), **Agent** (edits and runs commands, asking first) and **Auto** (routine actions run automatically, high-risk actions ask). On a first run it helps you get a model: paste an API key, download a free one, or use your Claude Code or Codex login. See [Standalone CLI guide](STANDALONE-CLI.md) for installation, models, modes and permissions. Connect directly to major providers with your own keys — Anthropic, OpenAI, Google, Groq, DeepSeek, Mistral, Grok, and Cerebras — access many additional providers through **OpenRouter**, or run fully offline with **Ollama**.
 
 The agent reasons through problems, reads and writes files, runs terminal commands, searches code, applies targeted edits, and iterates autonomously — all from a sidebar chat panel.
