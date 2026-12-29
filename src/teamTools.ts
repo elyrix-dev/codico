@@ -44,6 +44,8 @@ export interface TeamTool {
     after?: string[];
     /** task: a note written on it. */
     note?: string;
+    /** task: the task whose agent's work the agent of this one starts from (it runs by itself, with role). */
+    from?: string;
 }
 
 export const DEFAULT_WAIT_SECONDS = 600;
@@ -98,6 +100,7 @@ export function teamToolFromArgs(args: Record<string, unknown>): TeamTool | null
         ...(str('status') ? { status: str('status')!.toLowerCase() } : {}),
         ...(after ? { after } : {}),
         ...(str('note') ? { note: str('note') } : {}),
+        ...(str('from') ? { from: str('from') } : {}),
     };
 }
 

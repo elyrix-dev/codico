@@ -132,6 +132,8 @@ export interface TeamHost {
     told?(from: Agent, to: string, text: string): void;
     /** The task board, kept with the lead's conversation. None: the team keeps one while it lasts. */
     board?(): TaskBoard | undefined;
+    /** For the transcript: an agent started by itself on a task of the board, the tasks it waited for being done. */
+    scheduled?(agent: Agent, task: { id: string; title: string }): void;
 }
 
 const WAIT_SECONDS = 600;
@@ -170,21 +172,24 @@ export const TEAM_DEFINITION: NativeToolDefinition = {
         + 'The agents can message each other and you: what they send you comes with "wait" and your other team calls. '
         + 'The task board, kept with this conversation, holds the work and its state for you and the agents: "tasks" shows it; "task" adds one (title, text = what is to be done, worker = whom it is for, after = the tasks it waits for) '
         + 'or changes one (id, with status, worker, after, title, text or a note). "start" with id starts an agent on a task of the board: its state follows the agent\'s, and its report becomes a note. '
+        + 'A task given a role runs by itself: an agent with that role (named worker) starts on it as soon as the tasks it waits for are done, with what they found, as many at once as allowed; '
+        + 'from = a task whose agent\'s work it starts from (a tester from a developer\'s). A task that waits for one that failed does not start: set that one to todo again, it runs again, and the rest follows. '
         + 'Across several repositories: "start" with repo = the repository it works in; "integrate" (command; repo = where it runs) runs the tests with every repository side by side and the agents\' work in, '
         + 'leaving the projects as they are; "publish" (workers = names) pushes each one\'s work as a branch and opens linked draft pull requests, a dependency first, after the user agrees.',
     inputSchema: {
         type: 'object',
         properties: {
             action: { type: 'string', enum: ['start', 'wait', 'changes', 'review', 'message', 'merge', 'integrate', 'publish', 'tasks', 'task'] },
-            repo: { type: 'string', description: 'start: the repository the agent works in (when there are several). integrate: the one the command runs in (by default the last in dependency order).' },
+            repo: { type: 'string', description: 'start, task: the repository the agent works in (when there are several). integrate: the one the command runs in (by default the last in dependency order).' },
             command: { type: 'string', description: 'integrate: the test command, run with every repository side by side.' },
-            role: { type: 'string', enum: Object.keys(AGENT_ROLES), description: 'start: ' + Object.entries(AGENT_ROLES).map(([role, { what }]) => `${role} ${what}`).join('; ') },
+            role: { type: 'string', enum: Object.keys(AGENT_ROLES), description: 'start, and task to have it run by itself: ' + Object.entries(AGENT_ROLES).map(([role, { what }]) => `${role} ${what}`).join('; ') },
             name: { type: 'string', description: 'start: a short name after its part of the work (backend, frontend, docs).' },
             text: { type: 'string', description: 'start: the complete task (with id, the task\'s title and details when absent); the agent sees nothing of this conversation. message: what to tell it. review: what to look at most. task: what is to be done.' },
             worker: { type: 'string', description: 'The agent\'s name. start: the agent whose work the new one starts from.' },
             workers: { type: 'array', items: { type: 'string' }, description: 'wait: the agents waited for; all when absent. publish: the agents whose work is published, one per repository.' },
             timeout_seconds: { type: 'number', description: 'wait: how long at most (600 by default).' },
             ...BOARD_PROPERTIES,
+            from: { type: 'string', description: 'task, with role: the task whose agent\'s work this task\'s agent starts from (it waits for it).' },
         },
         required: ['action'],
         additionalProperties: false,
@@ -209,6 +214,7 @@ At most ${most} work at once. Split the work so that agents change different fil
 4. merge the work you accept. If it conflicts with what came in meanwhile, the agent's copy gets the current state: message it to resolve the marked conflicts, wait, and merge again.
 The agents can talk to each other (one asks the other about the interface it provides, say) and to you. Their messages to you come with wait; answer with message.
 For work of several parts, put them on the task board first (task, with title, text and after for what a part waits for), then start an agent on each part that can begin (start with id). The board is kept with this conversation: the agents see it and write their notes on it, and it is there when the conversation goes on later.
+To have the parts run by themselves in order, give each task its role (and worker for its agent's name; from for the task whose work it builds on): an agent starts on a task as soon as the tasks it waits for are done, and is told what they found. Then wait: it waits for all of it.
 5. When everything is in, run the project's build and tests yourself and fix what fails. Report it as done only when they pass.
 Make small changes yourself: an agent is for a part of some size.
 Without native tool calls, write:
@@ -329,15 +335,134 @@ export class Team {
             if (member && wanted && wanted !== member.name) { throw new Error('you can take a task for yourself only (worker: your name): ask the lead for the rest.'); }
             return wanted === 'lead' ? 'lead' : cleanWorkerName(wanted) ?? '';
         };
+        // What a task runs with by itself: the lead's to say (an agent that gave tasks roles would start agents)
+        const role = tool.role ?? tool.roleName;
+        if ((role || tool.from || tool.repo) && member) { throw new Error('only the lead says which tasks run by themselves (role, from, repo): add the task, and tell the lead.'); }
+        if (role && !isAgentRole(role)) { throw new Error(`a role is one of ${Object.keys(AGENT_ROLES).join(', ')}.`); }
+        const repo = tool.repo?.trim() ? this.repository(tool.repo)?.name ?? '' : undefined;
+        const run = { ...(role ? { role } : {}), ...(repo ? { repo } : {}), ...(tool.from ? { from: tool.from } : {}) };
         if (!tool.id) {
             if (!tool.title?.trim()) { throw new Error('give a new task its title, and what is to be done in text; id changes a task already on the board.'); }
-            const task = this.board.add(by, { title: tool.title, details: tool.text, owner: owner(tool.worker), after: tool.after, status: status as TaskStatus | undefined });
-            return `Added ${taskLine(task)}${task.after.length ? `, after ${task.after.join(', ')}` : ''}.`;
+            const task = this.board.add(by, { title: tool.title, details: tool.text, owner: owner(tool.worker), after: tool.after, status: status as TaskStatus | undefined, ...run });
+            this.schedule();
+            return `Added ${taskLine(task)}${task.after.length ? `, after ${task.after.join(', ')}` : ''}.${this.runsWhen(task.id)}`;
         }
         const task = this.board.find(tool.id);
         if (member && task?.owner && task.owner !== member.name) { throw new Error(`${task.id} is ${whose(task.owner)} task: send what you found to ${task.owner}, or to the lead.`); }
-        const changed = this.board.update(by, tool.id, { status: status as TaskStatus | undefined, owner: owner(tool.worker), after: tool.after, title: tool.title, details: tool.text, note: tool.note });
-        return `${taskLine(changed)}: changed.`;
+        const changed = this.board.update(by, tool.id, { status: status as TaskStatus | undefined, owner: owner(tool.worker), after: tool.after, title: tool.title, details: tool.text, note: tool.note, ...run });
+        this.schedule();
+        return `${taskLine(changed)}: changed.${this.runsWhen(changed.id)}`;
+    }
+
+    /** When a task that runs by itself starts, or that it has, for the lead. */
+    private runsWhen(id: string): string {
+        const task = this.board.find(id);
+        const on = this.agents.find(agent => agent.boardTask === id && isBusy(agent));
+        if (task?.role && on) { return ` It has started by itself: ${on.name} works on it.`; }
+        if (!task?.role || task.status !== 'todo') { return ''; }
+        const waiting = task.after.filter(other => this.board.find(other)?.status !== 'done');
+        return waiting.length ? ` It runs by itself once ${waiting.join(', ')} ${waiting.length === 1 ? 'is' : 'are'} done.` : ' It runs by itself as soon as there is room.';
+    }
+
+    // ── Tasks that run by themselves ───────────────────────────────────────────────────────────────────
+
+    private scheduling = false;
+    private scheduleAgain = false;
+    private closed = false;
+
+    /**
+     * Starts an agent on each task of the board that runs by itself and can: it is to do, the tasks it waits for are
+     * done, and there is room. One that waits for a task that failed stays to do, and starts once that one is done
+     * after all (set to todo again, it runs again). Called when the board changes and when an agent ends; one pass at a
+     * time, another after it when it was called meanwhile.
+     */
+    private schedule(): void {
+        if (this.closed) { return; }
+        if (this.scheduling) { this.scheduleAgain = true; return; }
+        this.scheduling = true;
+        void (async () => {
+            try {
+                do {
+                    this.scheduleAgain = false;
+                    for (;;) {
+                        const room = this.host.most() - this.busy.filter(agent => !agent.helper).length;
+                        const next = this.ready()[0];
+                        if (!next || room <= 0 || this.closed) { break; }
+                        try { await this.startScheduled(next); }
+                        catch (error) { this.blockTask(next.id, `It could not start: ${(error as Error).message}`); }
+                    }
+                } while (this.scheduleAgain && !this.closed);
+            } finally {
+                this.scheduling = false;
+                this.wake();
+            }
+        })();
+    }
+
+    /** The tasks that run by themselves and can start now, in the board's order. */
+    private ready(): ReturnType<TaskBoard['find']>[] {
+        const running = new Set(this.agents.filter(isBusy).map(agent => agent.boardTask));
+        return this.board.all.filter(task => task.status === 'todo' && task.role && !running.has(task.id)
+            && task.after.every(id => this.board.find(id)?.status === 'done'));
+    }
+
+    /**
+     * The tasks that run by themselves and will: to do or being done, and each task they wait for done, being done, or
+     * one of these. A wait ends when there are none.
+     */
+    private pending(): string[] {
+        const known = new Map<string, boolean>();
+        const will = (id: string, seen = new Set<string>()): boolean => {
+            if (known.has(id)) { return known.get(id)!; }
+            const task = this.board.find(id);
+            if (!task || seen.has(id)) { return false; }
+            seen.add(id);
+            const result = task.status === 'done' || task.status === 'doing' && this.agents.some(agent => agent.boardTask === id && isBusy(agent))
+                || task.status === 'todo' && !!task.role && task.after.every(other => will(other, seen));
+            known.set(id, result);
+            return result;
+        };
+        return this.board.all.filter(task => task.role && (task.status === 'todo' || task.status === 'doing') && will(task.id)).map(task => task.id);
+    }
+
+    /** Tasks that run by themselves and cannot start, and why: what they wait for failed, is blocked, or waits for the lead. */
+    private stuck(): string[] {
+        const pending = new Set(this.pending());
+        return this.board.all.filter(task => task.role && task.status === 'todo' && !pending.has(task.id)).map(task => {
+            const cause = task.after.map(id => this.board.find(id)).find(other => other && other.status !== 'done' && !pending.has(other.id));
+            return cause ? `${task.id} waits for ${cause.id}, which ${cause.status === 'failed' ? 'failed' : cause.status === 'blocked' ? 'is blocked' : 'nobody runs: start an agent on it, or give it a role'}` : `${task.id} cannot start`;
+        });
+    }
+
+    private blockTask(id: string, note: string): void {
+        try { this.board.update('lead', id, { status: 'blocked', note }); } catch { /* the board could not be written */ }
+    }
+
+    /**
+     * An agent on a task that runs by itself: its role and name, the work it starts from, and what the tasks before it
+     * found. A task that is to do again (it failed, was stopped, or the lead wants it again) goes back to the agent that
+     * had it, which goes on with its copy and what it did.
+     */
+    private async startScheduled(task: NonNullable<ReturnType<TaskBoard['find']>>): Promise<void> {
+        const had = [...this.agents].reverse().find(agent => agent.boardTask === task.id && !agent.helper);
+        if (had && !isBusy(had)) {
+            const why = had.state === 'failed' ? `failed${had.note ? `: ${had.note}` : ''}` : had.state === 'stopped' ? 'was stopped' : 'is to do again';
+            this.message(had, `[From the lead]\nYour task ${task.id} ${why}. Do it again, from where you are.${task.notes.at(-1) && task.notes.at(-1)!.by !== had.name ? `\nThe last note on it: ${task.notes.at(-1)!.text}` : ''}`);
+            this.host.scheduled?.(had, task);
+            return;
+        }
+        const role = isAgentRole(task.role) ? task.role : 'developer';
+        const from = task.from ? [...this.agents].reverse().find(agent => agent.boardTask === task.from && !agent.helper) : undefined;
+        if (task.from && !from) { throw new Error(`no agent has worked on ${task.from}, the task its work starts from.`); }
+        const repo = task.repo ? this.repository(task.repo) : from?.root ? { name: from.repo!, root: from.root } : undefined;
+        const before = task.after.map(id => this.board.find(id)).filter((other): other is NonNullable<typeof other> => !!other)
+            .map(other => `- ${other.id} ${other.title}: ${(other.notes.at(-1)?.text ?? 'done').replace(/\s+/g, ' ').trim().slice(0, 1500)}`);
+        const text = [task.title, task.details ?? '',
+            before.length ? `The tasks this one waited for are done. What they found:\n${before.join('\n')}` : '',
+            from ? `You start from the work of ${from.name} (${task.from}): its changes are in your copy.` : ''].filter(Boolean).join('\n\n');
+        const name = task.owner && task.owner !== 'lead' ? task.owner : cleanWorkerName(task.title.split(/\s+/).slice(0, 3).join('-')) ?? role;
+        const agent = await this.start(role, name, text, from, repo, task.id);
+        this.host.scheduled?.(agent, task);
     }
 
     /** What agents sent the lead since its last team call: it comes at the end of this one's answer. */
@@ -450,17 +575,29 @@ export class Team {
     }
 
     private async waitCall(tool: TeamTool, signal: AbortSignal): Promise<string> {
-        const targets = tool.workers?.length ? tool.workers.map(name => this.named({ ...tool, worker: name })) : tool.worker ? [this.named(tool)] : this.agents.filter(agent => !agent.helper && (isBusy(agent) || !agent.merged));
-        if (!targets.length) { throw new Error('there is no agent to wait for: start one first.'); }
+        const named = tool.workers?.length ? tool.workers.map(name => this.named({ ...tool, worker: name })) : tool.worker ? [this.named(tool)] : undefined;
+        // All of them: the agents at work or whose work is not in, and the tasks that run by themselves, those still to start too
+        const all = (): Agent[] => this.agents.filter(agent => !agent.helper && (isBusy(agent) || !agent.merged));
+        const toStart = (): number => this.pending().filter(id => !this.agents.some(agent => agent.boardTask === id && isBusy(agent))).length;
+        if (!named && !all().length && !toStart()) { throw new Error('there is no agent to wait for: start one first.'); }
         const seconds = Math.min(tool.timeoutSeconds ?? WAIT_SECONDS, MAX_WAIT_SECONDS);
         this.nudged = false;
-        await this.until(() => !targets.some(isBusy) || this.nudged || this.forLead.length > 0, seconds, signal);
-        const left = targets.filter(isBusy).length;
+        const finished = (): boolean => named ? !named.some(isBusy) : !this.busy.some(agent => !agent.helper) && !this.pending().length;
+        await this.until(() => finished() || this.nudged || this.forLead.length > 0, seconds, signal);
+        const targets = named ?? all();
+        const working = targets.filter(isBusy).length;
+        const queued = named ? 0 : toStart();
+        const left = working + queued;
+        const still = named ? `${working} of ${targets.length}` : `${working} at work${queued ? `, ${queued} task${queued === 1 ? '' : 's'} still to start` : ''}`;
         const head = this.nudged && left ? 'The user has sent a message, which follows. Read it, then wait again if the work goes on.'
             : this.forLead.length && left ? 'Your agents have written to you: their messages are at the end. Answer with message if they ask something, then wait again.'
-            : left ? `Still working after ${seconds} s: ${left} of ${targets.length}. Wait again, or read what is there.` : 'They have finished.';
+            : left ? `Still working after ${seconds} s: ${still}. Wait again, or read what is there.` : 'They have finished.';
         this.nudged = false;
-        return [head, ...await Promise.all(targets.map(agent => this.account(agent)))].join('\n\n');
+        // With tasks that run by themselves, the board says where the whole of it stands, and what cannot start, why
+        const stuck = named ? [] : this.stuck();
+        const board = !named && this.board.all.some(task => task.role) ? [this.board.render()] : [];
+        const blocked = stuck.length ? [`Tasks that cannot start: ${stuck.join('; ')}. Set a task that failed to todo again to run it again, or change the plan.`] : [];
+        return [head, ...await Promise.all(targets.map(agent => this.account(agent))), ...board, ...blocked].join('\n\n');
     }
 
     /** One agent as the lead reads it. */
@@ -656,6 +793,8 @@ export class Team {
 
     /** End the team: what was not brought in is kept as a patch file. Gives what there is to say about it. */
     async close(): Promise<{ agent: Agent; patch: string }[]> {
+        // No task starts by itself any more: the team ends
+        this.closed = true;
         this.stopAll();
         await this.until(() => !this.busy.length, 10);
         await this.dropIntegration();
@@ -781,6 +920,8 @@ export class Team {
         this.host.say(agent, 'ended');
         this.host.changed();
         this.wake();
+        // Its task done, failed or stopped: the tasks that waited for it start, or are blocked
+        this.schedule();
     }
 
     /**

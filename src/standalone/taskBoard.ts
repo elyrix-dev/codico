@@ -29,9 +29,21 @@ export interface BoardTask {
     notes: TaskNote[];
     /** Who put it on the board: the lead, or an agent that found it. */
     by: string;
+    /**
+     * The role of the agent that runs it by itself (scheduled): one starts on it as soon as what it waits for is done.
+     * None: the lead starts one, or does it.
+     */
+    role?: string;
+    /** The repository its agent works in, when it is another than the project's. */
+    repo?: string;
+    /** The task whose agent's work its agent starts from (in its copy); it waits for it. */
+    from?: string;
     created: string;
     updated: string;
 }
+
+/** What a scheduled task is run with: the role of its agent, its repository, the task whose work it starts from. */
+export interface RunFields { role?: string; repo?: string; from?: string }
 
 interface BoardFile { version: 1; tasks: BoardTask[]; next: number; updated: string }
 
@@ -72,31 +84,37 @@ export class TaskBoard {
     }
 
     /** A new task; `by` writes it. */
-    add(by: string, fields: { title: string; details?: string; owner?: string; after?: string[]; status?: TaskStatus }): BoardTask {
+    add(by: string, fields: { title: string; details?: string; owner?: string; after?: string[]; status?: TaskStatus } & RunFields): BoardTask {
         const title = fields.title.replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE);
         if (!title) { throw new Error('give the task a title.'); }
         if (this.tasks.length >= MAX_TASKS) { throw new Error(`the board has ${MAX_TASKS} tasks, which is the most.`); }
-        // What it waits for is looked at before it takes an id: a task refused takes none
-        const after = this.known(fields.after);
+        // What it waits for is looked at before it takes an id: a task refused takes none. The task it starts from is one.
+        const from = fields.from ? this.known([fields.from])[0] : undefined;
+        const after = this.known([...(fields.after ?? []), ...(from ? [from] : [])]);
         const now = new Date().toISOString();
         const task: BoardTask = { id: `t${this.next++}`, title, status: fields.status ?? 'todo', after, notes: [], by, created: now, updated: now,
-            ...(fields.details?.trim() ? { details: fields.details.trim().slice(0, MAX_DETAILS) } : {}), ...(fields.owner ? { owner: fields.owner } : {}) };
+            ...(fields.details?.trim() ? { details: fields.details.trim().slice(0, MAX_DETAILS) } : {}), ...(fields.owner ? { owner: fields.owner } : {}),
+            ...(fields.role ? { role: fields.role } : {}), ...(fields.repo ? { repo: fields.repo } : {}), ...(from ? { from } : {}) };
         this.tasks.push(task);
         this.save();
         return task;
     }
 
     /** Changes a task: its state, who it is for, what it waits for, its title; a note is added. */
-    update(by: string, id: string | undefined, fields: { status?: TaskStatus; owner?: string; after?: string[]; title?: string; details?: string; note?: string }): BoardTask {
+    update(by: string, id: string | undefined, fields: { status?: TaskStatus; owner?: string; after?: string[]; title?: string; details?: string; note?: string } & RunFields): BoardTask {
         const task = this.find(id);
         if (!task) { throw new Error(`no task "${id ?? ''}" on the board.${this.tasks.length ? ` Its tasks: ${this.tasks.map(t => t.id).join(', ')}.` : ' It has none.'}`); }
-        if (fields.status) { task.status = fields.status; }
-        if (fields.owner !== undefined) { if (fields.owner) { task.owner = fields.owner; } else { delete task.owner; } }
-        if (fields.after) {
-            const after = this.known(fields.after).filter(other => other !== task.id);
+        const from = fields.from ? this.known([fields.from])[0] : undefined;
+        if (fields.after || from) {
+            const after = this.known([...(fields.after ?? task.after), ...(from ? [from] : [])]).filter(other => other !== task.id);
             if (after.some(other => this.waitsFor(other, task.id))) { throw new Error(`${task.id} cannot wait for a task that waits for it.`); }
             task.after = after;
         }
+        if (from) { task.from = from; }
+        if (fields.role) { task.role = fields.role; }
+        if (fields.repo) { task.repo = fields.repo; }
+        if (fields.status) { task.status = fields.status; }
+        if (fields.owner !== undefined) { if (fields.owner) { task.owner = fields.owner; } else { delete task.owner; } }
         if (fields.title?.trim()) { task.title = fields.title.replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE); }
         if (fields.details?.trim()) { task.details = fields.details.trim().slice(0, MAX_DETAILS); }
         if (fields.note?.trim()) {
@@ -133,7 +151,10 @@ export class TaskBoard {
         const open = this.open.length;
         const lines = [`Task board: ${this.tasks.length} task${this.tasks.length === 1 ? '' : 's'}, ${open} open.`];
         for (const task of this.tasks) {
-            lines.push(`- ${task.id} [${task.status}] ${task.title}${task.owner ? ` · ${task.owner}` : ''}${task.after.length ? ` · after ${task.after.join(', ')}` : ''}${task.by !== 'lead' ? ` · added by ${task.by}` : ''}`);
+            const failed = task.status === 'todo' ? task.after.map(id => this.find(id)).find(other => other?.status === 'failed' || other?.status === 'blocked') : undefined;
+            const runs = (task.role ? ` · runs by itself: ${task.role}${task.repo ? ` in ${task.repo}` : ''}${task.from ? `, from ${task.from}` : ''}` : '')
+                + (failed ? ` · waits for ${failed.id}, which ${failed.status === 'failed' ? 'failed' : 'is blocked'}` : '');
+            lines.push(`- ${task.id} [${task.status}] ${task.title}${task.owner ? ` · ${task.owner}` : ''}${task.after.length ? ` · after ${task.after.join(', ')}` : ''}${runs}${task.by !== 'lead' ? ` · added by ${task.by}` : ''}`);
             if (task.details && task.status !== 'done') { lines.push(`  ${task.details.replace(/\s+/g, ' ').slice(0, 300)}`); }
             for (const note of task.notes.slice(-(options.notes ?? 2))) { lines.push(`  ${note.by}: ${note.text.replace(/\s+/g, ' ').slice(0, 400)}`); }
         }
