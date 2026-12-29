@@ -6,6 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as cp from 'node:child_process';
 import * as readline from 'node:readline';
+import { loadPolicy } from './risk';
 import { buildMcpEnvironment } from '../mcpEnvironment';
 import { wrapUntrusted } from '../untrustedContent';
 import type { CliApproval } from './nodeWorkspace';
@@ -87,7 +88,7 @@ class Connection {
     private readonly pending = new Map<number,Pending>();
     tools: StdioMcpTool[] = [];
 
-    constructor(readonly cfg: StdioServerConfig, private readonly cwd: string, private readonly log: (line: string) => void = () => undefined) {}
+    constructor(readonly cfg: StdioServerConfig, private readonly cwd: string, private readonly log: (line: string) => void = () => undefined, private readonly restricted = false) {}
 
     private clear(error: Error): void {
         for (const [id, p] of this.pending) {
@@ -120,7 +121,7 @@ class Connection {
         const own = Object.keys(this.cfg.headers ?? {}).some(name => name.toLowerCase() === 'authorization');
         const token = own ? undefined : await accessToken(this.cfg.url!);
         const response = await fetch(this.cfg.url!, {
-            method: 'POST',
+            method: 'POST', redirect: this.restricted ? 'error' : 'follow',
             headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
                 ...(this.session ? { 'mcp-session-id': this.session } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...(this.cfg.headers ?? {}) },
             body: JSON.stringify(notification ? { jsonrpc: '2.0', method, params } : { jsonrpc: '2.0', id, method, params }),
@@ -248,7 +249,8 @@ export class StdioMcp {
     private readonly servers=new Map<string,{cfg:StdioServerConfig;status:McpServerStatus;log:string[];challenge?:string}>();
 
     /** `disabled`: servers turned off for this folder (/mcp); they are listed but not started. */
-    constructor(private readonly workspace:string,private readonly approve:CliApproval,private readonly disabled:ReadonlySet<string>=new Set()) {}
+    constructor(private readonly workspace:string,private readonly approve:CliApproval,private readonly disabled:ReadonlySet<string>=new Set(),
+        private readonly policy=loadPolicy(workspace), private readonly acceptRules=false) {}
 
     private entry(cfg:StdioServerConfig){
         let entry=this.servers.get(cfg.name);
@@ -268,10 +270,21 @@ export class StdioMcp {
             if (this.connections.has(cfg.name)) { continue; }
             const entry=this.entry(cfg);
             if (this.disabled.has(cfg.name)&&!trusted){entry.status={...entry.status,state:'off',tools:0,error:undefined};continue;}
-            const accepted=trusted||await this.approve('command',cfg.url?'Connect to MCP server '+cfg.name+' at '+cfg.url:'Start MCP server '+cfg.name+': '+cfg.command+' '+cfg.args.join(' '));
+            try {
+                if(cfg.url){this.policy.assertUrl(cfg.url);}
+                else if(this.policy.check('command',[cfg.command,...cfg.args].join(' ')).decision==='deny'){
+                    throw new Error('Denied by command rule');
+                }
+            } catch(error) {
+                const message=(error as Error).message;
+                entry.status={...entry.status,state:'denied',tools:0,error:message};
+                issues.push('MCP '+cfg.name+': '+message);
+                continue;
+            }
+            const accepted=trusted||await this.approve('command',cfg.url?'Connect to MCP server '+cfg.name+' at '+cfg.url:'Start MCP server '+cfg.name+': '+cfg.command+' '+cfg.args.join(' '),true);
             if (!accepted){entry.status={...entry.status,state:'denied',tools:0,error:'not approved'};issues.push('MCP server '+cfg.name+' not approved');continue;}
             const log=(line:string):void=>{entry.log.push(`${new Date().toISOString().slice(11,19)} ${line}`);if(entry.log.length>LOG_LINES){entry.log.shift();}};
-            const c=new Connection(cfg,this.workspace,log);
+            const c=new Connection(cfg,this.workspace,log,this.policy.restricted);
             try {
                 await c.connect(signal);
                 this.connections.set(cfg.name,c);this.tools.push(...c.tools);
@@ -325,6 +338,7 @@ export class StdioMcp {
     async signIn(name:string,options:SignInOptions):Promise<string|undefined> {
         const entry=this.servers.get(name);
         if(!entry?.cfg.url){return 'Only remote (http) MCP servers have a sign-in';}
+        this.policy.assertUrl(entry.cfg.url);
         await signIn(entry.cfg.url,entry.challenge??'',options);
         return this.restart(name);
     }
@@ -337,7 +351,9 @@ export class StdioMcp {
     async call(server:string,tool:string,args:Record<string,unknown>,signal:AbortSignal):Promise<string> {
         const conn=this.connections.get(server);
         if (!conn || !this.tools.some(t=>t.server===server && t.name===tool)){return 'MCP tool not connected: '+server+'/'+tool;}
-        if (!await this.approve('command','Call MCP tool '+server+'/'+tool+' with '+JSON.stringify(args).slice(0,1500))) {
+        const result=this.policy.check('mcp',server+'/'+tool);
+        if(result.decision==='deny'){return 'Denied: '+result.reason;}
+        if (!(this.acceptRules&&result.decision==='allow')&&!await this.approve('command','Call MCP tool '+server+'/'+tool+' with '+JSON.stringify(args).slice(0,1500),true)) {
             return 'Denied: MCP tool request not approved';
         }
         return conn.call(tool,args,signal);

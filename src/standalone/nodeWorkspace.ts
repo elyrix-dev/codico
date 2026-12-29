@@ -24,6 +24,8 @@ export type CliApproval = (kind: 'write' | 'command', description: string, alway
 
 /** What an edit or command approval is about, so the person can change it before it happens. */
 export interface ReviewRequest {
+    /** All affected paths for one atomic approval. */
+    files?: string[];
     /** A file change: the file and its complete proposed content. */
     filepath?: string;
     proposed?: string;
@@ -31,6 +33,8 @@ export interface ReviewRequest {
     original?: string;
     /** A command to run. */
     command?: string;
+    /** A host-defined operation, such as diagnostics, cannot be edited on the approval card. */
+    fixed?: boolean;
 }
 /**
  * The answer to an approval with room for more than yes or no: a reason given with a refusal (for the
@@ -185,14 +189,24 @@ export class NodeWorkspace {
      */
     held?: Map<string, { file: string; original: string | null; proposed: string }>;
 
+    /** Stable workspace-relative paths for approval callbacks and rules on every platform. */
+    private reviewPath(target: string): string {
+        return path.relative(this.cwd, target).split(path.sep).join('/');
+    }
+
+    /** Check policy before presenting a held change as successful to the model. */
+    canHold?: (file: string) => boolean;
+
     /** Edits mode: a change held instead of written (the file as it first was is kept, to show the whole change). */
     private hold(target: string, shown: string, original: string | null, proposed: string): string {
+        const file = this.reviewPath(target);
+        if (this.canHold && !this.canHold(file)) { return 'Denied: edit blocked by permission rule'; }
         const earlier = this.held!.get(target);
         const before = earlier ? earlier.original : original;
         if (earlier?.proposed === proposed || (!earlier && original === proposed)) { return `Unchanged ${shown}`; }
         // Back to how it was on disk: nothing is held for it any more
         if (before === proposed) { this.held!.delete(target); return `${shown} is as it is on disk again: nothing is held for it`; }
-        this.held!.set(target, { file: path.relative(this.cwd, target).split(path.sep).join('/'), original: before, proposed });
+        this.held!.set(target, { file, original: before, proposed });
         return `Held ${shown} for review (${Buffer.byteLength(proposed, 'utf8')} bytes): the person accepts or rejects it when this request ends. `
             + 'Go on as if it were written: reading the file shows your change, but commands see the file as it is on disk.';
     }
@@ -217,7 +231,6 @@ export class NodeWorkspace {
     }
     readonly cwd: string;
     readonly permissions: CliPermission;
-    private readonly approve: CliApproval;
     private ignoreRules: CompiledRule[];
     /** The ripgrep executable, once looked up (null: not installed). */
     private rg?: string | null;
@@ -247,7 +260,6 @@ export class NodeWorkspace {
         this.cwd = fs.realpathSync(cwd);
         if (!fs.statSync(this.cwd).isDirectory()) { throw new Error('Workspace must be a directory'); }
         this.permissions = permissions;
-        this.approve = approve;
         this.review = review ?? (async (kind, description) => ({ approved: await approve(kind, description) }));
         this.ignoreRules = this.loadRules();
     }
@@ -516,9 +528,12 @@ export class NodeWorkspace {
                 if (this.permissions !== 'all') { return 'Denied: diagnostics require --allow-commands'; }
                 const script = path.join(this.cwd,'node_modules','typescript','bin','tsc');
                 if (!fs.existsSync(script)) { return 'Project-local TypeScript compiler not found. Use run_terminal with your project test command.'; }
-                if (!await this.approve('command','Run local TypeScript diagnostics (tsc --noEmit)')) { return 'Denied: diagnostics not approved'; }
+                const answer = await this.review('command', 'Run local TypeScript diagnostics (tsc --noEmit)', { command: 'tsc --noEmit', fixed: true });
+                if (!answer.approved) { return refusal('Denied: diagnostics not approved', answer); }
+                const box = await this.sandbox?.(answer.asked === true);
+                if (box?.refusal) { return box.refusal; }
                 const cmd = JSON.stringify(process.execPath) + ' ' + JSON.stringify(script) + ' --noEmit --pretty false';
-                const run = await runTerminalProcess({command:cmd,cwd:this.cwd,timeoutMs:this.commandTimeoutMs,signal,env:buildTerminalEnvironment(),onChunk:onOutput});
+                const run = await runTerminalProcess({command:cmd,sandbox:box?.wrap,cwd:this.cwd,timeoutMs:this.commandTimeoutMs,signal,env:buildTerminalEnvironment(),onChunk:onOutput});
                 return `Exit code: ${run.exitCode}${run.timedOut ? ' (timed out)' : ''}${run.stopped ? ' (stopped)' : ''}\n${clipTerminalOutput(run.output, TOOL_LIMIT)}`;
             }
             case 'find_files': {
@@ -545,7 +560,7 @@ export class NodeWorkspace {
                 if (original === tool.content) { return `Unchanged ${tool.filepath}`; }
                 const diff = original === undefined ? tool.content.replace(/\n$/, '').split('\n').map(line => '+' + line).join('\n')
                     : computeLineDiff(original, tool.content, APPROVAL_DIFF_LINES);
-                const answer = await this.review('write', `Write ${tool.filepath}\n${diff}`, { filepath: tool.filepath, proposed: tool.content, original });
+                const answer = await this.review('write', `Write ${tool.filepath}\n${diff}`, { filepath: this.reviewPath(target), proposed: tool.content, original });
                 if (!answer.approved) { return refusal('Denied: user did not approve file write', answer); }
                 const content = this.ownVersion(answer, tool.content);
                 if (Buffer.byteLength(content, 'utf8') > FILE_LIMIT) { return 'Edit rejected: proposed file exceeds 2 MB limit'; }
@@ -592,7 +607,7 @@ export class NodeWorkspace {
                     return `${this.hold(target, tool.filepath, disk === undefined ? original : disk, proposed)}\n${snippet.text}`;
                 }
                 const diff = computeLineDiff(original, proposed, APPROVAL_DIFF_LINES);
-                const answer = await this.review('write', `Edit ${tool.filepath}\n${diff}`, { filepath: tool.filepath, proposed, original });
+                const answer = await this.review('write', `Edit ${tool.filepath}\n${diff}`, { filepath: this.reviewPath(target), proposed, original });
                 if (!answer.approved) { return refusal('Denied: user did not approve edit', answer); }
                 const content = this.ownVersion(answer, proposed);
                 if (Buffer.byteLength(content, 'utf8') > FILE_LIMIT) { return 'Edit rejected: proposed file exceeds 2 MB limit'; }
@@ -651,7 +666,7 @@ export class NodeWorkspace {
                     signal,
                     // Starting a program and evaluating what may change state run code: asked like a command.
                     askToRun: async (what, command) => {
-                        const answer = await this.review('command', what, { command });
+                        const answer = await this.review('command', what, { command, fixed: true });
                         return { approved: answer.approved, attended: answer.asked === true };
                     },
                     confine: async attended => {
@@ -679,7 +694,7 @@ export class NodeWorkspace {
             originals.set(file, before);
             changes.push(`${file}\n${computeLineDiff(before, after, APPROVAL_DIFF_LINES)}`);
         }
-        const answer = await this.review('write', `${summary}\n${changes.join('\n')}`, {});
+        const answer = await this.review('write', `${summary}\n${changes.join('\n')}`, { files: [...files.keys()].map(file => this.reviewPath(this.resolve(file))) });
         if (!answer.approved) { return refusal('Denied: user did not approve the change', answer); }
         signal.throwIfAborted();
         // All or none: a file that changed while the person looked stops the whole change.

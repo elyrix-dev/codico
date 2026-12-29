@@ -13,7 +13,7 @@ export type ApprovalKind = 'edits' | 'read-commands' | 'commands' | 'mcp' | 'bro
 export const APPROVAL_KINDS: { kind: ApprovalKind; label: string; hint: string }[] = [
     { kind: 'edits', label: 'File edits', hint: 'write and edit files in this folder' },
     { kind: 'read-commands', label: 'Read-only commands', hint: 'git status, git diff, ls, dir, cat, grep… (never writes)' },
-    { kind: 'commands', label: 'All commands', hint: 'any shell command, with your account\'s rights' },
+    { kind: 'commands', label: 'Routine commands', hint: 'project checks and read-only commands' },
     { kind: 'mcp', label: 'MCP tool calls', hint: 'tools of the connected MCP servers' },
     { kind: 'browser', label: 'Browser actions', hint: 'open pages, click and type' },
     { kind: 'desktop', label: 'Desktop actions', hint: 'read other windows, click and type in them' },

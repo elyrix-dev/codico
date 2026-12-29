@@ -76,9 +76,9 @@ Shift+Tab changes how much Codico may do:
 | **Ask** | Answers questions. Cannot change files or run commands. |
 | **Plan** | Writes a plan for you to approve. Cannot change files or run commands. |
 | **Agent** | Edits files and runs commands, asking before each one. |
-| **Auto** | Works without asking. Only for folders you trust. |
+| **Auto** | Approves routine work in trusted folders. High-risk actions ask. |
 
-In Agent mode, press `a` on a command to always allow it in this folder, such as `npm test` with any arguments. `/permissions` shows and changes what no longer needs asking. A command that runs without your approval runs in the operating system's sandbox on Linux and macOS: it writes only in the project, package caches and temporary folders. Set budgets for tokens and cost in `/settings`.
+In Agent mode, press `a` on a command to always allow it in this folder, such as `npm test`. `/permissions` shows and changes what no longer needs asking. A command that runs without your approval runs in the operating system's sandbox on Linux and macOS: it writes only in the project, package caches and temporary folders. Set budgets for tokens and cost in `/settings`.
 
 ## Everyday use
 
@@ -120,7 +120,7 @@ codico schedule add "0 9 * * 1-5" "Summarise yesterday's commits"
 codico automate --allow-commands --publish   # GitHub issues labelled "codico" become draft pull requests
 ```
 
-`codico agent` runs one task and exits. Where nobody can approve, changes are refused unless you pass `--auto`, or `--allow-edits` or `--allow-commands` with `--yes`. `--worktree` keeps your checkout as it is. Scheduled tasks run while `codico schedule run` is running.
+`codico agent` runs one task and exits. For routine changes without a terminal, use `--auto` or combine `--allow-edits` or `--allow-commands` with `--yes`. High-risk actions need an exact grant or confirmation. Use `codico permissions --help` for workspace rules and domain restrictions. `--worktree` keeps your checkout as it is. Scheduled tasks run while `codico schedule run` is running.
 
 `codico automate` turns labelled GitHub issues and CI failures into draft pull requests, each worked on in a branch of its own, and goes back to them when CI fails or a reviewer asks for changes. `codico automate workflow --model <id>` writes the GitHub Actions workflow that runs it on GitHub's own events.
 

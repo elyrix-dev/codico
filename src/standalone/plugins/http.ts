@@ -1,6 +1,7 @@
 import * as https from 'node:https';
 import { z } from 'zod';
 import { resolvePublicHttpUrl } from '../../networkSecurity';
+import type { PermissionPolicy } from '../risk';
 import type { Installed } from './store';
 
 const request = z.strictObject({
@@ -9,8 +10,9 @@ const request = z.strictObject({
 });
 
 /** No arbitrary headers, redirects, proxy credentials or ambient cookies. Pin the checked DNS answers. */
-export async function pluginHttp(pkg: Installed, value: unknown, signal: AbortSignal) {
+export async function pluginHttp(pkg: Installed, value: unknown, signal: AbortSignal, policy?: PermissionPolicy) {
     const { url, method, body, bearer } = request.parse(value);
+    policy?.assertUrl(url);
     const origin = new URL(url).origin;
     if (!pkg.grants.includes('net:' + origin)) { throw new Error('Missing plugin permission net:' + origin); }
     if (method === 'GET' && body !== undefined) { throw new Error('GET does not accept a body'); }

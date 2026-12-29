@@ -1,4 +1,5 @@
 /** Explicitly permissioned, SSRF-resistant public web tools for the terminal host. */
+import type { PermissionPolicy } from './risk';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import { resolvePublicHttpUrl } from '../networkSecurity';
@@ -10,7 +11,8 @@ import type { ToolCall } from '../toolParser';
 
 const MAX_BODY = 1024 * 1024;
 
-function download(address: string, headers: Record<string,string>, signal: AbortSignal, redirects = 3): Promise<string> {
+async function download(address: string, headers: Record<string,string>, signal: AbortSignal, policy?: PermissionPolicy, redirects = 3): Promise<string> {
+    policy?.assertUrl(address);
     return resolvePublicHttpUrl(address).then(({url,lookup})=>new Promise<string>((resolve,reject)=>{
         if (signal.aborted) {reject(new Error('Stopped'));return;}
         const protocol=url.protocol==='https:'?https:http;
@@ -22,10 +24,11 @@ function download(address: string, headers: Record<string,string>, signal: Abort
             if(status>=300&&status<400&&res.headers.location){
                 res.resume();
                 if(redirects<=0){reject(new Error('Too many redirects'));return;}
-                const next=new URL(res.headers.location,url).href;
+                let next:string;
+                try { next=new URL(res.headers.location,url).href; } catch { reject(new Error('Invalid web redirect'));return; }
                 // Never forward provider API credentials across origins.
                 const nextHeaders = new URL(next).origin === url.origin ? headers : {};
-                download(next,nextHeaders,signal,redirects-1).then(resolve,reject);
+                download(next,nextHeaders,signal,policy,redirects-1).then(resolve,reject);
                 return;
             }
             if(status<200||status>=300){res.resume();reject(new Error('HTTP '+status));return;}
@@ -59,7 +62,7 @@ export interface SearchChoice { engine: 'auto' | SearchEngine; searxngUrl?: stri
 
 export class CliWeb {
     /** `choice` is read at each search, so a change of setting applies at once. */
-    constructor(private readonly approve:CliApproval, private readonly choice:()=>SearchChoice=()=>({engine:'auto'})) {}
+    constructor(private readonly approve:CliApproval, private readonly choice:()=>SearchChoice=()=>({engine:'auto'}), private readonly policy?:PermissionPolicy) {}
 
     /** Where a search goes now, or why it cannot go anywhere. */
     engine(): { engine: SearchEngine; base?: string; key?: string } | string {
@@ -80,22 +83,24 @@ export class CliWeb {
 
     async execute(tool:ToolCall, signal:AbortSignal):Promise<string> {
         if(tool.type==='fetch_url'){
+            this.policy?.assertUrl(tool.url);
             await resolvePublicHttpUrl(tool.url);
             if(!await this.approve('command','Read external webpage '+tool.url)){
                 return 'Denied: external web fetch was not approved';
             }
-            return wrapUntrusted('web '+tool.url,readable(await download(tool.url,{},signal)));
+            return wrapUntrusted('web '+tool.url,readable(await download(tool.url,{},signal,this.policy)));
         }
         if(tool.type==='web_search'){
             const chosen=this.engine();
             if(typeof chosen==='string'){ return `Web search is not available: ${chosen}.`; }
             const {engine,base,key}=chosen;
+            const {url,headers}=searchRequest(engine,tool.query,key,base);
+            this.policy?.assertUrl(url);
             if(!await this.approve('command',`Search the web for ${tool.query.slice(0,400)} (sent to ${engineName(engine)}${base?` at ${base}`:''})`)){
                 return 'Denied: web search was not approved';
             }
-            const {url,headers}=searchRequest(engine,tool.query,key,base);
             let body:string;
-            try { body=engine==='searxng'?await fetchInstance(url,headers,15_000,signal):await download(url,headers,signal); }
+            try { body=engine==='searxng'?await fetchInstance(url,headers,15_000,signal):await download(url,headers,signal,this.policy); }
             catch(error){
                 if(engine!=='searxng'){ throw error; }
                 const message=(error as Error).message;

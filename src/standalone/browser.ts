@@ -1,4 +1,5 @@
 /** Optional browser automation for Codico CLI via the installed Chromium/Playwright runtime. */
+import type { PermissionPolicy } from './risk';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -26,12 +27,13 @@ export class CliBrowser {
     allowOrigin(origin: string): void { this.local.add(origin); }
 
     private async allowed(url: string): Promise<void> {
+        this.policy?.assertUrl(url);
         try { if (this.local.has(new URL(url).origin)) { return; } } catch { /* not a URL: the policy refuses it */ }
         await assertBrowserRequestAllowed(url, this.allowPrivateNetwork);
     }
     /** `folder`: the project, where the looks of pages are saved (.codico/visual). */
     constructor(private readonly approve: CliApproval, private readonly executablePath?: string,
-        private readonly allowPrivateNetwork = false, private readonly folder = process.cwd()) {}
+        private readonly allowPrivateNetwork = false, private readonly folder = process.cwd(), private readonly policy?: PermissionPolicy) {}
 
     private async getPage(): Promise<Page> {
         if (!this.browser) {
@@ -41,11 +43,19 @@ export class CliBrowser {
             });
         }
         if (!this.page || this.page.isClosed()) {
-            const context=await this.browser.newContext({acceptDownloads:false});
+            const restricted=this.policy?.restricted;
+            const context=await this.browser.newContext({acceptDownloads:false,serviceWorkers:restricted?'block':'allow'});
+            if(restricted){await context.routeWebSocket('**/*',socket=>socket.close());}
             await context.route('**/*',async route=>{
                 try {
                     await this.allowed(route.request().url());
-                    await route.continue();
+                    if(!restricted){await route.continue();return;}
+                    // Chromium can follow a redirect without another route event. Never delegate a redirect.
+                    const response=await route.fetch({maxRedirects:0});
+                    try {
+                        if([301,302,303,307,308].includes(response.status())){await route.abort();return;}
+                        await route.fulfill({response});
+                    } finally {await response.dispose();}
                 } catch {
                     await route.abort();
                 }
@@ -68,7 +78,8 @@ export class CliBrowser {
             try {
                 target = new URL(tool.url);
                 await this.allowed(target.href);
-            } catch {
+            } catch (error) {
+                if(error instanceof Error && error.message.startsWith('Denied:')){return error.message;}
                 return 'Denied: unsupported, credential-bearing or private-network URL';
             }
             if (!await this.approve('command','Navigate browser to '+target.href)) { return 'Denied: browser navigation not approved'; }
