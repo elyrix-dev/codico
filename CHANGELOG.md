@@ -2,6 +2,13 @@
 
 All notable changes to Codico will be documented in this file.
 
+## Unreleased
+
+### Added
+
+- **Standalone CLI: Codico runs its own chat commands when you ask.** Asked to work in another folder ("go on in the todo-app folder"), to use another model or mode, or anything else a chat command does, the model runs the command for you (`chat_command`): `/cd`, `/model`, `/mode`, `/effort`, `/compact`… You are asked first, in Auto mode too, and see the command as you would type it. It runs when the reply ends, as if typed, and then Codico goes on with the task by itself: with the new setting, or in the new folder, made first when it is not there. Asked to "relaunch yourself" in another folder, Codico used to answer that it could not.
+- **Standalone CLI: `/cd` makes a folder that is not there**, once you say so, instead of refusing it.
+
 ## 0.20.0 - 2026-12-28
 
 ### Added

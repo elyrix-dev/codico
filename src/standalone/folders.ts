@@ -27,12 +27,18 @@ export function isSystemFolder(folder: string, platform: NodeJS.Platform = proce
     return POSIX_FOLDERS.has(at) || POSIX_TREES.some(tree => at === tree || at.startsWith(`${tree}/`));
 }
 
-/** A folder the person typed: quotes taken off, ~ for the home folder, relative to `base`. It must be there. */
-export function typedFolder(typed: string, base: string): { folder: string } | { error: string } {
+/** The folder the person or the model named: quotes taken off, ~ for the home folder, relative to `base`. */
+export function namedFolder(typed: string, base: string): string | undefined {
     let text = typed.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
-    if (!text) { return { error: 'No folder was given.' }; }
+    if (!text) { return undefined; }
     if (text === '~' || /^~[\\/]/.test(text)) { text = path.join(os.homedir(), text.slice(1)); }
-    const folder = path.resolve(base, text);
+    return path.resolve(base, text);
+}
+
+/** A folder the person typed (see namedFolder). It must be there. */
+export function typedFolder(typed: string, base: string): { folder: string } | { error: string } {
+    const folder = namedFolder(typed, base);
+    if (!folder) { return { error: 'No folder was given.' }; }
     try {
         if (!fs.statSync(folder).isDirectory()) { return { error: `${folder} is a file, not a folder.` }; }
     } catch { return { error: `There is no folder ${folder}.` }; }
