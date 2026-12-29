@@ -93,11 +93,11 @@ test('the command line of a chat started again elsewhere, and what the model is 
 
   const project = tempDir(t, 'codico-folders-');
   const told = m.folderSection(project, true, path.join(project, 'before'));
-  assert.match(told, /You cannot change the workspace folder: a cd in a command does not move you\..*type \/cd <folder>/);
+  assert.match(told, /A cd in a command does not move you to another folder\..*call chat_command with \/cd <folder> \(create: true when it does not exist yet\)/);
   assert.match(told, new RegExp(`This conversation began in ${escapeRegex(path.join(project, 'before'))}`));
   assert.doesNotMatch(told, /folder of the system/);
   assert.equal(m.folderSection(project, false), '', 'a one-shot run is told nothing');
-  assert.match(m.folderSection(ROOT, true), /The workspace is a folder of the system .*not a project.*ask them to type \/cd <the project's folder>/);
+  assert.match(m.folderSection(ROOT, true), /The workspace is a folder of the system .*not a project.*move to its folder with chat_command \/cd <folder>/);
   assert.doesNotMatch(m.folderSection(ROOT, false), /\/cd/);
 });
 
@@ -159,10 +159,10 @@ test('the chat started in a folder of the system: another folder typed, or there
   await staying.type('hello', KEYS.enter);
   await staying.until(/ask ❯ hello[\s\S]*A short answer\./, 'the answer, in Ask mode');
   assert.match(systemPrompt(requests.at(-1)), /read-only/);
-  assert.match(systemPrompt(requests.at(-1)), /The workspace is a folder of the system .*ask them to type \/cd <the project's folder>\./);
+  assert.match(systemPrompt(requests.at(-1)), /The workspace is a folder of the system .*move to its folder with chat_command \/cd <folder>/);
 });
 
-test('/cd: the chat goes on in another folder with the conversation, and /cd - goes back', async t => {
+test('/cd: the chat goes on in another folder with the conversation, /cd - goes back, and a folder that is not there is made once the user says so', async t => {
   // Each answer names its request: a chat that goes on shows the earlier ones again
   const { url, requests } = await fakeModel(t, ({ said }) => ({ text: `The answer to ${said}.` }));
   const home = tempDir(t, 'codico-folders-home-');
@@ -170,7 +170,9 @@ test('/cd: the chat goes on in another folder with the conversation, and /cd - g
   const session = start(t, { url, cwd: first, home, columns: 140 });
   await session.until(READY, 'the chat');
   await session.type('/cd nowhere-at-all', KEYS.enter);
-  await session.until(/There is no folder .*nowhere-at-all\./, 'a folder that is not there');
+  await session.until(/There is no folder .*nowhere-at-all\. Create it\?/, 'a folder that is not there');
+  await session.send(KEYS.esc);
+  assert.equal(fs.existsSync(path.join(first, 'nowhere-at-all')), false, 'not made without a yes');
   await session.type(`/cd ${first}`, KEYS.enter);
   await session.until(/Codico works in .* already\./, 'the same folder');
   // Quoted: a line that ends with \ goes on on the next one
@@ -178,7 +180,8 @@ test('/cd: the chat goes on in another folder with the conversation, and /cd - g
   await session.until(/is a folder of the system: Codico does not move there\.\s+To work there on purpose, start it with\s+codico --cwd/, 'a folder of the system');
   await session.type('hello', KEYS.enter);
   await session.until(/The answer to hello\./, 'the answer');
-  assert.match(systemPrompt(requests.at(-1)), /type \/cd <folder>: the chat goes on there, with this conversation\./);
+  assert.match(systemPrompt(requests.at(-1)), /call chat_command with \/cd <folder>.*the chat goes on there with this conversation/);
+  assert.ok(requests.at(-1).tools.some(tool => tool.function.name === 'chat_command'), 'the model is given chat_command');
 
   await session.type(`/cd ${second}`, KEYS.enter);
   await session.until(new RegExp(`Codico goes on in ${escapeRegex(second)}, with this conversation\\.`), 'the move');
@@ -193,8 +196,97 @@ test('/cd: the chat goes on in another folder with the conversation, and /cd - g
   await session.type('/cd -', KEYS.enter);
   await session.until(new RegExp(`Codico goes on in ${escapeRegex(first)}, with this conversation\\.`), 'back');
   await session.until(READY, 'the chat back in the first folder');
+  await session.type('/cd new-place', KEYS.enter);
+  await session.until(/There is no folder .*new-place\. Create it\?/, 'the question');
+  await session.send(KEYS.enter);
+  await session.until(new RegExp(`Codico goes on in ${escapeRegex(path.join(first, 'new-place'))}, with this conversation\\.`), 'the move to the new folder');
+  await session.until(READY, 'the chat in the new folder');
+  assert.ok(fs.statSync(path.join(first, 'new-place')).isDirectory());
   await session.type('/exit', KEYS.enter);
   assert.equal(await session.exited, 0, 'each chat ends with the one it started');
   const saved = new m.SessionStore(first, path.join(home, '.codico', 'sessions')).list();
   assert.equal(saved.length, 2, 'the conversation as it was, and as it came back');
+});
+
+test('chat_command, called as a tool or written in a block as Claude Code writes its calls: the command line, create and go_on', () => {
+  assert.deepEqual(m.nativeToolCallToToolCall({ name: 'chat_command', arguments: { command: ' /cd C:\\work\\todo-app ', create: true } }), { type: 'chat_command', command: '/cd C:\\work\\todo-app', create: true });
+  assert.deepEqual(m.nativeToolCallToToolCall({ name: 'chat_command', arguments: { command: '/mode auto', go_on: false } }), { type: 'chat_command', command: '/mode auto', goOn: false });
+  assert.equal(m.nativeToolCallToToolCall({ name: 'chat_command', arguments: { command: 'mode auto' } }), null, 'a command starts with /');
+  const written = m.parseToolCalls(['I move there.', '```chat_command', 'command: /cd C:\\work\\todo-app', 'create: true', '```'].join('\n'));
+  assert.deepEqual(written, [{ type: 'chat_command', command: '/cd C:\\work\\todo-app', create: true }]);
+});
+
+/** What the last tool call of a request was answered (the fake model reads it to know how its call went). */
+const lastToolResult = sent => [...sent.messages].reverse().find(message => message.role === 'tool')?.content ?? '';
+
+test('asked to work in another folder, the model moves the chat itself: the user is asked first, the folder is made, and it goes on with its task there', async t => {
+  const home = tempDir(t, 'codico-folders-home-');
+  const first = tempDir(t, 'codico-folders-first-');
+  const target = path.join(tempDir(t, 'codico-folders-parent-'), 'todo-app');
+  const { url, requests } = await fakeModel(t, ({ said, steps }) => {
+    // Relative, and ending with a separator (which at the end of a typed line would wait for another line)
+    if (/^build the app in /.test(said)) { return steps ? { text: 'Moving there.' } : { tool: ['chat_command', { command: `/cd ${path.relative(first, target)}${path.sep}`, create: true }] }; }
+    if (/^Codico now works in /.test(said)) { return { text: 'Going on in the new folder.' }; }
+    return { text: `The answer to ${said}.` };
+  });
+  const session = start(t, { url, cwd: first, home, columns: 160, rows: 40 });
+  await session.until(READY, 'the chat');
+  await session.type(`build the app in ${target}`, KEYS.enter);
+  await session.until(/Allow this command\?[\s\S]*Codico's own command, as you would type it:[\s\S]*is created[\s\S]*Then Codico goes on with the task\./, 'the question');
+  assert.equal(fs.existsSync(target), false, 'nothing is made before the answer');
+  await session.send(KEYS.enter);
+  await session.until(/Moving there\./, 'the end of the reply');
+  await session.until(new RegExp(`Codico goes on in ${escapeRegex(target)}, with this conversation\\.`), 'the move');
+  await session.until(/Going on in the new folder\./, 'the task going on there, unasked');
+  assert.ok(fs.statSync(target).isDirectory(), 'the folder was made');
+  const there = requests.at(-1);
+  assert.match(systemPrompt(there), new RegExp(`workspace ${escapeRegex(target)};`));
+  const asked = there.messages.filter(message => message.role === 'user').map(message => message.content);
+  assert.equal(asked[0], `build the app in ${target}`);
+  assert.match(asked.at(-1), /^Codico now works in .*, as you asked\. Go on with the task\.$/);
+  await session.type('/exit', KEYS.enter);
+  assert.equal(await session.exited, 0);
+});
+
+test('the model runs the chat\'s commands when asked, /mode and /model too, and goes on; one declined or that is not a command does not run', async t => {
+  const home = tempDir(t, 'codico-folders-home-');
+  const cwd = tempDir(t, 'codico-folders-');
+  const { url, requests } = await fakeModel(t, ({ said, steps, sent }) => {
+    if (steps) {
+      const result = lastToolResult(sent);
+      return { text: /declined/.test(result) ? 'Then I stay as I am.' : /ERROR/.test(result) ? 'That is not mine to do.' : 'It runs when this reply ends.' };
+    }
+    if (/^quit please/.test(said)) { return { tool: ['chat_command', { command: '/exit' }] }; }
+    if (/^use ask mode/.test(said)) { return { tool: ['chat_command', { command: '/mode ask' }] }; }
+    if (/^use the other model/.test(said)) { return { tool: ['chat_command', { command: '/model ollama/other-model' }] }; }
+    if (/^Codico ran \//.test(said)) { return { text: 'Going on with the new setting.' }; }
+    return { text: `The answer to ${said}.` };
+  }, ['test-model', 'other-model']);
+  const session = start(t, { url, cwd, home, columns: 160, rows: 40 });
+  await session.until(READY, 'the chat');
+
+  await session.type('quit please', KEYS.enter);
+  await session.until(/That is not mine to do\./, 'the answer, without a question');
+  assert.match(lastToolResult(requests.at(-1)), /\/exit is not one of Codico's commands you may run: quitting is for the user/);
+
+  await session.type('use the other model', KEYS.enter);
+  await session.until(/Allow this command\?[\s\S]*\/model ollama\/other-model/, 'the question');
+  await session.send(KEYS.esc);
+  await session.until(/Then I stay as I am\./, 'the answer to a no');
+  assert.equal(requests.at(-1).model, 'test-model');
+
+  await session.type('use ask mode', KEYS.enter);
+  await session.until(/Allow this command\?[\s\S]*\/mode ask/, 'the question, in Agent mode as in Auto');
+  await session.send(KEYS.enter);
+  await session.until(/It runs when this reply ends\.[\s\S]*\/mode ask[\s\S]*Going on with the new setting\./, 'the command, then the task going on');
+  const inAsk = requests.at(-1);
+  assert.equal(inAsk.messages.filter(message => message.role === 'user').at(-1).content, 'Codico ran /mode ask, as you asked. Go on with the task.');
+  assert.match(systemPrompt(inAsk), /This session is read-only/);
+  assert.ok(inAsk.tools.some(tool => tool.function.name === 'chat_command'), 'in Ask mode too');
+
+  await session.type('use the other model', KEYS.enter);
+  await session.until(/Allow this command\?[\s\S]*\/model ollama\/other-model/, 'the question');
+  await session.send(KEYS.enter);
+  await session.until(/Going on with the new setting\./, 'the task going on with the other model');
+  assert.equal(requests.at(-1).model, 'other-model');
 });

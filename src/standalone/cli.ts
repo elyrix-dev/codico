@@ -17,7 +17,8 @@ import { readableTurns } from './commands/history';
 import type { ChatMessage } from '../openRouterClient';
 import { getNativeToolDefinitions } from '../nativeTools';
 import { RequestMark, SavedSession, SessionStore, carryConversation, recentFolders, restoredMarks } from './sessions';
-import { isSystemFolder, sameFolder, typedFolder } from './folders';
+import { isSystemFolder, namedFolder, sameFolder, typedFolder } from './folders';
+import type { ChatCommandTool } from '../toolParser';
 import { ProjectContext } from './projectContext';
 import { Lifecycle } from './lifecycle';
 import { PluginHost } from './plugins/host';
@@ -528,6 +529,7 @@ export function requestLabel(prompt:string,typed?:string):string{
         [/^You are performing a thorough code review/,'Review'],[/^Analyze this repository and create/,'Write AGENTS.md (/init)'],
         [/^Lead a team for this task: [^\n]*?Task: /,'Team'],
         [/^Carry out this plan \(saved in/,'Carry out a saved plan'],
+        [/^Codico ran \/\S+, as you asked\. Go on/,'Go on'],[/^Codico now works in .*, as you asked\. Go on/,'Go on in the new folder'],
     ];
     // eslint-disable-next-line no-control-regex
     const text=(typed??own.find(([pattern])=>pattern.test(prompt.trimStart()))?.[1]??prompt).replace(/\s+/g,' ').replace(/[\x00-\x1f\x7f]/g,'').trim();
@@ -808,6 +810,9 @@ export function movedArgs(argv:readonly string[]):string[]{
 }
 
 export async function main(argv:string[]):Promise<number> {
+    // A chat that the model moved here (chat_command /cd) goes on with its task. Not passed on to what it starts.
+    const goOnHere=process.env.CODICO_GO_ON==='1';
+    delete process.env.CODICO_GO_ON;
     // Keys saved with `codico auth` count as if they were in the environment (an environment key wins).
     applyCredentials();
     // Piped input: read it before parsing, so `codico agent` may come without a task when the pipe gives it.
@@ -1525,7 +1530,7 @@ export async function main(argv:string[]):Promise<number> {
      * /cd: a new chat in the folder, in this terminal, with the conversation (`resume`) when there is one. This one has
      * let everything go and waits for it to end; its exit code is this one's.
      */
-    const startElsewhere=(folder:string,resume:string|undefined):number=>{
+    const startElsewhere=(folder:string,resume:string|undefined,goOn=false):number=>{
         stdout.write(p.gray(`\n  Codico goes on in ${folder}${resume?', with this conversation':''}.`)+'\n\n');
         // ctrl+c is the new chat's to read: this process only waits
         const wait=():void=>undefined;
@@ -1535,8 +1540,9 @@ export async function main(argv:string[]):Promise<number> {
         const input=(stdin as unknown as {_handle?:{reading?:boolean;readStop?:()=>number}})._handle;
         if(input){input.reading=false;input.readStop?.();}
         try{
+            // Moved by the model (chat_command /cd), with the conversation: the new chat goes on with the task
             const ran=spawnSync(process.execPath,[...process.execArgv,process.argv[1],...movedArgs(argv),'--cwd',folder,...(resume?['--resume',resume]:[])],
-                {stdio:'inherit',windowsHide:false});
+                {stdio:'inherit',windowsHide:false,env:goOn&&resume?{...process.env,CODICO_GO_ON:'1'}:process.env});
             if(ran.error){stderr.write(`codico: Codico could not start in ${folder}: ${ran.error.message}\n`);return 1;}
             return ran.status??1;
         }finally{process.removeListener('SIGINT',wait);}
@@ -1748,11 +1754,49 @@ export async function main(argv:string[]):Promise<number> {
             ...team.agents.filter(isBusy).map(member=>({source:'team' as const,name:member.name,model:member.model,
                 state:member.state,cwd:opts.cwd,session:session?.id,job:jobId,signal:team.signalFor(member),interrupt:()=>team.stop(member)})),
         ]);
+        /** The chat's commands the model ran for the person (chat_command), approved: each runs when the reply ends, as if typed. */
+        const modelCommands:{line:string;goOn:boolean}[]=[];
+        /** What tells the model to go on with its task after such a command, or in the folder it moved the chat to. */
+        let goOnNext:string|undefined=goOnHere&&resumed&&session?.movedFrom?`Codico now works in ${opts.cwd}, as you asked. Go on with the task.`:undefined;
+        /**
+         * chat_command: the model asks to run one of the chat's commands. It must be one, the person is asked (in Auto
+         * mode too: these are their settings), and a folder /cd moves to is looked at, and made if asked, first.
+         */
+        const chatCommand=async(tool:ChatCommandTool):Promise<string>=>{
+            let line=tool.command.trim().replace(/[\r\n]+/g,' ');
+            const typed=line.split(/\s+/)[0];
+            const name=COMMAND_ALIASES[typed]??typed;
+            const known=COMMAND_INFO.map(info=>info.name).filter(command=>command!=='/exit');
+            if(!known.includes(name)){return `[chat_command] ERROR: ${truncate(typed,40)} is not one of Codico's commands${name==='/exit'?' you may run: quitting is for the user':''}. They are: ${known.join(' ')}`;}
+            if(modelCommands.length>=3){return '[chat_command] ERROR: three commands wait already for the end of this reply. End your reply.';}
+            const rest=line.slice(typed.length).trim();
+            let make:string|undefined;
+            if(name==='/cd'&&rest&&rest!=='-'){
+                const folder=namedFolder(rest,opts.cwd)!;
+                if(isSystemFolder(nativeFolder(folder))){return `[chat_command] ERROR: ${folder} is a folder of the system: Codico does not move there.`;}
+                if(sameFolder(folder,opts.cwd)){return `[chat_command] Codico works in ${opts.cwd} already.`;}
+                let there=false;
+                try{if(!fs.statSync(folder).isDirectory()){return `[chat_command] ERROR: ${folder} is a file, not a folder.`;}there=true;}catch{/* not there yet */}
+                if(!there&&!tool.create){return `[chat_command] ERROR: there is no folder ${folder}. To make it, call chat_command again with create: true, if that is what the user wants.`;}
+                if(!there){make=folder;}
+                // The folder in full: as written it could be relative, or end with a \ that would wait for another line
+                line=`/cd ${folder}`;
+            }
+            const asked=`Codico's own command, as you would type it: ${line}${make?`\n(the folder ${make} is created)`:''}${tool.goOn===false?'':'\nThen Codico goes on with the task.'}`;
+            if(!await approve('command',asked,true)){return `[chat_command] The user declined: ${line} was not run. Go on without it, or ask them what to do.`;}
+            if(make){
+                try{fs.mkdirSync(make,{recursive:true});}
+                catch(error){return `[chat_command] ERROR: ${make} could not be created: ${(error as Error).message}`;}
+            }
+            modelCommands.push({line,goOn:tool.goOn!==false});
+            return `[chat_command] Approved: ${line} runs when your reply ends${tool.goOn===false?'':`, then you are asked to go on with the task${name==='/cd'?' in the new folder':''}`}. `
+                +'End your reply now, in a sentence: do nothing more here.';
+        };
         const makeAgent=(history:ChatMessage[]):StandaloneAgent=>{
             const instance=new StandaloneAgent({
                 cwd:opts.cwd,model:currentModel(),plugins,lifecycle,permissions:opts.permissions,approve,review,requestOptimizer:requestOptimizer(),holdEdits,
                 maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,mcp,browser,web,desktop,apps,debugging,onEvent:event,
-                extraInstructions:opts.system,compaction:opts.compaction,canAsk:interactive,moveFolder:interactive,movedFrom:session?.movedFrom,
+                extraInstructions:opts.system,compaction:opts.compaction,canAsk:interactive,chatCommand:interactive?chatCommand:undefined,movedFrom:session?.movedFrom,
                 commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,
                 team:leading()?{definition:TEAM_DEFINITION,prompt:leadPrompt(config.maxAgents??4)+(teamReposSection?`\n\n${teamReposSection}`:''),run:(tool,signal)=>team.run(tool,signal),unfinished:()=>team.unfinished(),nudge:()=>team.nudge()}:undefined,
@@ -2527,7 +2571,7 @@ export async function main(argv:string[]):Promise<number> {
         let indexAgain=false;
         let chatOver=false;
         /** /cd: the chat ends here and starts again in this folder, with this conversation (its copy there). */
-        let moving:{folder:string;session?:string}|undefined;
+        let moving:{folder:string;session?:string;goOn?:boolean}|undefined;
         const keepIndexFresh=():void=>{
             const root=agent?.workspace.cwd;
             const existing=root?savedIndex(root):undefined;
@@ -3819,8 +3863,18 @@ export async function main(argv:string[]):Promise<number> {
         }
 
         for(;;){
+            // A command the model ran for the person (chat_command) comes first, as if typed; then the model goes on with its task.
+            const fromModel=modelCommands.shift();
+            if(!fromModel&&goOnNext){
+                const next=goOnNext;
+                goOnNext=undefined;
+                pendingTyped=undefined;
+                await converse(await run(next));
+                continue;
+            }
+            if(fromModel){goOnNext=fromModel.goOn?`Codico ran ${fromModel.line}, as you asked. Go on with the task.`:undefined;fromShortcut=true;}
             // Lines typed during the last turn run first, shown as if typed at the prompt.
-            const queued=queuedInputs.shift();
+            const queued=fromModel?.line??queuedInputs.shift();
             if(queued!==undefined){echo(queued);}
             let prompt=queued??await ask(promptLabel(),true);
             if(prompt===undefined){break;}
@@ -4317,13 +4371,27 @@ export async function main(argv:string[]):Promise<number> {
             if(command==='/cd'){
                 // Another folder: typed (relative to this one, ~ for home, - for where the conversation was before), or chosen
                 let target:string|undefined;
+                /** The folder typed; one that is not there is made, once the person says so. */
+                const folderNamed=async(typed:string):Promise<string|undefined>=>{
+                    const folder=namedFolder(typed,opts.cwd);
+                    if(!folder){return undefined;}
+                    if(!fs.existsSync(folder)&&!isSystemFolder(nativeFolder(folder))){
+                        const make=await pick({title:`There is no folder ${folder}. Create it?`,
+                            choices:[{value:'yes',label:'Create it',hint:'and go on there'},{value:'no',label:'No',hint:'Codico stays here'}]});
+                        if(make!=='yes'){return undefined;}
+                        try{fs.mkdirSync(folder,{recursive:true});}
+                        catch(error){warn(pe.red(`  ${folder} could not be created: ${(error as Error).message}`));return undefined;}
+                    }
+                    const found=typedFolder(folder,opts.cwd);
+                    if('error' in found){warn(pe.yellow(`  ${found.error}`));return undefined;}
+                    return found.folder;
+                };
                 if(rest==='-'){
                     target=session?.movedFrom;
                     if(!target){say(p.gray('  This conversation has not moved: there is no folder to go back to.'));continue;}
                 }else if(rest){
-                    const found=typedFolder(rest,opts.cwd);
-                    if('error' in found){warn(pe.yellow(`  ${found.error}`));continue;}
-                    target=found.folder;
+                    target=await folderNamed(rest);
+                    if(!target){continue;}
                 }else{
                     const recent=recentFolders(20).filter(entry=>!sameFolder(entry.folder,opts.cwd));
                     const chosen=await pick({title:`Codico works in ${tildify(opts.cwd)}. Where should it go on?`,maxVisible:12,filter:true,
@@ -4334,9 +4402,8 @@ export async function main(argv:string[]):Promise<number> {
                     if(chosen==='\0other'){
                         const typed=(await ask(p.gray('  Which folder? ')))?.trim();
                         if(!typed){continue;}
-                        const found=typedFolder(typed,opts.cwd);
-                        if('error' in found){warn(pe.yellow(`  ${found.error}`));continue;}
-                        target=found.folder;
+                        target=await folderNamed(typed);
+                        if(!target){continue;}
                     }else{target=chosen;}
                 }
                 if(sameFolder(target,opts.cwd)){say(p.gray(`  Codico works in ${opts.cwd} already.`));continue;}
@@ -4349,7 +4416,9 @@ export async function main(argv:string[]):Promise<number> {
                     try{carried=carryConversation(session,target);}
                     catch(error){warn(pe.red(`  The conversation cannot go with it: ${(error as Error).message}`));continue;}
                 }
-                moving={folder:target,session:carried?.id};
+                // Asked by the model (chat_command): it goes on with its task in the new chat
+                moving={folder:target,session:carried?.id,goOn:goOnNext!==undefined};
+                goOnNext=undefined;
                 break;
             }
             if(command==='/duplicate'){
@@ -4561,7 +4630,7 @@ export async function main(argv:string[]):Promise<number> {
         releaseTerminal();
         if(moving){
             await shutDown();
-            return startElsewhere(moving.folder,moving.session);
+            return startElsewhere(moving.folder,moving.session,moving.goOn);
         }
         stdout.write(p.gray(session?`\n  Session saved · resume with: codico --continue\n`:'\n'));
         return 0;

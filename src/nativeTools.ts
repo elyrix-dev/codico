@@ -4,6 +4,7 @@ import {
     UpdateTodoTool,
     lspToolFromArgs,
     desktopToolFromArgs,
+    chatCommandToolFromArgs,
 } from './toolParser';
 import { TEAM_ACTIONS, TEAM_TOOL_DESCRIPTION, teamToolFromArgs } from './teamTools';
 import { DEBUG_ACTIONS, DEBUG_DESCRIPTION, debugToolFromArgs } from './debugTools';
@@ -750,6 +751,8 @@ export function nativeToolCallToToolCall(call: NativeToolCall): ToolCall | null 
             return lspToolFromArgs(args);
         case 'desktop':
             return desktopToolFromArgs(args);
+        case 'chat_command':
+            return chatCommandToolFromArgs(args);
         case 'debug_get_variables': {
             const raw = args.frame_id;
             return { type: 'debug_get_variables', frameId: typeof raw === 'number' && Number.isInteger(raw) ? raw : undefined };

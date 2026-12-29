@@ -145,6 +145,18 @@ export interface DesktopTool {
     command?: string;
 }
 
+/**
+ * One of the standalone chat's own commands, which the model runs for the person (asked first), as typed:
+ * `/cd <folder>`, `/model <id>`, `/mode auto`… It runs when the reply ends; with `goOn`, the model then goes on.
+ */
+export interface ChatCommandTool {
+    type: 'chat_command';
+    command: string;
+    /** With /cd: the folder is made when it is not there. */
+    create?: boolean;
+    goOn?: boolean;
+}
+
 /** A question to the language server of a file's language (the standalone CLI). Lines count from 1. */
 export interface LspTool {
     type: 'lsp';
@@ -217,6 +229,7 @@ export type ToolCall =
     | LspSymbolTool
     | LspTool
     | DesktopTool
+    | ChatCommandTool
     | DebugGetVariablesTool
     | DebugGetCallstackTool
     | DebugListBreakpointsTool
@@ -241,7 +254,7 @@ export function toolFingerprint(tool: ToolCall): string {
     return `${tool.type}:${hash}`;
 }
 
-const TOOL_NAMES = 'write_file|read_file|list_directory|run_terminal|search_files|find_files|edit_file|get_diagnostics|fetch_url|web_search|remember|browser_navigate|browser_click|browser_type|browser_get_text|browser_screenshot|browser_close|mcp_call|plugin_call|lsp_symbol|lsp|desktop|debug_get_variables|debug_get_callstack|debug_list_breakpoints|update_todo|delegate|search_code|team|app|browser_expect|acceptance|debug';
+const TOOL_NAMES = 'write_file|read_file|list_directory|run_terminal|search_files|find_files|edit_file|get_diagnostics|fetch_url|web_search|remember|browser_navigate|browser_click|browser_type|browser_get_text|browser_screenshot|browser_close|mcp_call|plugin_call|lsp_symbol|lsp|desktop|chat_command|debug_get_variables|debug_get_callstack|debug_list_breakpoints|update_todo|delegate|search_code|team|app|browser_expect|acceptance|debug';
 const TOOL_FENCE_OPEN_RE = new RegExp('(`{3,})(' + TOOL_NAMES + ')[ \\t]*\\r?\\n', 'g');
 const FENCE_LINE_RE = /^ {0,3}(`{3,})(.*)$/;
 
@@ -514,6 +527,11 @@ export function parseToolBody(toolType: string, body: string): ToolCall[] {
             if (tool) { tools.push(tool); }
             break;
         }
+        case 'chat_command': {
+            const tool = chatCommandToolFromArgs({ command: extractField(body, 'command'), create: extractField(body, 'create') === 'true', go_on: extractField(body, 'go_on') !== 'false' });
+            if (tool) { tools.push(tool); }
+            break;
+        }
         case 'debug_get_variables': {
             const frameIdRaw = extractField(body, 'frame_id');
             const frameId = frameIdRaw ? parseInt(frameIdRaw, 10) : undefined;
@@ -547,6 +565,14 @@ export function parseToolBody(toolType: string, body: string): ToolCall[] {
     }
 
     return tools;
+}
+
+/** A chat command from the model's arguments, or null when it names none (a command starts with /). */
+export function chatCommandToolFromArgs(args: Record<string, unknown>): ChatCommandTool | null {
+    const command = typeof args.command === 'string' ? args.command.trim() : '';
+    if (!command.startsWith('/') || command.length > 2000) { return null; }
+    const goOn = args.go_on ?? args.goOn;
+    return { type: 'chat_command', command, ...(args.create === true ? { create: true } : {}), ...(goOn === false ? { goOn: false } : {}) };
 }
 
 const DESKTOP_ACTIONS = ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'open'] as const;

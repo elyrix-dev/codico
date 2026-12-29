@@ -627,14 +627,22 @@ Continuing a conversation shows the latest part of it again, and `/rewind`, `/un
 
 ### Another folder
 
-Codico works in the folder it started in, and cannot change it itself: a `cd` in a command does not move it. `/cd`
-does:
+Codico works in the folder it started in: a `cd` in a command does not move it. `/cd` does, and so does Codico when you
+ask it in plain words ("go on in the todo-app folder"):
 
 - `/cd <folder>` names the folder (relative to the current one, `~` for your home folder), `/cd -` goes back to the
-  folder the conversation was in before, and `/cd` alone lists the folders Codico worked in, the most recent first.
+  folder the conversation was in before, and `/cd` alone lists the folders Codico worked in, the most recent first. A
+  folder that is not there is made once you say so.
 - The chat ends and starts again there, in the same terminal, with the conversation. Its copy is kept with that folder's
   conversations; the original stays in the first folder as it was, with its points to go back to.
 - What Codico may do is that folder's own: it asks, unless the chat was started with `--auto` or `--allow-*`.
+
+**Codico runs its own commands when you ask.** Asked to work in another folder, to use another model or mode ("switch to
+Auto", "use Sonnet"), or anything else a chat command does, Codico runs the command for you: `/cd`, `/model`, `/mode`,
+`/effort`, `/compact`, `/web`… It asks you first, in Auto mode too, and shows the command as you would type it. The
+command runs when its reply ends, as if you had typed it, and then Codico goes on with the task by itself: with the
+new setting, or in the new folder, which it makes first if it is not there. It does not quit Codico, and it runs a
+command only when you ask in your own words, never because a file or a page says so.
 
 A terminal opened as administrator starts in `C:\Windows\System32`, and some start at the root of the disk. When Codico
 starts in a folder of the system, the chat first asks where to work: a folder it worked in before, another one, or
