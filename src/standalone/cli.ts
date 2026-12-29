@@ -84,7 +84,7 @@ import { ACTIONS, Action, Keymap, keyName, keyProblem } from './tui/keymap';
 import { THEMES, Theme, backgroundFrom, backgroundFromEnv, currentTheme, setAccent, setTheme, themeById } from './tui/theme';
 import { keyColumns, welcome, welcomeName } from './tui/welcome';
 import { PanelAgent, PanelFacts, Sidebar, agentLine, duration, overview, panelSections } from './tui/sidebar';
-import { AGENT_ROLES, Agent, AgentRole, Repository, TEAM_DEFINITION, Team, agentSeconds, isBusy, leadPrompt, teamRepositories, whose } from './agents';
+import { AGENT_ROLES, Agent, AgentRole, MEMBER_TEAM_DEFINITION, Repository, TEAM_DEFINITION, Team, agentSeconds, isBusy, leadPrompt, memberPrompt, teamRepositories, whose } from './agents';
 import { MIN_COLUMNS_FOR_PANEL, panelWidth, setPanelShare, shareAt } from './tui/fullScreen';
 import { readSecret } from './tui/secret';
 import { Question, lastQuestion, questionsAsText } from '../clarify';
@@ -1698,6 +1698,8 @@ export async function main(argv:string[]):Promise<number> {
                     maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project:new ProjectContext(folder),mcp,web,canAsk:false,summaryModel:config.summaryModel,onModelFailure:modelFailure,
                     compaction:opts.compaction,commandTimeoutSeconds:opts.commandTimeoutSeconds,sandbox:sandboxChoice(),requestOptimizer:requestOptimizer(),
                     budget:config.agentTokenBudget?{tokens:config.agentTokenBudget}:undefined,
+                    // The others of the team, and messages to them or to the lead
+                    team:{definition:MEMBER_TEAM_DEFINITION,prompt:memberPrompt(member.name),run:tool=>team.memberCall(member,tool),unfinished:()=>undefined,nudge:()=>undefined},
                     onEvent:e=>{
                         onEvent(e);
                         if(e.type==='usage'){usage.promptTokens+=e.promptTokens??0;usage.completionTokens+=e.completionTokens??0;if(e.costUsd){usage.costUsd+=e.costUsd;}}
@@ -1733,6 +1735,11 @@ export async function main(argv:string[]):Promise<number> {
                 const mark=member.state==='done'?pe.green(SYMBOLS.check):member.state==='stopped'?pe.yellow('■'):pe.red(SYMBOLS.cross);
                 if(opts.json){stdout.write(JSON.stringify({type:'agent',name:member.name,role:member.role,state:member.state,seconds,files:member.changes.map(f=>f.path),...(member.note?{error:member.note}:{})})+'\n');return;}
                 warn(`  ${mark} ${pe.accent(member.name)} ${member.state==='done'?'has finished':member.state==='stopped'?'was stopped':'failed'}${pe.gray(` · ${seconds}s · ${member.steps} step${member.steps===1?'':'s'}${changed}`)}${member.note?pe.red(` · ${truncate(member.note,80)}`):''}`);
+            },
+            // A message between agents, or to the lead: one line of it, above the box
+            told:(from,to,text)=>{
+                if(opts.json){stdout.write(JSON.stringify({type:'agent_message',from:from.name,to,text})+'\n');return;}
+                warn(pe.gray(`  ✉ ${from.name} → ${to}: ${truncate(text.replace(/\s+/g,' ').trim(),100)}`));
             },
         });
         /** The chat's agent leads the others: in /team, after it, and always with codico config set team auto. */

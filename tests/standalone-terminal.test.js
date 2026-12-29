@@ -586,7 +586,7 @@ test('the chat in a terminal', { concurrency: 4 }, async t => {
     }),
 
     t.test('/team: an agent works in a copy of its own, and its work comes in once approved', { skip: !hasGit && 'git is not installed' }, async t => {
-      const { cwd, session } = await setUp(t);
+      const { cwd, requests, session } = await setUp(t);
       await session.until(READY, 'the prompt');
       await session.type('/team write the notes', KEYS.enter);
       await session.until(/Team\(start notes: Write NOTES\.md[\s\S]*Started notes \(writer\)/, 'the agent');
@@ -596,6 +596,11 @@ test('the chat in a terminal', { concurrency: 4 }, async t => {
       await session.send(KEYS.enter);
       await session.until(/Brought in notes' work: NOTES\.md[\s\S]*The team is done\./, 'the end');
       assert.equal(fs.readFileSync(path.join(cwd, 'NOTES.md'), 'utf8'), 'ready\n');
+      // The agent has the team tool of the agents: the others, and messages to them or to the lead
+      const asked = requests.find(request => /^\[Agent: writer\]/.test(request.messages.find(message => message.role === 'user')?.content ?? ''));
+      const its = asked.tools.find(tool => tool.function.name === 'team');
+      assert.deepEqual(its.function.parameters.properties.action.enum, ['agents', 'send']);
+      assert.match(asked.messages[0].content, /You are "notes"\. With the team tool you see the other agents/);
       await session.send(ctrl('g'));
       await session.until(/\? Agents\s+❯ 1\. ✓ notes +writer · its work is in/, 'the agents');
       await session.send(KEYS.enter);

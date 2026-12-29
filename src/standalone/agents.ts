@@ -125,6 +125,8 @@ export interface TeamHost {
     changed(): void;
     /** For the transcript: an agent has started or ended. */
     say(agent: Agent, what: 'started' | 'ended'): void;
+    /** For the transcript: an agent sent a message to another, or to the lead ("lead"). */
+    told?(from: Agent, to: string, text: string): void;
 }
 
 const WAIT_SECONDS = 600;
@@ -134,6 +136,9 @@ const MAX_REPORT = 6000;
 const MAX_AGENTS = 30;
 /** How often an agent's changed files are counted while it works. */
 const COUNT_EVERY_MS = 1500;
+/** Messages between the agents of a team, the lead's included: agents that go on talking stop here. */
+const MAX_MESSAGES = 100;
+const MAX_MESSAGE = 4000;
 
 /** "backend's", "docs'". */
 export const whose = (name: string): string => name.endsWith('s') ? `${name}'` : `${name}'s`;
@@ -148,6 +153,7 @@ export const TEAM_DEFINITION: NativeToolDefinition = {
     name: 'team',
     description: 'Lead other agents that work at the same time as each other. "start" one (name, role, text = its complete task; worker = another agent whose work it starts from); "wait" until they have finished (workers = names, all by default) and read their reports; '
         + '"changes" shows what one changed; "review" has a reviewer check it (text = what to look at most); "message" sends one a correction or an answer (text); "merge" brings its work into the project. '
+        + 'The agents can message each other and you: what they send you comes with "wait" and your other team calls. '
         + 'Across several repositories: "start" with repo = the repository it works in; "integrate" (command; repo = where it runs) runs the tests with every repository side by side and the agents\' work in, '
         + 'leaving the projects as they are; "publish" (workers = names) pushes each one\'s work as a branch and opens linked draft pull requests, a dependency first, after the user agrees.',
     inputSchema: {
@@ -178,6 +184,7 @@ At most ${most} work at once. Split the work so that agents change different fil
 2. start an agent for each independent part, named after it. A tester can start from a developer's work (worker: its name) once that is done.
 3. wait, then read the reports. Look at the changes, or have review check them. Send corrections with message, then wait again.
 4. merge the work you accept. If it conflicts with what came in meanwhile, the agent's copy gets the current state: message it to resolve the marked conflicts, wait, and merge again.
+The agents can talk to each other (one asks the other about the interface it provides, say) and to you. Their messages to you come with wait; answer with message.
 5. When everything is in, run the project's build and tests yourself and fix what fails. Report it as done only when they pass.
 Make small changes yourself: an agent is for a part of some size.
 Without native tool calls, write:
@@ -192,8 +199,40 @@ text:
 action: wait
 \`\`\``;
 
+/** The team tool as an agent of the team sees it: the others, and messages to them or to the lead. */
+export const MEMBER_TEAM_DEFINITION: NativeToolDefinition = {
+    name: 'team',
+    description: 'Talk to the other agents of your team, who work at the same time as you, and to the lead. "agents": who they are, their roles, tasks and states, and the reports of those that have finished. '
+        + '"send" (worker = an agent\'s name, or "lead"; text): a message. It reaches them at their next step, and an answer comes to you the same way.',
+    inputSchema: {
+        type: 'object',
+        properties: {
+            action: { type: 'string', enum: ['agents', 'send'] },
+            worker: { type: 'string', description: 'send: who it is for: an agent\'s name, or "lead".' },
+            text: { type: 'string', description: 'send: the message.' },
+        },
+        required: ['action'],
+        additionalProperties: false,
+    },
+};
+
+/** What an agent of a team is told about the others. */
+export const memberPrompt = (name: string): string => `[Team]
+You are "${name}". With the team tool you see the other agents ("agents": their roles, tasks and states, the reports of those that finished) and message one of them or the lead ("send", worker = its name or "lead"): a question, an answer, or what another needs to know (an interface or a schema you provide, a file you both change, a change that affects its part).
+Messages come to you as [From <name>]. When one asks you something, answer it with send. Do not wait for an answer: go on with your task, and an answer comes at a later step. Send only what the work needs, briefly.
+Without native tool calls, write:
+\`\`\`team
+action: send
+worker: backend
+text: <the message>
+\`\`\``;
+
 export class Team {
     readonly agents: Agent[] = [];
+    /** What agents sent the lead and it has not read yet: it comes with its next team call. */
+    private readonly forLead: { from: string; role: AgentRole; text: string }[] = [];
+    /** Messages sent in this team. */
+    private mail = 0;
     /** This team's own name for its folders. */
     private readonly id = randomBytes(3).toString('hex');
     /** The copies of the last integration of the repositories. */
@@ -223,6 +262,10 @@ export class Team {
 
     /** The lead's call. The answer is text for the model; a call that makes no sense is explained, not thrown. */
     async run(tool: TeamTool, signal: AbortSignal): Promise<string> {
+        return `${await this.leadCall(tool, signal)}${this.leadMail()}`;
+    }
+
+    private async leadCall(tool: TeamTool, signal: AbortSignal): Promise<string> {
         const tag = `[team ${tool.action}]`;
         try {
             switch (tool.action) {
@@ -230,19 +273,84 @@ export class Team {
                 case 'wait': return `${tag} ${await this.waitCall(tool, signal)}`;
                 case 'changes': return `${tag} ${await this.changesCall(this.named(tool))}`;
                 case 'review': return `${tag} ${await this.reviewCall(this.named(tool), tool.text, signal)}`;
-                case 'message': return `${tag} ${this.messageCall(this.named(tool), tool.text)}`;
+                case 'message': case 'send': return `${tag} ${this.messageCall(this.named(tool), tool.text)}`;
                 case 'merge': return `${tag} ${await this.mergeCall(this.named(tool))}`;
                 case 'integrate': return `${tag} ${await this.integrateCall(tool, signal)}`;
                 case 'publish': return `${tag} ${await this.publishCall(tool)}`;
+                case 'agents': return `${tag} ${this.roster()}`;
                 default: return `${tag} ERROR: use start, wait, changes, review, message, merge, integrate or publish.`;
             }
         } catch (error) { return `${tag} ERROR: ${(error as Error).message}`; }
     }
 
-    /** What the lead must know when it is about to finish while agents still work. */
+    /** What agents sent the lead since its last team call: it comes at the end of this one's answer. */
+    private leadMail(): string {
+        if (!this.forLead.length) { return ''; }
+        const mail = this.forLead.splice(0).map(sent => `- ${sent.from} (${sent.role}): ${sent.text}`).join('\n');
+        return `\n\nMessages from your agents (answer with message):\n${mail}`;
+    }
+
+    /** What the lead must know when it is about to finish while agents still work, or have written to it. */
     unfinished(): string | undefined {
         const busy = this.busy.filter(agent => !agent.helper);
-        return busy.length ? `[Team] ${busy.map(agent => agent.name).join(', ')} ${busy.length === 1 ? 'is' : 'are'} still working. Wait for ${busy.length === 1 ? 'it' : 'them'} (team, action wait), read the reports and bring the work in, or say why it is not needed.` : undefined;
+        const mail = this.forLead.length ? ` ${this.forLead.length === 1 ? 'A message' : `${this.forLead.length} messages`} from your agents ${this.forLead.length === 1 ? 'waits' : 'wait'} for you: team (action agents) shows ${this.forLead.length === 1 ? 'it' : 'them'}.` : '';
+        if (!busy.length) { return mail ? `[Team]${mail}` : undefined; }
+        return `[Team] ${busy.map(agent => agent.name).join(', ')} ${busy.length === 1 ? 'is' : 'are'} still working. Wait for ${busy.length === 1 ? 'it' : 'them'} (team, action wait), read the reports and bring the work in, or say why it is not needed.${mail}`;
+    }
+
+    // ── What the agents of the team do ─────────────────────────────────────────────────────────────────
+
+    /** An agent's call: the others of the team, or a message to one of them or to the lead. */
+    async memberCall(from: Agent, tool: TeamTool): Promise<string> {
+        const tag = `[team ${tool.action}]`;
+        try {
+            switch (tool.action) {
+                case 'agents': return `${tag} ${this.roster(from)}`;
+                case 'send': return `${tag} ${this.send(from, tool.worker ?? tool.name, tool.text)}`;
+                default: return `${tag} ERROR: you can use "agents" and "send". The lead starts the agents, waits for them and brings their work in.`;
+            }
+        } catch (error) { return `${tag} ERROR: ${(error as Error).message}`; }
+    }
+
+    /** The agents of the team as one of them, or the lead, sees them. */
+    private roster(from?: Agent): string {
+        const others = this.agents.filter(agent => !agent.helper && agent !== from);
+        const lead = from ? 'The lead is "lead".' : 'The agents:';
+        if (!others.length) { return from ? `You are the only agent of the team. ${lead}` : 'No agent has been started.'; }
+        return [lead, ...others.map(agent => {
+            const state = isBusy(agent) ? 'working' : agent.state === 'done' ? 'finished' : agent.state;
+            const report = agent.state === 'done' && agent.report ? `\n  Its report: ${agent.report.replace(/\s+/g, ' ').trim().slice(0, 800)}` : '';
+            return `- ${agent.name} (${agent.role}${agent.repo ? `, in ${agent.repo}` : ''}): ${state}. Its task: ${agent.task.replace(/\s+/g, ' ').trim().slice(0, 200)}${report}`;
+        })].join('\n');
+    }
+
+    /** A message from an agent: to another at work (it reads it at its next step), or to the lead (with its next team call). */
+    private send(from: Agent, to: string | undefined, text: string | undefined): string {
+        const said = text?.trim().slice(0, MAX_MESSAGE);
+        if (!said) { throw new Error('give the message in "text".'); }
+        const wanted = to?.trim().toLowerCase();
+        if (!wanted) { throw new Error('say who it is for in "worker": an agent\'s name, or "lead".'); }
+        if (this.mail >= MAX_MESSAGES) { throw new Error(`${MAX_MESSAGES} messages have been sent in this team, which is the most: go on with your task, and say in your report what is left to settle.`); }
+        if (wanted === 'lead') {
+            this.mail++;
+            this.forLead.push({ from: from.name, role: from.role, text: said });
+            this.host.told?.(from, 'lead', said);
+            // A wait of the lead ends, so that it reads it
+            this.wake();
+            return 'Sent to the lead. Go on with your task: an answer comes to you as a message.';
+        }
+        const agent = this.find(wanted);
+        if (!agent || agent.helper) { throw new Error(`no agent "${to}". ${this.roster(from)}`); }
+        if (agent === from) { throw new Error('that is you.'); }
+        if (!isBusy(agent)) {
+            const state = agent.state === 'done' ? 'finished' : agent.state;
+            return `${agent.name} has ${state}, and reads no more messages.${agent.report ? ` Its report: ${agent.report.replace(/\s+/g, ' ').trim().slice(0, 800)}` : ''} If you need more from it, tell the lead.`;
+        }
+        this.mail++;
+        agent.talk.add({ kind: 'you', text: `[From ${from.name}] ${said}` });
+        this.runners.get(agent)!.steer(`[From ${from.name} (${from.role})]\n${said}\n(If it asks something, answer with team send to "${from.name}".)`);
+        this.host.told?.(from, agent.name, said);
+        return `Sent to ${agent.name}: it reads it at its next step. Go on with your task: an answer comes to you as a message.`;
     }
 
     nudge(): void { this.nudged = true; this.wake(); }
@@ -281,9 +389,10 @@ export class Team {
         if (!targets.length) { throw new Error('there is no agent to wait for: start one first.'); }
         const seconds = Math.min(tool.timeoutSeconds ?? WAIT_SECONDS, MAX_WAIT_SECONDS);
         this.nudged = false;
-        await this.until(() => !targets.some(isBusy) || this.nudged, seconds, signal);
+        await this.until(() => !targets.some(isBusy) || this.nudged || this.forLead.length > 0, seconds, signal);
         const left = targets.filter(isBusy).length;
         const head = this.nudged && left ? 'The user has sent a message, which follows. Read it, then wait again if the work goes on.'
+            : this.forLead.length && left ? 'Your agents have written to you: their messages are at the end. Answer with message if they ask something, then wait again.'
             : left ? `Still working after ${seconds} s: ${left} of ${targets.length}. Wait again, or read what is there.` : 'They have finished.';
         this.nudged = false;
         return [head, ...await Promise.all(targets.map(agent => this.account(agent)))].join('\n\n');
