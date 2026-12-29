@@ -193,3 +193,18 @@ test('restricted browser loads an allowed page and blocks off-list subresources 
   assert.ok(hits.includes('/redirect'));
   assert.ok(!hits.includes('/unexpected')&&!hits.includes('/blocked.js'));
 });
+
+test('approval callbacks receive normalized relative paths for writes, edits and multi-file changes', async t=>{
+  const { NodeWorkspace } = require('../dist/standalone');
+  const cwd = tempDir(t,'risk-paths-');
+  const seen = [];
+  const space = new NodeWorkspace(cwd,'edits',undefined,async (_kind,_description,request)=>{
+    seen.push(request.files ?? request.filepath);
+    return {approved:true};
+  });
+  const absolute = path.join(cwd,'nested','file.txt');
+  await space.execute({type:'write_file',filepath:absolute,content:'first'},signal);
+  await space.execute({type:'edit_file',filepath:'nested/../nested/file.txt',oldStr:'first',newStr:'second'},signal);
+  await space.writeAll('Change files',new Map([[absolute,'third']]),signal);
+  assert.deepEqual(seen,['nested/file.txt','nested/file.txt',['nested/file.txt']]);
+});

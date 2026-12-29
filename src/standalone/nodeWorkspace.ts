@@ -189,12 +189,17 @@ export class NodeWorkspace {
      */
     held?: Map<string, { file: string; original: string | null; proposed: string }>;
 
+    /** Stable workspace-relative paths for approval callbacks and rules on every platform. */
+    private reviewPath(target: string): string {
+        return path.relative(this.cwd, target).split(path.sep).join('/');
+    }
+
     /** Check policy before presenting a held change as successful to the model. */
     canHold?: (file: string) => boolean;
 
     /** Edits mode: a change held instead of written (the file as it first was is kept, to show the whole change). */
     private hold(target: string, shown: string, original: string | null, proposed: string): string {
-        const file = path.relative(this.cwd, target).split(path.sep).join('/');
+        const file = this.reviewPath(target);
         if (this.canHold && !this.canHold(file)) { return 'Denied: edit blocked by permission rule'; }
         const earlier = this.held!.get(target);
         const before = earlier ? earlier.original : original;
@@ -555,7 +560,7 @@ export class NodeWorkspace {
                 if (original === tool.content) { return `Unchanged ${tool.filepath}`; }
                 const diff = original === undefined ? tool.content.replace(/\n$/, '').split('\n').map(line => '+' + line).join('\n')
                     : computeLineDiff(original, tool.content, APPROVAL_DIFF_LINES);
-                const answer = await this.review('write', `Write ${tool.filepath}\n${diff}`, { filepath: path.relative(this.cwd, target), proposed: tool.content, original });
+                const answer = await this.review('write', `Write ${tool.filepath}\n${diff}`, { filepath: this.reviewPath(target), proposed: tool.content, original });
                 if (!answer.approved) { return refusal('Denied: user did not approve file write', answer); }
                 const content = this.ownVersion(answer, tool.content);
                 if (Buffer.byteLength(content, 'utf8') > FILE_LIMIT) { return 'Edit rejected: proposed file exceeds 2 MB limit'; }
@@ -602,7 +607,7 @@ export class NodeWorkspace {
                     return `${this.hold(target, tool.filepath, disk === undefined ? original : disk, proposed)}\n${snippet.text}`;
                 }
                 const diff = computeLineDiff(original, proposed, APPROVAL_DIFF_LINES);
-                const answer = await this.review('write', `Edit ${tool.filepath}\n${diff}`, { filepath: path.relative(this.cwd, target), proposed, original });
+                const answer = await this.review('write', `Edit ${tool.filepath}\n${diff}`, { filepath: this.reviewPath(target), proposed, original });
                 if (!answer.approved) { return refusal('Denied: user did not approve edit', answer); }
                 const content = this.ownVersion(answer, proposed);
                 if (Buffer.byteLength(content, 'utf8') > FILE_LIMIT) { return 'Edit rejected: proposed file exceeds 2 MB limit'; }
@@ -689,7 +694,7 @@ export class NodeWorkspace {
             originals.set(file, before);
             changes.push(`${file}\n${computeLineDiff(before, after, APPROVAL_DIFF_LINES)}`);
         }
-        const answer = await this.review('write', `${summary}\n${changes.join('\n')}`, { files: [...files.keys()].map(file => path.relative(this.cwd, this.resolve(file))) });
+        const answer = await this.review('write', `${summary}\n${changes.join('\n')}`, { files: [...files.keys()].map(file => this.reviewPath(this.resolve(file))) });
         if (!answer.approved) { return refusal('Denied: user did not approve the change', answer); }
         signal.throwIfAborted();
         // All or none: a file that changed while the person looked stops the whole change.
