@@ -68,6 +68,7 @@ function spawnRun(id: string, cwd: string, args: string[], entry: string, input:
     // A run asks only when its job was started to ask; nothing of this process's own job goes on to it.
     const base: NodeJS.ProcessEnv = { ...process.env };
     delete base.CODICO_JOB_ASKS;
+    delete base.CODICO_JOB_POLICY_ROOT;
     const child = spawn(process.execPath, [entry, ...args, '--json', '--cwd', cwd], {
         cwd, detached: true, stdio: [stdinFd, log, log], windowsHide: true, env: { ...base, ...env, CODICO_JOB_ID: id },
     });
@@ -107,7 +108,7 @@ export async function startTask(options: { task: string; cwd: string; args: stri
     const uncommitted = await uncommittedCount(repoRoot);
     const cwd = path.join(where, withinRepository(repoRoot, options.cwd));
     const job = startJob(options.task, cwd, options.args, options.entry, undefined, options.input, {
-        id, env: options.asks ? { CODICO_JOB_ASKS: options.asks } : {},
+        id, env: { CODICO_JOB_POLICY_ROOT: options.cwd, ...(options.asks ? { CODICO_JOB_ASKS: options.asks } : {}) },
         job: { worktree: { path: where, branch, baseCommit: made.baseCommit, repoRoot, ...(made.baseBranch ? { baseBranch: made.baseBranch } : {}) }, flags: options.flags, ...(options.asks ? { asks: options.asks } : {}) },
     });
     return { job, uncommitted };
@@ -267,7 +268,10 @@ export function replyToJob(job: Job, text: string, entry = process.argv[1]): Job
     if (!job.flags) { throw new Error(`${job.id} was started before replies could be given: start it again with codico agent --background`); }
     if (!state.session) { throw new Error(`${job.id} has no saved conversation to go on with (was it run with --no-session?)`); }
     fs.appendFileSync(jobFile(job.id, '.log'), JSON.stringify({ type: 'reply', text, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
-    const pid = spawnRun(job.id, job.cwd, ['agent', ...job.flags, '--resume', state.session], entry, text, job.asks ? { CODICO_JOB_ASKS: job.asks } : {});
+    const pid = spawnRun(job.id, job.cwd, ['agent', ...job.flags, '--resume', state.session], entry, text, {
+        ...(job.asks ? { CODICO_JOB_ASKS: job.asks } : {}),
+        ...(job.worktree ? { CODICO_JOB_POLICY_ROOT: path.join(job.worktree.repoRoot, withinRepository(job.worktree.path, job.cwd)) } : {}),
+    });
     const next = { ...job, pid, started: new Date().toISOString() };
     saveJob(next);
     return next;

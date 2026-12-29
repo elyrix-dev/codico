@@ -8,6 +8,7 @@ import type { CliOptions } from './cli';
 import { type UserConfig, workspaceSettings } from './config';
 import { isSystemFolder, sameFolder } from './folders';
 import { Lifecycle } from './lifecycle';
+import { loadPolicy } from './risk';
 import { PluginHost } from './plugins/host';
 import { StandaloneAgent } from './agent';
 import { SessionStore, type SavedSession } from './sessions';
@@ -148,6 +149,7 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
         const timer = opts.timeoutSeconds ? setTimeout(cancel, opts.timeoutSeconds * 1000) : undefined;
         try {
             await session.opened;
+            const policy = loadPolicy(cwd);
             const writable = mode === 'agent';
             const permissions = !writable ? 'read' : opts.permissionsExplicit ? opts.permissions : 'all';
             if (permissions === 'all' && session.servers.length && !session.mcp) {
@@ -169,7 +171,11 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
                 cwd, model, lifecycle: session.lifecycle, plugins: new PluginHost(cwd), project: new ProjectContext(cwd), mcp: writable ? session.mcp : undefined,
                 permissions,
                 approve: (kind, text) => turn.approve(kind, text),
-                review: async (kind, text, request) => ({ approved: await turn.approve(kind, text, request), asked: true }),
+                review: async (kind, text, request) => {
+                    const result = policy.review(request);
+                    if (result.decision === 'deny') { return { approved: false, reason: result.reason }; }
+                    return { approved: await turn.approve(kind, text, request), asked: true };
+                },
                 onEvent: event => turn.event(event), apps: previous?.workspace.apps, debugging: previous?.workspace.debugging,
                 maxSteps: opts.maxSteps, effort: opts.effort, ollamaUrl: opts.ollamaUrl, commandTimeoutSeconds: opts.commandTimeoutSeconds,
                 extraInstructions: [opts.system, mode === 'plan' ? PLAN_PROMPT : ''].filter(Boolean).join('\n'),

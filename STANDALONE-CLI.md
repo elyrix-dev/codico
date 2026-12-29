@@ -118,7 +118,7 @@ Before each chat session Codico asks how it should work in the folder; the folde
 | **Ask** (`--ask`) | Reads and searches your code and answers questions. Cannot change files or run commands. |
 | **Plan** (`--plan`) | Read-only, enforced whatever mode you came from. Writes a numbered plan naming the files affected, then asks **"Carry out this plan?"**: *Yes, with Agent*, *Yes, with Auto*, *Save it as a file* (in `.codico/plans/`, to carry out later with `/plan run`), or *keep planning*, in which case your next message revises the plan. `/plan <task>` does the same from any mode. |
 | **Agent** | Edits files and runs commands, asking before each one. |
-| **Auto** (`--auto`) | Agent without approvals. A warning is shown when it is turned on; use it only in folders you trust. |
+| **Auto** (`--auto`) | Approves routine edits and checks in trusted folders. High-risk actions ask unless explicitly granted. |
 
 Flags skip the startup question. `--allow-edits` (edit files, no commands) and `--allow-commands` remain available, mainly for scripts. Folder choices are kept in `~/.codico/workspaces.json`.
 
@@ -437,8 +437,8 @@ agent has a role: **developer**, **tester**, **writer**, **explorer** (reads and
   in. Copies are made in Codico's checkpoint store: the project's `.git` is not used, and a copy has nowhere to push to.
 - Installed packages (`node_modules`, `.venv`) are linked from the project into each copy, so tests run at once.
   Files that hold secrets, such as `.env`, are not copied.
-- Agents change files in their copy without asking. Their commands ask as Codico's own do, naming the agent, and
-  bringing an agent's work in asks too (`v` shows it with line numbers). In Auto mode nothing asks.
+- Agents can make routine edits in their copy. Workspace rules still apply. Their commands ask as Codico's own do, naming the agent, and
+  bringing an agent's work in asks too (`v` shows it with line numbers). Auto mode skips routine prompts.
 - Work comes in file by file. A file that changed in the project meanwhile is merged; when changes meet on the same
   lines, nothing is written, the agent's copy gets the current state with the conflicts marked, and the lead asks
   it to resolve them. `/undo` takes back what came in, like any other change.
@@ -714,7 +714,7 @@ With another server (LM Studio, llama.cpp), it measures the time to the first wo
 
 **MCP servers** can be local commands (stdio) or remote URLs (streamable HTTP; `${VARIABLE}` in a header is read from
 the environment). They start with `--allow-mcp`, or from the chat: `/mcp` offers to start the folder's servers. Each
-start and each tool call asks first. `/mcp` lists every server with its state (connected, failed, not approved, needs
+start asks first. Tool calls ask unless you granted that specific tool. `/mcp` lists every server with its state (connected, failed, not approved, needs
 sign-in, off) and, for one, shows its tools and its log (what it wrote to stderr, and its errors), restarts it, starts
 it, signs in or out, or turns it off for this folder (it then no longer starts here; `/mcp` turns it back on). When no server is configured, `/mcp` offers the catalog, and its list has "Add a server from the catalog…".
 
@@ -864,16 +864,58 @@ Cancellation skips pending ordinary hooks. The `stop` hook gets a separate two-s
 and `sessionEnd` has a five-second window. A forced process exit cannot guarantee cleanup. The parent observes worker
 boundaries. It does not forward these hooks into the worker's own tool loop. ACP only runs explicitly granted plugin hooks.
 
+### Risk-aware approvals
+
+Use `codico permissions` to manage a workspace's rules. Run it in the project or pass `--cwd <folder>`.
+`check` explains a single decision without running a command, reading a target file's contents or contacting a host.
+
+```sh
+codico permissions check command "git push origin main" --json
+codico permissions deny command "git push *"
+codico permissions ask edit "infra/**"
+codico permissions allow edit "docs/**"
+codico permissions allow mcp docs/search
+codico permissions allow domain "*.example.org"
+codico permissions deny domain private.example.org
+codico permissions list
+codico permissions remove allow edit "docs/**"
+codico permissions path
+```
+
+| Kind | Matching | Examples of risk |
+| --- | --- | --- |
+| `command` | Exact command or a prefix ending in ` *`. Prefix grants exclude shell chains and redirection. | Read-only checks such as `git status` are low risk. Known checks and builds such as `npm test` and `node --test tests/math.test.js` are medium risk. Destructive operations, network transfers, shell composition and unknown programs are high risk. |
+| `edit` | Workspace-relative file or directory ending in `/**`. A multi-file change needs permission for every path. | Ordinary edits are medium risk. Sensitive settings including `package.json`, workflow files and Codico configuration are high risk. |
+| `mcp` | `server/tool` or `server/*`. Calls are high risk, so only an exact grant skips a prompt. | Server startup still needs approval. ACP always asks the editor for permitted changes, commands and MCP actions. |
+| `domain` | A hostname or `*.example.org` for subdomains only. Use separate rules for the parent and its subdomains. | Only `allow` and `deny` are valid. The first allow rule blocks unlisted destinations. With only deny rules, other destinations remain eligible. |
+
+**Decision order.** A deny wins over an ask, which wins over an allow, regardless of rule order. A high-risk
+action needs confirmation or an exact grant. `default` follows the current mode and session settings.
+Ask and Plan stay read-only. Rules cannot enable disabled tools, override protected paths, grant plugin
+capabilities or bypass the sandbox. Remembered commands ask again after external content. If confirmation
+is required and no person can answer, the action is declined, even with `--yes` or `--auto`.
+
+Rules live under the user's Codico configuration directory in `permissions/<workspace-hash>.json`.
+A project cannot supply its own grants in `.codico/permissions.json`. Restart the chat to reload changes.
+Malformed rules stop startup. Background worktrees created by Codico use the originating folder's rules.
+
+**Network scope.** Domain rules check web fetches and redirects, searches, browser HTTP requests, remote
+MCP endpoints and plugin HTTP calls. While restricted, browser and MCP redirects are refused, and the browser
+blocks service workers and WebSockets. The normal private-network checks and plugin origin grants still apply.
+Model providers, sign-in flows and subprocess traffic use separate controls. A script, shell command, project hook
+or local MCP server can perform other operations under its own permissions. Only run trusted projects in Auto.
+Use `codico config set sandboxNetwork false` to disable network access for sandboxed commands.
+
 ### What Codico may do without asking
 
 In Agent mode every change and command asks first. `/permissions` lists the kinds of action that can be approved
-without asking: file edits, read-only commands, all commands, MCP tool calls, browser actions, and web pages and
+without asking: file edits, read-only commands, routine commands, browser actions, and web pages and
 searches. Enter turns one on or off for the session; *Save as this folder's default* keeps the choice for each session in
-the folder (in `~/.codico/workspaces.json`). `a` on the approval of a file edit, an MCP call, a browser
+the folder (in `~/.codico/workspaces.json`). `a` on the approval of a file edit, a browser
 action or a web page does the same as turning that kind on for the session.
 
 **Remembered commands.** `a` on a command can also allow just that one in this folder: exactly as written, or for
-well-known build and test tools with any arguments (`npm test *`). Such a rule covers more arguments to that program and
+well-known build and test tools with routine arguments (`npm test *`). Such a rule covers more arguments to that program and
 nothing else: `npm test; rm -rf ~`, `npm test | sh` and `npm test > file` still ask. The rules are kept in
 `~/.codico/workspaces.json`, never read from the project, and `/permissions` lists, adds and forgets them. In a request that
 has read web, browser or MCP content they ask again, because such content could try to steer the command.
@@ -985,8 +1027,7 @@ the tests under the debugger, stops where they fail, and reads the call stack an
   the program's recent output.
 - **From there,** Codico continues, steps (over, into, out), pauses, evaluates an expression where it stopped, runs
   the same thing again after a fix with the same breakpoints, or stops it.
-- **What asks:** starting a program asks like a command; in Auto mode it does not, and the program runs in the sandbox
-  where there is one. An expression that only reads runs without asking; one that could change the program's state
+- **What asks:** starting a program follows the same risk rules as a command. An expression that only reads runs without asking; one that could change the program's state
   asks, and Node itself refuses side effects in what only looks like a read.
 
 Node is debugged through its own inspector: each Node process of the run opens it on a free port of this machine and
@@ -1025,7 +1066,7 @@ A zero exit code alone does not establish test coverage. For automation that req
 
 ## Permissions and security
 
-In Ask and Plan the model is not given any tool that changes files or runs commands. In Agent, every edit and command needs your approval, except the kinds of action and the commands you chose to approve without asking (`/permissions`, or `a` on an approval). Starting an MCP server and running a project hook always ask. In Auto and with `--yes`, approvals are skipped. In CI and other non-interactive runs, modifications are denied unless you combine a permission flag (`--allow-edits`, `--allow-commands`) with `--yes`, or use `--auto`.
+In Ask and Plan the model is not given any tool that changes files or runs commands. In Agent, every edit and command needs your approval, except the kinds of action and the commands you chose to approve without asking (`/permissions`, or `a` on an approval). Starting an MCP server and running a project hook always ask. Auto and `--yes` skip routine approvals. [Risk-aware approvals](#risk-aware-approvals) apply to interactive sessions and CI.
 
 In every mode, the standalone host prevents workspace path traversal, denies access to `.git`, `.env*` and other protected locations, honors `.codicoignore` and `.copilotignore` (reloaded before workspace tools run), rejects symlink traversal, and truncates tool output.
 
@@ -1113,8 +1154,7 @@ The packaged CLI also accepts `codico run` as a one-shot alias, and runs `codico
 
 CLI sessions persist to `~/.codico/sessions` in workspace-specific private directories. Use `--no-session`
 to opt out. External tools and MCP subprocesses execute with the current user's operating-system rights.
-All potentially mutating actions require an explicit opt-in and approval, except that `--yes` bypasses
-individual approvals for enabled tools; do not use it on untrusted workspaces or hosts.
+All potentially mutating actions require an explicit opt-in and approval, with `--yes` granting routine approvals for enabled tools. Use it only in trusted workspaces.
 
 **Remaining gaps:** Definitions, references, hover and renames come from a language server where one is installed
 ([Language servers](#language-servers)); without one, `lsp_symbol` falls back to a lexical search. Therefore, this is
@@ -1155,7 +1195,7 @@ VS Code, set `codico.webSearch` to `searxng` and `codico.searxngUrl` to its addr
 
 **Checking a web app.** With commands allowed and `--allow-browser`, the agent can check its work in the page:
 
-- **`app`** starts the project's dev server in the background (`npm run dev`, `python3 -m http.server 8000`). It waits until the address answers, keeps the server running until it is stopped or Codico ends, gives its recent log (`app logs`), and stops it (`app stop`). Starting it is asked like any command, and nobody approves it in Auto mode, it runs in the sandbox. The browser may open the address of an app Codico started, without `--browser-local`; `/status` lists the apps that run.
+- **`app`** starts the project's dev server in the background (`npm run dev`, `python3 -m http.server 8000`). It waits until the address answers, keeps the server running until it is stopped or Codico ends, gives its recent log (`app logs`), and stops it (`app stop`). Starting it follows the same risk and sandbox rules as any command. The browser may open the address of an app Codico started, without `--browser-local`; `/status` lists the apps that run.
 - **Errors on the page.** Each browser step reports the console errors and uncaught exceptions the page showed since the step before.
 - **Dialogs.** A step that opens `prompt()`, `confirm()` or `alert()` can answer it: `dialog` is the text for a prompt, `true` to accept a confirm, or `false` to dismiss it. Without an answer, a prompt or confirm is dismissed, and the agent is told what it asked.
 - **`browser_expect`** checks the page itself: an element shows a text (or its field holds it), is visible, hidden, there or absent, or the page shows a text. It waits up to 5 s for the page to update after a step. A passing check counts as verifying the change, like a passing test.

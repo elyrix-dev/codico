@@ -8,6 +8,7 @@ import type { ToolCall } from '../../toolParser';
 import { sanitize } from '../tui/ansi';
 import { key, PluginStore, type Entry } from './store';
 import { guest } from './runtime';
+import { loadPolicy } from '../risk';
 import { pluginHttp } from './http';
 
 const reply = z.strictObject({
@@ -22,7 +23,7 @@ const printable = (value: unknown) => sanitize(typeof value === 'string' ? value
 export class PluginHost {
     readonly store: PluginStore;
     private readonly active: Binding[];
-    constructor(cwd: string) {
+    constructor(cwd: string, private readonly policy=loadPolicy(cwd)) {
         this.store = new PluginStore(cwd);
         this.active = this.store.list().flatMap(pkg => pkg.entries
             .filter(entry => pkg.grants.includes(key(entry)))
@@ -49,7 +50,7 @@ export class PluginHost {
             key: permission, input, signal: stop,
             http: request => {
                 if (!network) { throw new Error('Plugin network unavailable in this mode'); }
-                return pluginHttp(checked(), request, stop);
+                return pluginHttp(checked(), request, stop, this.policy);
             },
         });
         stop.throwIfAborted();
