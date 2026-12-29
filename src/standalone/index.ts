@@ -108,3 +108,5 @@ export { folderSection } from './agent';
 export { isSystemFolder, typedFolder, sameFolder } from './folders';
 export { recentFolders, carryConversation, sessionsRoot } from './sessions';
 export { movedArgs } from './cli';
+export { TaskBoard, boardFile, copyBoard, TASK_STATUSES } from './taskBoard';
+export { teamToolFromArgs, parseTeamFence } from '../teamTools';

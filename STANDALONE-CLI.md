@@ -293,6 +293,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/github [words]` | Search this repository's issues and pull requests on GitHub; the results join your next message |
 | `/team <task>` | Let several agents work on it at the same time (see [Agents that work at the same time](#agents-that-work-at-the-same-time)) |
 | `/agents` | The agents: what each does, its changes, a message, stop, bring its work in (Ctrl+G) |
+| `/tasks` | The task board of this conversation: the team's tasks, their state, whom each is for and its last notes |
 | `/background <task>` | Hand a task to Codico in a git worktree and branch of its own, and keep working (see [Background tasks](#background-tasks-jobs-and-schedules)) |
 | `/jobs` | The background tasks: answer what one asks, see what it did, review, merge, open a pull request, reply, stop, discard |
 | `/repos [add\|remove]` | The repositories a team works across, in dependency order; add one or take one out |
@@ -447,6 +448,12 @@ agent has a role: **developer**, **tester**, **writer**, **explorer** (reads and
   about the interface another provides, its answer, a file they both change. An agent at work reads a message at its
   next step; the lead gets its messages with its next team call, and a wait ends for them. Each message shows above
   the box (`✉ frontend → backend: …`) and in the agent's conversation. A team sends 100 messages at most.
+- **The task board.** The lead puts the parts of the work on a board: each task has its title and details, its state
+  (todo, doing, done, blocked, failed), whom it is for, the tasks it waits for and the notes written on it. An agent
+  started on a task works on it: the task is doing while it works, then done with its report as a note, or failed, or
+  blocked when it was stopped. The agents see the board, write their notes on their own tasks, and add the tasks they
+  find. The board is kept with the conversation (`~/.codico/boards`), so it is there again when the conversation goes
+  on later (`codico --continue`), and goes with it to a copy (`/duplicate`, `/cd`). `/tasks` shows it.
 - **Ctrl+G** (or `/agents`) lists the agents: see what one does, its changes, tell it something, stop it, or bring its
   work in yourself. Above the box, a line for each agent at work says what it does; the side panel of the Standard and
   Advanced layouts has them too, with the files each changed.
