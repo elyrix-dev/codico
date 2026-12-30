@@ -425,6 +425,11 @@ export class Team {
         return this.board.all.filter(task => task.role && (task.status === 'todo' || task.status === 'doing') && will(task.id)).map(task => task.id);
     }
 
+    /** Until no agent works and no task that runs by itself is left to start (a pipeline's end), or the signal comes. */
+    async idle(signal?: AbortSignal): Promise<void> {
+        await this.until(() => !this.scheduling && !this.busy.some(agent => !agent.helper) && !this.pending().length, 7 * 24 * 3600, signal);
+    }
+
     /** Tasks that run by themselves and cannot start, and why: what they wait for failed, is blocked, or waits for the lead. */
     private stuck(): string[] {
         const pending = new Set(this.pending());
