@@ -31,8 +31,8 @@ export interface RequestMark { label: string; typed?: string; history?: number; 
 /** Keep the initiating request when cutting a long turn. Never resume
  * inside a native or text tool exchange, including in older saved files.
  * `place` gives the new position of a message (undefined: it was cut). */
-function sessionTail(history: ChatMessage[]): { history: ChatMessage[]; place: (index: number) => number | undefined } {
-    let start = Math.max(0, history.length - MAX_MESSAGES);
+function sessionTail(history: ChatMessage[], most = MAX_MESSAGES): { history: ChatMessage[]; place: (index: number) => number | undefined } {
+    let start = Math.max(0, history.length - most);
     let request: number | undefined;
     if (start > 0 && !isUserRequest(history[start])) {
         for (let i = start - 1; i >= 0; i--) {
@@ -49,6 +49,17 @@ function sessionTail(history: ChatMessage[]): { history: ChatMessage[]; place: (
     const kept = request !== undefined && (!tail.length || tail[0].role === 'assistant') ? request : undefined;
     if (kept !== undefined) { tail.unshift(history[kept]); }
     return { history: tail, place: index => index === kept ? 0 : index >= start ? index - start + (kept !== undefined ? 1 : 0) : undefined };
+}
+
+/** A model's history as it is kept: its latest `most` messages, starting with a request, never inside a step. */
+export function keptHistory(history: ChatMessage[], most = MAX_MESSAGES): ChatMessage[] { return sessionTail(history, most).history; }
+
+/** A history read from a file, when each of its messages is one. */
+export function validHistory(value: unknown): ChatMessage[] | undefined {
+    if (!Array.isArray(value) || value.length > MAX_MESSAGES) { return undefined; }
+    const valid = value.every(message => !!message && typeof message === 'object' && ['system', 'user', 'assistant', 'tool'].includes((message as ChatMessage).role)
+        && (typeof (message as ChatMessage).content === 'string' || Array.isArray((message as ChatMessage).content)));
+    return valid ? value as ChatMessage[] : undefined;
 }
 
 /** The part of a conversation that is kept, with its requests where they are in it now. */
@@ -124,7 +135,7 @@ export type TimelineEntry =
 const MAX_TIMELINE = 600;
 
 /** Saved parts read from a file: only what they may hold. */
-function validTimeline(value: unknown): TimelineEntry[] | undefined {
+export function validTimeline(value: unknown): TimelineEntry[] | undefined {
     if (!Array.isArray(value)) { return undefined; }
     const text = (item: unknown, max: number): string => typeof item === 'string' ? item.slice(0, max) : '';
     const time = (item: unknown): number => typeof item === 'number' && Number.isFinite(item) && item >= 0 ? item : 0;

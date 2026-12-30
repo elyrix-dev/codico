@@ -97,7 +97,7 @@ test('no more at once than allowed, and a task that waits for one that failed st
   assert.deepEqual(started.slice(-2), ['flaky', 'user']);
 });
 
-test('only the lead says what runs by itself; a role is one of the roles; and nothing starts once the team has ended', async t => {
+test('only the lead says what runs by itself; a role is one of the roles; an ended team starts nothing more, and the next one starts afresh', async t => {
   const seen = {};
   const { team, started } = makeTeam(t, {
     async helper({ agent }) {
@@ -114,10 +114,16 @@ test('only the lead says what runs by itself; a role is one of the roles; and no
   assert.match(await lead(team, { action: 'task', title: 'X', roleName: 'architect' }), /ERROR: a role is one of developer, tester, writer, explorer, reviewer\./);
   assert.match(await lead(team, { action: 'task', id: 't1', from: 't9' }), /ERROR: no task "t9" to wait for/);
 
+  // A task that waits when the team ends never starts: the board it kept went with it
+  await lead(team, { action: 'task', title: 'Later', role: 'explorer', worker: 'late', after: ['t1'] });
   await team.close();
-  await lead(team, { action: 'task', title: 'Too late', role: 'explorer', worker: 'late' });
   await pause(50);
   assert.ok(!started.includes('late'), 'the team has ended');
+  // The program's next team (the chat's next conversation) has tasks run by themselves again
+  assert.match(await lead(team, { action: 'tasks' }), /The task board is empty\./);
+  assert.match(await lead(team, { action: 'task', title: 'Next', role: 'explorer', worker: 'next' }), /It has started by itself: next works on it\./);
+  await lead(team, { action: 'wait' });
+  assert.ok(started.includes('next'));
 });
 
 test('a task that runs from another\'s work starts from that agent\'s copy: the tester has the developer\'s change', { skip: !hasGit && 'git is not installed' }, async t => {

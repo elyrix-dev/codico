@@ -12,6 +12,7 @@ import { commitTaskWork, git, repositoryRoot, withinRepository } from '../backgr
 import type { FileStat } from '../checkpointGit';
 import { describe as describeRepositories, linkedBody } from '../crossRepo';
 import type { NativeToolDefinition } from '../nativeTools';
+import type { ChatMessage } from '../openRouterClient';
 import { dependencyOrder, nameRepositories } from '../repositories';
 import { parseJsonc } from './debugger';
 import { cleanWorkerName, MAX_PATCH_CHARS, TeamTool } from '../teamTools';
@@ -19,7 +20,9 @@ import type { StandaloneAgent, StandaloneEvent } from './agent';
 import type { Checkpoints } from './checkpoints';
 import type { RepositoryGitHub } from './github';
 import { ProjectCopy } from './projectCopy';
+import { keptHistory } from './sessions';
 import { isTaskStatus, TaskBoard, TaskStatus } from './taskBoard';
+import { SavedAgent, SavedTeam, sweepTeams, teamKept, TeamStore } from './teamStore';
 
 /** A git repository the team works in: the project's own, or another it goes with (an SDK, a frontend). */
 export interface Repository { name: string; root: string }
@@ -47,7 +50,7 @@ export async function teamRepositories(cwd: string, added: readonly string[] = [
     }
     return nameRepositories(roots);
 }
-import { Conversation, Recorder } from './tui/conversation';
+import { Conversation, Recorder, restoredBlocks, savedTimeline } from './tui/conversation';
 import { toolLabel } from './tui/renderer';
 
 export type AgentRole = 'developer' | 'tester' | 'writer' | 'explorer' | 'reviewer';
@@ -134,6 +137,13 @@ export interface TeamHost {
     board?(): TaskBoard | undefined;
     /** For the transcript: an agent started by itself on a task of the board, the tasks it waited for being done. */
     scheduled?(agent: Agent, task: { id: string; title: string }): void;
+    /**
+     * Where the team is kept with the lead's conversation, so that it goes on after the program ends or stops (keep,
+     * restore). None: it ends with the program.
+     */
+    store?(): TeamStore | undefined;
+    /** The lead is at work on a request: a team that stops meanwhile goes on with it when it comes back. */
+    leadBusy?(): boolean;
 }
 
 const WAIT_SECONDS = 600;
@@ -146,6 +156,11 @@ const COUNT_EVERY_MS = 1500;
 /** Messages between the agents of a team, the lead's included: agents that go on talking stop here. */
 const MAX_MESSAGES = 100;
 const MAX_MESSAGE = 4000;
+/** How long what changed waits before the team is written where it is kept: what changes meanwhile goes with it. */
+const SAVE_EVERY_MS = 2000;
+const AGENT_STATES: readonly AgentState[] = ['starting', 'working', 'waiting', 'done', 'failed', 'stopped'];
+/** What an agent that was at work is told when its team comes back. */
+const RESUME = (agent: Agent): string => `[Codico]\nCodico stopped while you were at work, and has started again. Go on with your task from where you were: what you did so far is above${agent.copy ? ', and your work so far is in your copy' : ''}. Do not do again what is done.`;
 
 /** "backend's", "docs'". */
 export const whose = (name: string): string => name.endsWith('s') ? `${name}'` : `${name}'s`;
@@ -281,10 +296,198 @@ export class Team {
     /** Work comes into the project one agent at a time. */
     private bringing: Promise<unknown> = Promise.resolve();
     private tidied = false;
+    /** Where this team is kept, once it has it (store). */
+    private claimed?: TeamStore;
+    private saveTimer?: NodeJS.Timeout;
+    /** The agents at work when the team was kept: written down as at work, they go on when it comes back. */
+    private readonly resting = new Set<Agent>();
+    /** The team is written as kept for later: no Codico has it, and the lead is at no request. */
+    private releasing = false;
+    /** The team is coming back: not written until all of it is (what is not back yet would be taken as gone). */
+    private restoring = false;
+    /** Grows each time the team ends or is kept: what was under way is not part of what comes after. */
+    private era = 0;
 
     constructor(private readonly host: TeamHost) { }
 
     get busy(): Agent[] { return this.agents.filter(isBusy); }
+
+    // ── Kept with the conversation ─────────────────────────────────────────────────────────────────────
+
+    /**
+     * Where this team is kept: the host's place for the conversation, once this team has it. Undefined without one, or
+     * while another Codico that still runs has the team of this conversation.
+     */
+    private store(): TeamStore | undefined {
+        const store = this.host.store?.();
+        if (!store) { return undefined; }
+        if (this.claimed !== store) {
+            if (store.heldBy() !== undefined) { return undefined; }
+            this.claimed = store;
+        }
+        return store;
+    }
+
+    /** Something of the team changed: it is shown, and written soon. */
+    private changed(): void { this.host.changed(); this.saveSoon(); }
+
+    /** The team is written within two seconds: what changes meanwhile goes with it. */
+    saveSoon(): void {
+        if (this.saveTimer || !this.host.store || !this.agents.length) { return; }
+        this.saveTimer = setTimeout(() => { this.saveTimer = undefined; this.saveNow(); }, SAVE_EVERY_MS);
+        this.saveTimer.unref?.();
+    }
+
+    /** The team written where it is kept, as it is now: who its agents are, and each that changed. False: it could not be. */
+    saveNow(): boolean {
+        clearTimeout(this.saveTimer);
+        this.saveTimer = undefined;
+        const members = this.agents.filter(agent => !agent.helper);
+        const store = members.length && !this.restoring ? this.store() : undefined;
+        if (!store) { return false; }
+        const stateOf = (agent: Agent): AgentState => this.resting.has(agent) ? 'working' : agent.state;
+        try {
+            for (const agent of members) {
+                const history = this.runners.get(agent)?.history ?? [];
+                const signature = [stateOf(agent), history.length, agent.talk.version, agent.steps, agent.merged, agent.changes.length, agent.report?.length ?? -1, agent.note ?? ''].join('|');
+                store.saveAgent(agent.id, signature, () => this.snapshot(agent, stateOf(agent), history));
+            }
+            store.saveTeam({ workspace: this.host.checkpoints.cwd, ...(this.releasing ? {} : { owner: process.pid }), leadBusy: !this.releasing && !!this.host.leadBusy?.(),
+                mail: this.mail, forLead: this.forLead }, members.map(agent => ({ id: agent.id, name: agent.name, role: agent.role, state: stateOf(agent) })));
+            return true;
+        } catch { return false; /* a full disk: the next change tries again */ }
+    }
+
+    /** An agent as it is written: what it was given and where it stands, its copy, what it said and did, its history. */
+    private snapshot(agent: Agent, state: AgentState, history: ChatMessage[]): SavedAgent {
+        return {
+            id: agent.id, name: agent.name, role: agent.role, task: agent.task, model: agent.model, state,
+            ...(agent.report !== undefined ? { report: agent.report } : {}), ...(agent.note ? { note: agent.note } : {}),
+            ...(agent.boardTask ? { boardTask: agent.boardTask } : {}), ...(agent.repo && agent.root ? { repo: agent.repo, root: agent.root } : {}),
+            merged: agent.merged, seconds: agentSeconds(agent), steps: agent.steps, failed: agent.failed, tokens: { ...agent.tokens }, costUsd: agent.costUsd,
+            changes: agent.changes, ...(agent.copy ? { copy: { folder: agent.copy.folder, ...agent.copy.origin } } : {}),
+            history: keptHistory(history), talk: savedTimeline(agent.talk.blocks),
+        };
+    }
+
+    /** Whose copy it is, should this program end without tidying up; and the team it is kept with, when it is. */
+    private mark(copy: ProjectCopy, name: string): void {
+        const team = this.store()?.folder;
+        fs.writeFileSync(copy.folder + '.json', JSON.stringify({ pid: process.pid, ...copy.origin, name, ...(team ? { team } : {}) }), { mode: 0o600 });
+    }
+
+    /**
+     * The team kept with its conversation, to go on later (the person quits, or goes to another conversation): the agents
+     * at work stop and are written down as at work, and their copies stay, with the work not brought in. Gives what there
+     * is to go on with, a phrase for each agent; undefined when there is nothing (no work under way, all of it brought
+     * in) or nowhere to keep it: then close() ends the team.
+     */
+    async keep(): Promise<string[] | undefined> {
+        const members = this.agents.filter(agent => !agent.helper);
+        if (!members.length || !this.store()) { return undefined; }
+        for (const agent of members) { if (agent.copy && !isBusy(agent)) { await this.count(agent); } }
+        const unmerged = (agent: Agent): boolean => !!agent.copy && !agent.merged && agent.changes.length > 0;
+        const going = members.filter(isBusy);
+        if (!going.length && !members.some(unmerged) && !this.pending().length) { return undefined; }
+        const said = members.filter(agent => isBusy(agent) || unmerged(agent))
+            .map(agent => isBusy(agent) ? `${agent.name} was at work` : `${whose(agent.name)} work is not brought in yet`);
+        // Nothing starts by itself, and the tasks of those at work stay as they are
+        this.closed = true;
+        this.era++;
+        for (const agent of going) { this.resting.add(agent); }
+        this.stopAll();
+        await this.until(() => !this.busy.length, 10);
+        await this.dropIntegration();
+        this.releasing = true;
+        let saved: boolean;
+        try { saved = this.saveNow(); } finally { this.releasing = false; }
+        if (!saved) {
+            // It cannot be written: the team ends instead, and what was not brought in is kept as a patch
+            this.resting.clear();
+            this.closed = false;
+            return undefined;
+        }
+        // The copies stay for the team to come back to
+        this.release();
+        return said;
+    }
+
+    /** The team as this program has it, let go: its agents, their runtimes, what they sent. */
+    private release(): void {
+        for (const agent of this.agents) { clearTimeout(this.counted.get(agent)?.timer); }
+        clearTimeout(this.saveTimer);
+        this.saveTimer = undefined;
+        this.agents.length = 0;
+        this.forLead.length = 0;
+        this.mail = 0;
+        for (const map of [this.runners, this.stops, this.recorders, this.counted]) { map.clear(); }
+        this.resting.clear();
+        this.claimed = undefined;
+        // The board it kept while it lasted (none was kept with a conversation) goes with it
+        this.ownBoard = undefined;
+        this.closed = false;
+        this.host.changed();
+    }
+
+    /**
+     * The team kept with this conversation, back (the program started again, or the conversation goes on): each agent
+     * with its copy of the project, what it said and did, and its history. Those that were at work go on from where they
+     * were; the others are as they were, their work there to bring in. Gives a line for each, and how many go on.
+     */
+    async restore(saved: SavedTeam): Promise<{ lines: string[]; resumed: number }> {
+        if (this.agents.some(agent => !agent.helper)) { throw new Error('this conversation has a team already'); }
+        const store = this.host.store?.();
+        if (!store) { throw new Error('the team cannot be kept here'); }
+        this.claimed = store;
+        this.mail = saved.mail;
+        this.forLead.push(...saved.forLead.map(sent => ({ from: sent.from, role: isAgentRole(sent.role) ? sent.role : 'developer' as AgentRole, text: sent.text })));
+        const lines: string[] = [];
+        const going: Agent[] = [];
+        this.restoring = true;
+        try { for (const kept of saved.agents) {
+            const role: AgentRole = isAgentRole(kept.role) ? kept.role : 'developer';
+            const wasBusy = kept.state === 'starting' || kept.state === 'working' || kept.state === 'waiting';
+            const state: AgentState = wasBusy ? 'starting' : AGENT_STATES.includes(kept.state as AgentState) ? kept.state as AgentState : 'stopped';
+            const agent: Agent = { id: kept.id, name: kept.name, role, task: kept.task, model: kept.model, state, activity: '', seconds: kept.seconds,
+                steps: kept.steps, failed: kept.failed, tokens: { ...kept.tokens }, costUsd: kept.costUsd, talk: new Conversation(), changes: kept.changes, merged: kept.merged,
+                ...(kept.report !== undefined ? { report: kept.report } : {}), ...(kept.note ? { note: kept.note } : {}),
+                ...(kept.boardTask ? { boardTask: kept.boardTask } : {}), ...(kept.repo && kept.root ? { repo: kept.repo, root: kept.root } : {}) };
+            const checkpoints = agent.root ? this.host.checkpointsFor?.(agent.root) : this.host.checkpoints;
+            let folder = checkpoints?.cwd ?? agent.root ?? this.host.checkpoints.cwd;
+            if (AGENT_ROLES[role].writes) {
+                const copy = kept.copy ? await ProjectCopy.reopen(kept.copy.folder, { ...kept.copy,
+                    now: checkpoints && samePath(checkpoints.store, kept.copy.store) ? () => checkpoints.now() : undefined }) : undefined;
+                if (!copy) {
+                    // Its copy was removed meanwhile, and its work with it: the task it had is for another agent
+                    if (agent.boardTask && (wasBusy || this.board.find(agent.boardTask)?.status === 'doing')) { this.blockTask(agent.boardTask, `${whose(agent.name)} copy of the project is gone, and its work with it.`); }
+                    lines.push(`${agent.name} (${role}): its copy of the project is gone, and its work with it`);
+                    continue;
+                }
+                agent.copy = copy;
+                folder = copy.folder;
+                this.mark(copy, agent.name);
+            }
+            for (const block of restoredBlocks(kept.talk)) { agent.talk.add(block); }
+            this.agents.push(agent);
+            this.recorders.set(agent, new Recorder(agent.talk));
+            const runner = this.host.runner(agent, folder, event => this.event(agent, event));
+            runner.history?.push(...kept.history);
+            this.runners.set(agent, runner);
+            if (wasBusy) { going.push(agent); }
+            const unmerged = !!agent.copy && !agent.merged && agent.changes.length > 0;
+            lines.push(`${agent.name} (${role}) ${wasBusy ? 'goes on where it stopped' : agent.state === 'done' ? `has finished${unmerged ? ': its work is not brought in yet' : ''}`
+                : agent.state === 'failed' ? `failed${agent.note ? `: ${agent.note}` : ''}` : `was stopped${unmerged ? ': its work is not brought in yet' : ''}`}`);
+        } } finally { this.restoring = false; }
+        this.saveNow();
+        for (const agent of going) {
+            agent.talk.add({ kind: 'note', text: 'Codico started again: it goes on from where it was.', at: Date.now() });
+            // One that had not begun yet begins
+            void this.work(agent, this.runners.get(agent)!.history?.length ? RESUME(agent) : this.brief(agent));
+        }
+        this.schedule();
+        this.host.changed();
+        return { lines, resumed: going.length };
+    }
 
     find(name: string | undefined): Agent | undefined {
         const wanted = cleanWorkerName(name);
@@ -380,6 +583,8 @@ export class Team {
         if (this.closed) { return; }
         if (this.scheduling) { this.scheduleAgain = true; return; }
         this.scheduling = true;
+        // A team that ends or is kept meanwhile starts nothing more
+        const era = this.era;
         void (async () => {
             try {
                 do {
@@ -387,14 +592,16 @@ export class Team {
                     for (;;) {
                         const room = this.host.most() - this.busy.filter(agent => !agent.helper).length;
                         const next = this.ready()[0];
-                        if (!next || room <= 0 || this.closed) { break; }
+                        if (!next || room <= 0 || this.closed || this.era !== era) { break; }
                         try { await this.startScheduled(next); }
-                        catch (error) { this.blockTask(next.id, `It could not start: ${(error as Error).message}`); }
+                        catch (error) { if (this.era === era) { this.blockTask(next.id, `It could not start: ${(error as Error).message}`); } }
                     }
-                } while (this.scheduleAgain && !this.closed);
+                } while (this.scheduleAgain && !this.closed && this.era === era);
             } finally {
                 this.scheduling = false;
                 this.wake();
+                // Asked meanwhile for the team that came after (kept, then back)
+                if (this.scheduleAgain && !this.closed) { this.scheduleAgain = false; this.schedule(); }
             }
         })();
     }
@@ -474,6 +681,7 @@ export class Team {
     private leadMail(): string {
         if (!this.forLead.length) { return ''; }
         const mail = this.forLead.splice(0).map(sent => `- ${sent.from} (${sent.role}): ${sent.text}`).join('\n');
+        this.saveSoon();
         return `\n\nMessages from your agents (answer with message):\n${mail}`;
     }
 
@@ -524,6 +732,7 @@ export class Team {
             this.mail++;
             this.forLead.push({ from: from.name, role: from.role, text: said });
             this.host.told?.(from, 'lead', said);
+            this.saveSoon();
             // A wait of the lead ends, so that it reads it
             this.wake();
             return 'Sent to the lead. Go on with your task: an answer comes to you as a message.';
@@ -779,6 +988,7 @@ export class Team {
             agent.changes = [];
             this.host.brought(result.files, agent.root);
             this.host.changed();
+            this.saveNow();
             return result;
         });
         this.bringing = work.catch(() => undefined);
@@ -796,10 +1006,15 @@ export class Team {
     stop(agent: Agent): void { this.stops.get(agent)?.abort(); }
     stopAll(): void { for (const agent of this.busy) { this.stop(agent); } }
 
-    /** End the team: what was not brought in is kept as a patch file. Gives what there is to say about it. */
+    /**
+     * End the team: what was not brought in is kept as a patch file, and the team is no longer kept with its
+     * conversation. Gives what there is to say about it. The program's next team starts afresh.
+     */
     async close(): Promise<{ agent: Agent; patch: string }[]> {
-        // No task starts by itself any more: the team ends
+        // No task starts by itself any more, and what was under way is not part of what comes after
         this.closed = true;
+        this.era++;
+        this.resting.clear();
         this.stopAll();
         await this.until(() => !this.busy.length, 10);
         await this.dropIntegration();
@@ -807,18 +1022,18 @@ export class Team {
         await Promise.all(this.agents.map(async agent => {
             clearTimeout(this.counted.get(agent)?.timer);
             if (!agent.copy) { return; }
-            const patch = await this.keep(agent.copy, agent.name).catch(() => undefined);
+            const patch = await this.keepPatch(agent.copy, agent.name).catch(() => undefined);
             if (patch) { kept.push({ agent, patch }); }
             await agent.copy.remove().catch(() => undefined);
             fs.rmSync(agent.copy.folder + '.json', { force: true });
         }));
-        this.agents.length = 0;
-        for (const map of [this.runners, this.stops, this.recorders, this.counted]) { map.clear(); }
-        this.host.changed();
+        const store = this.claimed;
+        this.release();
+        try { store?.remove(); } catch { /* in use: it is let go in two weeks */ }
         return kept;
     }
 
-    private async keep(copy: ProjectCopy, name: string): Promise<string | undefined> {
+    private async keepPatch(copy: ProjectCopy, name: string): Promise<string | undefined> {
         const { patch, files } = await copy.changes();
         if (!files.length) { return undefined; }
         const file = path.join(this.host.folder, `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-${name}.patch`);
@@ -836,6 +1051,7 @@ export class Team {
         if (repo && !this.host.checkpointsFor) { throw new Error('this team works in the project\'s repository only.'); }
         // Another repository: its copies come from its own checkpoint store, and its work goes back there.
         const checkpoints = repo ? this.host.checkpointsFor!(repo.root) : this.host.checkpoints;
+        const era = this.era;
         const agent = this.add(role, wanted, task);
         if (repo) { agent.repo = repo.name; agent.root = repo.root; }
         if (boardTask) { agent.boardTask = boardTask; }
@@ -844,20 +1060,28 @@ export class Team {
         if (AGENT_ROLES[role].writes) {
             await this.tidy();
             const copy = await ProjectCopy.create(checkpoints, path.join(this.host.folder, `${name}-${agent.id}`), from?.copy);
-            if ('error' in copy) { this.agents.splice(this.agents.indexOf(agent), 1); this.host.changed(); throw new Error(copy.error); }
+            if ('error' in copy) { this.drop(agent); throw new Error(copy.error); }
+            // The team ended or was kept while the copy was made: this agent is not part of what comes after
+            if (this.era !== era) { await copy.remove().catch(() => undefined); this.drop(agent); throw new Error('the team has ended'); }
             agent.copy = copy;
             folder = copy.folder;
-            // Whose copy it is, should this program end without tidying up.
-            fs.writeFileSync(folder + '.json', JSON.stringify({ pid: process.pid, cwd: checkpoints.cwd, store: checkpoints.store, name }), { mode: 0o600 });
+            this.mark(copy, name);
         }
         this.runners.set(agent, this.host.runner(agent, folder, event => this.event(agent, event)));
         this.host.say(agent, 'started');
         agent.talk.add({ kind: 'you', text: task });
-        const place = agent.copy ? `You work in a copy of ${repo ? `the ${repo.name} repository` : 'the project'} of your own, as it was when you started: change files freely, they are checked before they go into it. Installed packages are linked from it, so do not install, update or remove any; if one is missing, say so in your report. `
-            + 'Files that hold secrets, such as .env, are not in the copy. git shows your own changes; there is no history and nowhere to push. ' : '';
-        const onBoard = boardTask ? `Your task is ${boardTask} on the team's task board: write on it what the others need to know (team task, id ${boardTask}, note). ` : '';
-        void this.work(agent, `[Agent: ${role}] ${AGENT_ROLES[role].brief}\nYou are "${name}", one of several agents that work for a lead at the same time, on other parts. ${place}${onBoard}Use no fixed ports. Keep to the task.\n\n${task}`);
+        void this.work(agent, this.brief(agent));
+        // At work: written now, should the program stop
+        this.saveNow();
         return agent;
+    }
+
+    /** What an agent is told when it starts: its role, where it works, its task. */
+    private brief(agent: Agent): string {
+        const place = agent.copy ? `You work in a copy of ${agent.repo ? `the ${agent.repo} repository` : 'the project'} of your own, as it was when you started: change files freely, they are checked before they go into it. Installed packages are linked from it, so do not install, update or remove any; if one is missing, say so in your report. `
+            + 'Files that hold secrets, such as .env, are not in the copy. git shows your own changes; there is no history and nowhere to push. ' : '';
+        const onBoard = agent.boardTask ? `Your task is ${agent.boardTask} on the team's task board: write on it what the others need to know (team task, id ${agent.boardTask}, note). ` : '';
+        return `[Agent: ${agent.role}] ${AGENT_ROLES[agent.role].brief}\nYou are "${agent.name}", one of several agents that work for a lead at the same time, on other parts. ${place}${onBoard}Use no fixed ports. Keep to the task.\n\n${agent.task}`;
     }
 
     private add(role: AgentRole, wanted: string | undefined, task: string): Agent {
@@ -870,6 +1094,14 @@ export class Team {
         this.recorders.set(agent, new Recorder(agent.talk));
         this.host.changed();
         return agent;
+    }
+
+    /** An agent that could not start, taken out again. */
+    private drop(agent: Agent): void {
+        const at = this.agents.indexOf(agent);
+        if (at >= 0) { this.agents.splice(at, 1); }
+        this.recorders.delete(agent);
+        this.host.changed();
     }
 
     /** A read-only helper of the delegate tool, shown like the others while the lead waits for it. */
@@ -890,11 +1122,12 @@ export class Team {
     }
 
     private async work(agent: Agent, text: string): Promise<void> {
+        const era = this.era;
         const stop = new AbortController();
         this.stops.set(agent, stop);
         Object.assign(agent, { state: 'working', activity: 'thinking', since: Date.now(), note: undefined });
         this.followBoard(agent);
-        this.host.changed();
+        this.changed();
         const runner = this.runners.get(agent)!;
         const child = { subject: agent.role, name: agent.name, model: agent.model, callId: agent.id };
         try {
@@ -921,9 +1154,13 @@ export class Team {
         agent.seconds = agentSeconds(agent);
         agent.since = undefined;
         agent.activity = '';
+        // Stopped because the team is kept for later (its task stays as it is), or of a team that has ended since
+        if (this.resting.has(agent) || this.era !== era) { this.host.changed(); this.wake(); return; }
         this.followBoard(agent);
         this.host.say(agent, 'ended');
         this.host.changed();
+        // Its end written now, should the program stop
+        this.saveNow();
         this.wake();
         // Its task done, failed or stopped: the tasks that waited for it start, or are blocked
         this.schedule();
@@ -960,16 +1197,16 @@ export class Team {
             agent.tokens.out += e.completionTokens ?? 0;
             agent.costUsd += e.costUsd ?? 0;
         }
-        this.host.changed();
+        this.changed();
     }
 
     /** The agent waits for the person's answer while `ask` runs. */
     async asking<T>(agent: Agent, ask: () => Promise<T>): Promise<T> {
         const { activity } = agent;
         Object.assign(agent, { state: 'waiting', activity: 'needs your approval' });
-        this.host.changed();
+        this.changed();
         try { return await ask(); }
-        finally { if (agent.state === 'waiting') { Object.assign(agent, { state: 'working', activity }); } this.host.changed(); }
+        finally { if (agent.state === 'waiting') { Object.assign(agent, { state: 'working', activity }); } this.changed(); }
     }
 
     private countSoon(agent: Agent): void {
@@ -981,7 +1218,7 @@ export class Team {
     }
     private async count(agent: Agent): Promise<void> {
         const changes = await agent.copy?.changes().catch(() => undefined);
-        if (changes) { agent.changes = changes.files; this.host.changed(); }
+        if (changes) { agent.changes = changes.files; this.changed(); }
     }
 
     private wake(): void { for (const look of [...this.waiting]) { look(); } }
@@ -997,7 +1234,11 @@ export class Team {
         });
     }
 
-    /** Copies left by a Codico that ended without tidying up: their work is kept as a patch, the copies go. */
+    /**
+     * Copies left by a Codico that ended without tidying up: their work is kept as a patch, the copies go. Those of a team
+     * kept with its conversation stay, for it to come back to, unless nobody went on with it for two weeks; then the files
+     * of such teams go too.
+     */
     private async tidy(): Promise<void> {
         if (this.tidied) { return; }
         this.tidied = true;
@@ -1006,13 +1247,16 @@ export class Team {
         for (const name of names) {
             const file = path.join(this.host.folder, name);
             try {
-                const left = JSON.parse(fs.readFileSync(file, 'utf8')) as { pid: number; cwd: string; store: string; name: string };
+                const left = JSON.parse(fs.readFileSync(file, 'utf8')) as { pid: number; cwd: string; store: string; name: string; team?: unknown };
                 if (alive(left.pid)) { continue; }
-                const copy = await ProjectCopy.reopen(file.slice(0, -5), left);
-                if (copy) { await this.keep(copy, left.name).catch(() => undefined); await copy.remove(); }
+                if (typeof left.team === 'string' && teamKept(left.team)) { continue; }
+                const copy = await ProjectCopy.reopen(file.slice(0, -5), { cwd: left.cwd, store: left.store });
+                if (copy) { await this.keepPatch(copy, left.name).catch(() => undefined); await copy.remove(); }
                 fs.rmSync(file, { force: true });
             } catch { /* not one of ours, or in use: the next time */ }
         }
+        const home = this.host.store?.()?.home;
+        if (home) { try { sweepTeams(home); } catch { /* the next time */ } }
     }
 }
 

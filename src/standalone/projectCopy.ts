@@ -57,15 +57,21 @@ export class ProjectCopy {
         return copy;
     }
 
-    /** The copy another Codico left behind, to save its work and remove it; undefined when it is gone. */
-    static async reopen(folder: string, of: { cwd: string; store: string }): Promise<ProjectCopy | undefined> {
+    /**
+     * A copy made before, as it is: another Codico's that it left behind, to save its work and remove it; or one of a
+     * team that comes back, to go on with (`now`: the project as it is now, for it to catch up). Undefined when it is gone.
+     */
+    static async reopen(folder: string, of: { cwd: string; store: string; now?: Checkpoints['now'] }): Promise<ProjectCopy | undefined> {
         if (!fs.existsSync(folder) || !fs.existsSync(of.store)) { return undefined; }
-        const copy = new ProjectCopy(folder, { ...of, now: async () => undefined }, '');
+        const copy = new ProjectCopy(folder, { cwd: of.cwd, store: of.store, now: of.now ?? (async () => undefined) }, '');
         const base = await copy.inCopy(['rev-parse', '--verify', copy.ref]);
         if (!base.ok) { return undefined; }
         copy.base = base.stdout.trim();
         return copy;
     }
+
+    /** The project it is a copy of, and the checkpoint store it lives in. */
+    get origin(): { cwd: string; store: string } { return { cwd: this.project, store: this.store }; }
 
     /**
      * The copy's git work, one piece at a time. Two at once would each stage the copy: one finds the index locked,

@@ -465,8 +465,20 @@ agent has a role: **developer**, **tester**, **writer**, **explorer** (reads and
 - **Ctrl+G** (or `/agents`) lists the agents: see what one does, its changes, tell it something, stop it, or bring its
   work in yourself. Above the box, a line for each agent at work says what it does; the side panel of the Standard and
   Advanced layouts has them too, with the files each changed.
-- Work that was not brought in when the conversation ends is kept as a patch in `~/.codico/agents`, and Codico says
-  where (`git apply` brings it in).
+- **The team is kept with its conversation.** When the chat ends (`/exit`, or `/new`, `/resume`, `/cd`, `/duplicate`)
+  while agents work, or with work not brought in, the team does not end: the agents at work stop, and the team is
+  written down with the conversation (`~/.codico/teams`): each agent's task and state, its copy of the project with the
+  work in it, what it said and did, the model's history, and the messages the lead has not read. Codico says so
+  (`↓ The team of this conversation is kept · backend was at work · codico --continue brings it back`). When the
+  conversation goes on (`codico --continue`, `/resume`), the team is back (`↻ The team of this conversation is back`):
+  the agents that were at work go on from where they stopped, in their copies; the others are as they were, their work
+  there to bring in.
+- The team is also written as it works (an agent when it starts and ends, the rest within two seconds), so it survives
+  Codico being killed, the terminal closed or the computer restarting: `codico --continue` brings it back, and a lead
+  that was at work on a request goes on with it. A team that another Codico still runs is left to it.
+- A team nobody goes on with for two weeks is let go: the work in its copies is kept as a patch in `~/.codico/agents`
+  (`git apply` brings it in). A one-shot run (`codico agent --team`) ends its team when it ends, and keeps the work
+  not brought in as a patch the same way.
 
 `codico config set maxAgents 6` lets up to 6 work at once (4 by default; 8 at most). With
 `codico config set team auto`, Codico may start agents without `/team` when a task has parts that can be done at the
@@ -537,9 +549,10 @@ codico pipeline run feature --input feature="dark mode" --json   # JSONL, ending
   and folder. They show themselves to the daemon, so this part needs it to run (`codico daemon start`).
 - **Questions**: what background jobs wait for you to answer.
 - **Jobs**: the background jobs of the last week, their state and their last answer.
+- **Teams**: the teams kept with their conversations, to go on later, and those at work in a chat.
 - **Task boards**: the boards of recent conversations, with their project and how many tasks are in each state.
 
-Tab selects a row and Enter opens it (a job's last answer, a board's tasks). On the row selected, `i` asks an agent to
+Tab selects a row and Enter opens it (a job's last answer, a team's agents and how to bring it back, a board's tasks). On the row selected, `i` asks an agent to
 stop its turn, `c` stops a job, and `y` or `n` answers a question (one that changed since it was shown is not answered
 blindly). `/` searches, `q` closes. `codico dashboard --once` prints it as text, and `--json` gives it as data.
 
@@ -696,7 +709,8 @@ codico --resume <id>            # continue one; codico -c continues the latest
 An id can be shortened to its first characters. Starring or renaming a conversation does not make it the latest.
 
 Continuing a conversation shows the latest part of it again, and `/rewind`, `/undo` and `/diff` know what it did before
-(the files for a week, as long as checkpoints are kept).
+(the files for a week, as long as checkpoints are kept). Its task board is there again, and so is its team, when one
+was kept (see [Agents that work at the same time](#agents-that-work-at-the-same-time)).
 
 ### Another folder
 
