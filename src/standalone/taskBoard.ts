@@ -45,7 +45,8 @@ export interface BoardTask {
 /** What a scheduled task is run with: the role of its agent, its repository, the task whose work it starts from. */
 export interface RunFields { role?: string; repo?: string; from?: string }
 
-interface BoardFile { version: 1; tasks: BoardTask[]; next: number; updated: string }
+/** `workspace`: the project of the conversation it is kept with (the dashboard says it). */
+interface BoardFile { version: 1; tasks: BoardTask[]; next: number; updated: string; workspace?: string }
 
 const MAX_TASKS = 200;
 const MAX_TITLE = 200;
@@ -65,13 +66,18 @@ export class TaskBoard {
     private tasks: BoardTask[] = [];
     private next = 1;
 
+    /** The project of the conversation it is kept with, when said. */
+    workspace?: string;
+
     /** `file`: where it is kept (none: for this program only). What is there already is read. */
-    constructor(readonly file?: string) {
+    constructor(readonly file?: string, about: { workspace?: string } = {}) {
+        this.workspace = about.workspace;
         if (!file) { return; }
         try {
             const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<BoardFile>;
             this.tasks = Array.isArray(saved.tasks) ? saved.tasks.filter(validTask).slice(0, MAX_TASKS) : [];
             this.next = Math.max(Number(saved.next) || 1, ...this.tasks.map(task => Number(task.id.slice(1)) + 1));
+            this.workspace ??= typeof saved.workspace === 'string' ? saved.workspace : undefined;
         } catch { /* a new board */ }
     }
 
@@ -167,7 +173,7 @@ export class TaskBoard {
     private save(): void {
         if (!this.file) { return; }
         fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-        const saved: BoardFile = { version: 1, tasks: this.tasks, next: this.next, updated: new Date().toISOString() };
+        const saved: BoardFile = { version: 1, tasks: this.tasks, next: this.next, updated: new Date().toISOString(), ...(this.workspace ? { workspace: this.workspace } : {}) };
         const part = `${this.file}.${randomUUID().slice(0, 8)}.part`;
         fs.writeFileSync(part, JSON.stringify(saved, null, 1), { mode: 0o600 });
         fs.renameSync(part, this.file);
