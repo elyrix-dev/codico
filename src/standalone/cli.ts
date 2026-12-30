@@ -19,6 +19,7 @@ import { getNativeToolDefinitions } from '../nativeTools';
 import { RequestMark, SavedSession, SessionStore, carryConversation, recentFolders, restoredMarks } from './sessions';
 import { isSystemFolder, namedFolder, sameFolder, typedFolder } from './folders';
 import { TaskBoard, boardFile, copyBoard } from './taskBoard';
+import { TeamStore } from './teamStore';
 import { PIPELINE_HELP, Pipeline, PipelineResult, describePipeline, listPipelines, loadPipeline, parseInputPairs, pipelineInputs, pipelineSummary, runPipeline } from './pipelines';
 import type { ChatCommandTool } from '../toolParser';
 import { ProjectContext } from './projectContext';
@@ -1726,8 +1727,17 @@ export async function main(argv:string[]):Promise<number> {
             if(boardOf?.id!==session.id){boardOf={id:session.id,board:new TaskBoard(boardFile(session.id),{workspace:opts.cwd})};}
             return boardOf.board;
         };
+        /** Where the team of this conversation is kept, so that it goes on after Codico ends or stops (none without a saved conversation). */
+        let teamKeptIn:TeamStore|undefined;
+        const conversationTeam=():TeamStore|undefined=>{
+            if(!session||!store){return undefined;}
+            if(teamKeptIn?.conversation!==session.id){teamKeptIn=new TeamStore(session.id,codicoHome());}
+            return teamKeptIn;
+        };
         const team:Team=new Team({
             board:conversationBoard,
+            store:conversationTeam,
+            leadBusy:()=>!!running,
             lifecycle,
             checkpoints,folder:path.join(codicoHome(),'agents'),
             most:()=>config.maxAgents??4,
@@ -1813,11 +1823,22 @@ export async function main(argv:string[]):Promise<number> {
         });
         /** The chat's agent leads the others: in /team, after it, and always with codico config set team auto. */
         const leading=():boolean=>opts.permissions!=='read'&&(teaming||team.agents.some(member=>!member.helper)||config.team==='auto');
-        /** End the team of this conversation: work not brought in is kept as a patch. */
-        const endTeam=async():Promise<void>=>{
+        /**
+         * End the team of this conversation. In the chat, one with work under way or not brought in is kept with the
+         * conversation, and goes on when it does (codico --continue, /resume). Otherwise, and in a one-shot run, it ends:
+         * work not brought in is kept as a patch.
+         */
+        const endTeam=async(back=session?`/resume ${session.id.slice(0,8)} brings it back`:''):Promise<void>=>{
             if(!team.agents.length){return;}
+            const kept=interactive?await team.keep():undefined;
+            if(kept){
+                warn(`  ${pe.accent('↓')} ${pe.bold('The team of this conversation is kept')}${pe.gray(` · ${kept.join(' · ')}${back?` · ${back}`:''}`)}`);
+                return;
+            }
             for(const {agent:member,patch} of await team.close()){warn(pe.yellow(`  ${whose(member.name)} work was not brought in. It is kept in ${tildify(patch)}`)+pe.gray(` · git apply "${patch}" brings it in`));}
         };
+        // Closed with the terminal, or stopped: the team as it is now is written, to come back with the conversation
+        process.once('exit',()=>{team.saveNow();});
 
         /** A plan is being written: the plan model, if one is set, does it. */
         let planning=opts.mode==='agent'&&opts.plan;
@@ -1875,7 +1896,10 @@ export async function main(argv:string[]):Promise<number> {
                 extraInstructions:opts.system,compaction:opts.compaction,canAsk:interactive,chatCommand:interactive?chatCommand:undefined,movedFrom:session?.movedFrom,
                 commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,
-                team:leading()?{definition:TEAM_DEFINITION,prompt:leadPrompt(config.maxAgents??4)+(teamReposSection?`\n\n${teamReposSection}`:'')+(team.board.all.length?`\n\nThe task board of this conversation has ${team.board.summary()}: team tasks shows it.`:''),run:(tool,signal)=>team.run(tool,signal),unfinished:()=>team.unfinished(),nudge:()=>team.nudge()}:undefined,
+                team:leading()?{definition:TEAM_DEFINITION,prompt:leadPrompt(config.maxAgents??4)+(teamReposSection?`\n\n${teamReposSection}`:'')+(team.board.all.length?`\n\nThe task board of this conversation has ${team.board.summary()}: team tasks shows it.`:'')
+                    +(team.agents.some(member=>!member.helper)?'\n\nYour team has agents already: team agents shows them, and wait gives their reports.':''),
+                    // The conversation is written before each call: should Codico stop while the team works, it knows its team when it comes back
+                    run:(tool,signal)=>{persist();return team.run(tool,signal);},unfinished:()=>team.unfinished(),nudge:()=>team.nudge()}:undefined,
                 onHelper:task=>team.helper(task),
                 summaryModel:config.summaryModel,onModelFailure:modelFailure,
             });
@@ -2047,6 +2071,8 @@ export async function main(argv:string[]):Promise<number> {
                     else{queuedInputs.push(text);}
                 }
                 persist();
+                // The lead is at no request any more: its team, should Codico stop, comes back without going on with one
+                team.saveSoon();
                 if(commandTimer){clearTimeout(commandTimer);commandTimer=undefined;}
                 recorder.close();
                 // The task list belongs to this request: the box stops showing it.
@@ -2121,6 +2147,29 @@ export async function main(argv:string[]):Promise<number> {
         if(resumed&&session){adoptMarks(session);}
 
         /**
+         * The team kept with the conversation that goes on, back: its agents that were at work go on from where they were.
+         * One another Codico still runs is left to it. A lead that was at work on a request when Codico stopped goes on with it.
+         */
+        const bringBackTeam=async():Promise<void>=>{
+            const kept=conversationTeam();
+            const saved=kept?.load();
+            if(!kept||!saved?.agents.length||team.agents.some(member=>!member.helper)){return;}
+            const holder=kept.heldBy();
+            if(holder!==undefined){warn(pe.yellow(`  The team of this conversation is at work in another Codico (process ${holder}): it stays there.`));return;}
+            let back:{lines:string[];resumed:number};
+            try{back=await team.restore(saved);}
+            catch(error){warn(pe.red(`  The team of this conversation could not come back: ${(error as Error).message}`));return;}
+            if(opts.json){stdout.write(JSON.stringify({type:'team_restored',agents:team.agents.filter(member=>!member.helper).map(member=>({name:member.name,role:member.role,state:member.state}))})+'\n');}
+            else{warn(`  ${pe.accent('↻')} ${pe.bold('The team of this conversation is back')}${pe.gray(` · ${back.lines.join(' · ')}`)}`);}
+            // The lead has its team tool again
+            agent=makeAgent(agent!.history);
+            if(interactive&&saved.leadBusy&&back.resumed){
+                goOnNext=`[Codico started again] Codico stopped while you were leading your team, and has started again. The team is back: ${back.lines.join('; ')}. `
+                    +'Go on with the task from where you were: wait for the agents at work (team, action wait), bring in the work you accept, and finish it.';
+            }
+        };
+
+        /**
          * A pipeline, with this conversation's team: its steps start by themselves in order, then their work comes in
          * (asked like any) and the check runs. In the chat esc stops it; in a one-shot run ctrl+c and --timeout do.
          */
@@ -2157,6 +2206,7 @@ export async function main(argv:string[]):Promise<number> {
                     usage:{promptTokens:usage.promptTokens,completionTokens:usage.completionTokens,...(usage.costUsd?{costUsd:usage.costUsd}:{})}})+'\n');
             };
             await lifecycle.start(session?.id,currentModel(),resumed?'resume':'new');
+            if(resumed){await bringBackTeam();}
             if(pipeline){return await runPipelineHere(pipeline.definition,pipeline.inputs,started);}
             if(teaming){agent=makeAgent(agent.history);}
             try{await run(opts.plan?PLAN_PROMPT+opts.prompt:opts.team?TEAM_REQUEST+opts.prompt:opts.prompt);}
@@ -2336,7 +2386,7 @@ export async function main(argv:string[]):Promise<number> {
         await lifecycle.start(session?.id,currentModel(),resumed?'resume':'new');
         footer.print(welcome(p,{version,model:shortModel(opts.model),local:opts.model.startsWith('ollama/'),mode:[MODE_NAME[modeOf(opts)],MODE_MEANS[modeOf(opts)]],
             auto:opts.auto,folder:tildify(opts.cwd),resumed},transcriptWidth(),!!problem||askMode));
-        if(resumed&&session){showEarlier(session);}
+        if(resumed&&session){showEarlier(session);await bringBackTeam();}
 
         /** After a failed turn: offer another model when the model is the problem, more steps when they ran out. */
         const recover=async(ok:boolean):Promise<boolean>=>{
@@ -4552,7 +4602,8 @@ export async function main(argv:string[]):Promise<number> {
                 }
                 if(sameFolder(target,opts.cwd)){say(p.gray(`  Codico works in ${opts.cwd} already.`));continue;}
                 if(isSystemFolder(nativeFolder(target))){warn(pe.yellow(`  ${target} is a folder of the system: Codico does not move there. To work there on purpose, start it with codico --cwd "${target}".`));continue;}
-                await endTeam();
+                // Its copies are of this project: the team stays with the conversation here
+                await endTeam(session?`/resume ${session.id.slice(0,8)} in ${tildify(opts.cwd)} brings it back`:'');
                 persist();
                 // The conversation goes with it: a copy kept with that folder's conversations (this one stays here as it is)
                 let carried:SavedSession|undefined;
@@ -4615,6 +4666,7 @@ export async function main(argv:string[]):Promise<number> {
                     adoptMarks(match);
                     stdout.write(p.gray(`  Resumed ${match.id.slice(0,8)} · ${opts.model}`)+'\n\n');
                     showEarlier(match);
+                    await bringBackTeam();
                 }catch(error){warn(pe.red('  '+String((error as Error).message)));}
                 continue;
             }
@@ -4770,7 +4822,7 @@ export async function main(argv:string[]):Promise<number> {
         if(freshenIndex){clearTimeout(freshenIndex);}
         chatOver=true;
         await stopQuietIndexing();
-        await endTeam();
+        await endTeam('codico --continue brings it back');
         releaseTerminal();
         if(moving){
             await shutDown();

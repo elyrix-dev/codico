@@ -1,8 +1,8 @@
 /**
  * The dashboard: on one screen, live, across projects, the agents at work in the chats, teams and editors of this
  * computer (while the daemon runs: they show themselves to it), the background jobs and the questions they wait on,
- * and the task boards of the conversations. It reads Codico's own files and acts on them: a turn interrupted, a job
- * stopped, a question answered.
+ * the teams kept with their conversations to go on later, and the task boards of the conversations. It reads Codico's
+ * own files and acts on them: a turn interrupted, a job stopped, a question answered.
  *   codico dashboard [--json | --once]          In the chat: /dashboard
  */
 import * as fs from 'node:fs';
@@ -13,12 +13,15 @@ import { running } from './daemonTransport';
 import { answerAsk, jobState, listJobs, pendingAsk, stopJob, type JobAsk } from './commands/jobs';
 import { TaskBoard, type BoardTask } from './taskBoard';
 import { codicoHome } from './projectContext';
+import { keptTeams } from './teamStore';
 import { page, type KeyInput, type PagerContent, type PagerRow, type PagerScreen } from './tui/pager';
 import { type Paint, sanitize, truncate } from './tui/ansi';
 import type { Key } from './tui/keys';
 
 export interface DashboardJob { id: string; task: string; cwd: string; status: string; started: string; branch?: string; ask?: JobAsk; answer?: string }
 export interface DashboardBoard { id: string; workspace?: string; updated: string; tasks: BoardTask[] }
+/** A team kept with its conversation; `working`: the Codico (its process) that has it at work now. */
+export interface DashboardTeam { conversation: string; workspace: string; updated: string; agents: { name: string; role: string; state: string }[]; messages: number; working?: number }
 export interface DashboardSnapshot {
     at: string;
     /** Whether the daemon runs: the agents of the chats show themselves only to it. */
@@ -26,6 +29,7 @@ export interface DashboardSnapshot {
     agents: (Presence & { pid: number })[];
     jobs: DashboardJob[];
     boards: DashboardBoard[];
+    teams: DashboardTeam[];
 }
 
 /** Jobs of the last days, and boards of the last month, at most so many. */
@@ -44,7 +48,9 @@ export function dashboardSnapshot(now = Date.now()): DashboardSnapshot {
         return { id: job.id, task: job.task, cwd: job.cwd, status: state.status, started: job.started, ...(job.worktree ? { branch: job.worktree.branch } : {}),
             ...(state.ask ? { ask: state.ask } : {}), ...(state.answer ? { answer: state.answer.slice(-2000) } : {}) };
     });
-    return { at: new Date(now).toISOString(), daemon, agents, jobs, boards: recentBoards(now) };
+    const teams = keptTeams(codicoHome(), now).map(team => ({ conversation: team.conversation, workspace: team.workspace, updated: team.updated,
+        agents: team.agents.map(({ name, role, state }) => ({ name, role, state })), messages: team.messages, ...(team.working !== undefined ? { working: team.working } : {}) }));
+    return { at: new Date(now).toISOString(), daemon, agents, jobs, boards: recentBoards(now), teams };
 }
 
 function recentBoards(now: number): DashboardBoard[] {
@@ -82,13 +88,15 @@ function counts(tasks: readonly BoardTask[], paint: Paint): string {
 const JOB_MARK: Record<string, string> = { running: '◐', waiting: '?', done: '✓', failed: '✗', ended: '■' };
 
 /** One kind of row the dashboard shows, by its key: an agent, a question, a job, a board. */
-type Item = { kind: 'agent'; agent: Presence & { pid: number } } | { kind: 'question'; job: DashboardJob; ask: JobAsk } | { kind: 'job'; job: DashboardJob } | { kind: 'board'; board: DashboardBoard };
+type Item = { kind: 'agent'; agent: Presence & { pid: number } } | { kind: 'question'; job: DashboardJob; ask: JobAsk } | { kind: 'job'; job: DashboardJob }
+    | { kind: 'team'; team: DashboardTeam } | { kind: 'board'; board: DashboardBoard };
 
 function items(snapshot: DashboardSnapshot): [string, Item][] {
     return [
         ...snapshot.agents.map((agent, i): [string, Item] => [`agent:${agent.pid}:${agent.name ?? agent.source}:${i}`, { kind: 'agent', agent }]),
         ...snapshot.jobs.filter(job => job.ask).map((job): [string, Item] => [`question:${job.id}:${job.ask!.seq}`, { kind: 'question', job, ask: job.ask! }]),
         ...snapshot.jobs.map((job): [string, Item] => [`job:${job.id}`, { kind: 'job', job }]),
+        ...(snapshot.teams ?? []).map((team): [string, Item] => [`team:${team.conversation}`, { kind: 'team', team }]),
         ...snapshot.boards.map((board): [string, Item] => [`board:${board.id}`, { kind: 'board', board }]),
     ];
 }
@@ -114,7 +122,9 @@ function lines(snapshot: DashboardSnapshot, paint: Paint, width: number, open: S
     const busy = snapshot.agents.filter(agent => !/^(?:idle|done)$/.test(agent.state)).length;
     const runningJobs = snapshot.jobs.filter(job => job.status === 'running').length;
     const questions = snapshot.jobs.filter(job => job.ask).length;
-    rows.push({ text: fit(paint.gray(`${busy} agent${busy === 1 ? '' : 's'} at work · ${runningJobs} job${runningJobs === 1 ? '' : 's'} running · ${questions} question${questions === 1 ? '' : 's'} · ${snapshot.boards.length} board${snapshot.boards.length === 1 ? '' : 's'} · ${new Date(now).toLocaleTimeString()}`)) });
+    const kept = snapshot.teams?.filter(team => team.working === undefined).length ?? 0;
+    rows.push({ text: fit(paint.gray(`${busy} agent${busy === 1 ? '' : 's'} at work · ${runningJobs} job${runningJobs === 1 ? '' : 's'} running · ${questions} question${questions === 1 ? '' : 's'} · ${snapshot.boards.length} board${snapshot.boards.length === 1 ? '' : 's'}`
+        + `${kept ? ` · ${kept} team${kept === 1 ? '' : 's'} kept` : ''} · ${new Date(now).toLocaleTimeString()}`)) });
 
     section('Agents');
     if (!snapshot.daemon) { rows.push({ text: fit(paint.gray('  Shown while the daemon runs (codico daemon start): the agents of open chats, teams and editors.')) }); }
@@ -143,6 +153,20 @@ function lines(snapshot: DashboardSnapshot, paint: Paint, width: number, open: S
         const colour = job.status === 'failed' ? paint.red : job.status === 'done' ? paint.green : job.status === 'waiting' ? paint.yellow : job.status === 'running' ? paint.accent : paint.gray;
         item(key, `${colour(JOB_MARK[job.status] ?? '·')} ${paint.bold(job.id)} ${colour(job.status)} ${paint.gray(`· ${tildify(job.cwd)} ·`)} ${one(job.task)} ${paint.gray(`· ${ago(job.started, now)}${job.branch ? ` · ${job.branch}` : ''}`)}`,
             (job.answer ? sanitize(job.answer).split('\n').slice(-8) : ['No answer yet.']).concat(job.status === 'running' || job.status === 'waiting' ? ['c stops it'] : []));
+    }
+
+    section('Teams');
+    if (!snapshot.teams?.length) { rows.push({ text: fit(paint.gray('  None kept: a team with work under way stays with its conversation when the chat ends, and comes back with it.')) }); }
+    for (const [key, entry] of all) {
+        if (entry.kind !== 'team') { continue; }
+        const { team } = entry;
+        const kept = team.working === undefined;
+        const busy = team.agents.filter(agent => /^(?:starting|working|waiting)$/.test(agent.state)).length;
+        item(key, `${kept ? paint.yellow('↓') : paint.accent('●')} ${paint.bold(tildify(team.workspace) || `conversation ${team.conversation.slice(0, 8)}`)} ${paint.gray('·')} ${kept ? paint.yellow('kept') : paint.accent('at work')} `
+            + paint.gray(`· ${team.agents.length} agent${team.agents.length === 1 ? '' : 's'}${busy ? `, ${busy} at work${kept ? ' when it stopped' : ''}` : ''}`
+                + `${team.messages ? ` · ${team.messages} message${team.messages === 1 ? '' : 's'} for the lead` : ''} · ${ago(team.updated, now)}`),
+            [...team.agents.map(agent => `${agent.name} (${agent.role}) · ${agent.state}`),
+                kept ? `codico --resume ${team.conversation.slice(0, 8)} in ${tildify(team.workspace)} brings it back` : `in the chat of Codico ${team.working}`]);
     }
 
     section('Task boards');
