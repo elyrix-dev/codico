@@ -295,6 +295,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/agents` | The agents: what each does, its changes, a message, stop, bring its work in (Ctrl+G) |
 | `/tasks` | The task board of this conversation: the team's tasks, their state, whom each is for and its last notes |
 | `/pipeline [name] [key=value…]` | Run a pipeline of agents from `.codico/pipelines`; alone, the list (see [Pipelines](#pipelines)) |
+| `/dashboard` | The agents, jobs, questions and task boards of every project, live: interrupt, stop, answer (see [The dashboard](#the-dashboard)) |
 | `/background <task>` | Hand a task to Codico in a git worktree and branch of its own, and keep working (see [Background tasks](#background-tasks-jobs-and-schedules)) |
 | `/jobs` | The background tasks: answer what one asks, see what it did, review, merge, open a pull request, reply, stop, discard |
 | `/repos [add\|remove]` | The repositories a team works across, in dependency order; add one or take one out |
@@ -527,6 +528,20 @@ codico pipeline run feature --input feature="dark mode" --json   # JSONL, ending
   checked before anything starts, and says what is wrong where). Work that did not come in is kept as a patch.
 - In the chat, `/pipeline` lists them and `/pipeline <name> key=value…` runs one with the conversation's team; Esc
   stops it.
+
+### The dashboard
+
+`codico dashboard` (or `/dashboard` in the chat) shows on one screen, live, what the agents of every project are doing:
+
+- **Agents**: those at work in the chats, teams, one-shot runs and editors of this computer, with their state, model
+  and folder. They show themselves to the daemon, so this part needs it to run (`codico daemon start`).
+- **Questions**: what background jobs wait for you to answer.
+- **Jobs**: the background jobs of the last week, their state and their last answer.
+- **Task boards**: the boards of recent conversations, with their project and how many tasks are in each state.
+
+Tab selects a row and Enter opens it (a job's last answer, a board's tasks). On the row selected, `i` asks an agent to
+stop its turn, `c` stops a job, and `y` or `n` answers a question (one that changed since it was shown is not answered
+blindly). `/` searches, `q` closes. `codico dashboard --once` prints it as text, and `--json` gives it as data.
 
 ### One-shot runs and scripts
 

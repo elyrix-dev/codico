@@ -78,7 +78,8 @@ import { Checkpoints } from './checkpoints';
 import { CliHooks } from './hooks';
 import { KeyRouter, EditableLine, moveVertical } from './tui/keys';
 import { suggest, applySuggestion, mentionText, suggestionRows, Suggestions, SuggestionSources } from './tui/suggest';
-import { PagerContent, PagerOptions, page, plainText, styledText } from './tui/pager';
+import { KeyInput, PagerContent, PagerOptions, page, plainText, styledText } from './tui/pager';
+import { DashboardView, dashboardCommand } from './dashboard';
 import { Block, Conversation, Recorder, codeBlocks, conversationView, savedTimeline, restoredBlocks } from './tui/conversation';
 import { timelineView } from './tui/timeline';
 import { DiffFile, diffFile, diffView, parseUnified } from './tui/diffView';
@@ -121,6 +122,7 @@ export const HELP = [
 '                                    Run tasks with codico daemon start or codico schedule run',
 '  codico pipeline [list|show|run] [name] [--input key=value]',
 '                                    Agents in steps, from a file: codico pipeline --help',
+'  codico dashboard [--once|--json]  The agents, jobs, questions and task boards of every project, live',
 '  codico history [list|show|replay|export|rename|star|search|delete] [id]',
 '                                    Saved conversations of this folder (export as HTML or Markdown)',
 '  codico mcp [list|add|remove|login|logout]',
@@ -199,7 +201,7 @@ export const HELP = [
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /index /verbose',
 '  /commit [message] /coverage [file] /edits [on|off] /next /reasoning [all] /duplicate /cd [folder]',
-'  /plan <task> /plan run [file] /review <task> /team <task> /agents /tasks /pipeline [name] /exit',
+'  /plan <task> /plan run [file] /review <task> /team <task> /agents /tasks /pipeline [name] /dashboard /exit',
 '  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove] /marketplace [words]',
 '',
 'Project instructions: AGENTS.md, .codico/instructions.md and .codico/agents|skills.',
@@ -211,7 +213,7 @@ export const HELP = [
 ].join('\n');
 
 /** Commands that take their own arguments: they get them as given, after the global options. */
-export const SUBCOMMANDS=['history','plugin','permissions','daemon','mcp','auth','local','skill','jobs','schedule','update','pr','automate','marketplace','package','registry','index','commit','coverage'] as const;
+export const SUBCOMMANDS=['history','plugin','permissions','daemon','mcp','auth','local','skill','jobs','schedule','update','pr','automate','marketplace','package','registry','index','commit','coverage','dashboard'] as const;
 export type Subcommand=typeof SUBCOMMANDS[number];
 
 export interface CliOptions {
@@ -498,6 +500,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/agents',description:'The agents at work: what each does, its changes, a message, stop'},
     {name:'/tasks',description:'The task board of this conversation: the team\'s tasks, their state and notes'},
     {name:'/pipeline',description:'Run a pipeline of agents from .codico/pipelines (/pipeline <name> key=value; alone, the list)'},
+    {name:'/dashboard',description:'The agents, jobs, questions and task boards of every project, live: interrupt, stop, answer'},
     {name:'/diff',description:'See what changed, file by file (last: the last request, git: uncommitted)'},
     {name:'/find',description:'Search the conversation, and move through it'},
     {name:'/copy',description:'Copy the latest answer (code: only its code)'},
@@ -911,6 +914,13 @@ export async function main(argv:string[]):Promise<number> {
                     return await commitCommand(rest,ctx,(prompt,system)=>writer.complete(prompt,system),(title,choices)=>choose({title,choices},p));
                 }
                 case 'coverage':return await coverageCommand(opts.args,ctx);
+                case 'dashboard':{
+                    // Live in a terminal: its keys, raw, while it is open
+                    const live=ctx.interactive&&!opts.json&&!opts.args.includes('--once');
+                    if(live){emitKeypressEvents(stdin);stdin.setRawMode(true);stdin.resume();}
+                    try{return await dashboardCommand(opts.args,{json:opts.json,interactive:live,p,out:stdout,input:stdin as unknown as KeyInput,screen:stdout});}
+                    finally{if(live){stdin.setRawMode(false);stdin.pause();}}
+                }
                 case 'index':{
                     // ctrl+c stops it; what was embedded is kept, and the next codico index goes on from there
                     const stop=new AbortController();
@@ -1713,7 +1723,7 @@ export async function main(argv:string[]):Promise<number> {
         let boardOf:{id:string;board:TaskBoard}|undefined;
         const conversationBoard=():TaskBoard|undefined=>{
             if(!session||!store){return undefined;}
-            if(boardOf?.id!==session.id){boardOf={id:session.id,board:new TaskBoard(boardFile(session.id))};}
+            if(boardOf?.id!==session.id){boardOf={id:session.id,board:new TaskBoard(boardFile(session.id),{workspace:opts.cwd})};}
             return boardOf.board;
         };
         const team:Team=new Team({
@@ -4461,6 +4471,14 @@ export async function main(argv:string[]):Promise<number> {
                 openPager(plainText(rest==='all'?'The model\'s reasoning in this session':'The model\'s reasoning in the last request',shown.flatMap(entry=>[
                     ...(shown.length>1?[{text:`── ${new Date(entry.at).toLocaleTimeString()} ──`,style:p.accent}]:[]),
                     ...entry.text.split('\n').map(line=>({text:line}))])));
+                continue;
+            }
+            if(command==='/dashboard'){
+                // Every project's agents, jobs, questions and boards, live, in the full-screen view
+                const view=new DashboardView(p);
+                openPager(view);
+                await viewClosed;
+                view.dispose();
                 continue;
             }
             if(command==='/pipeline'){
