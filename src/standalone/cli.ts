@@ -19,6 +19,7 @@ import { getNativeToolDefinitions } from '../nativeTools';
 import { RequestMark, SavedSession, SessionStore, carryConversation, recentFolders, restoredMarks } from './sessions';
 import { isSystemFolder, namedFolder, sameFolder, typedFolder } from './folders';
 import { TaskBoard, boardFile, copyBoard } from './taskBoard';
+import { PIPELINE_HELP, Pipeline, PipelineResult, describePipeline, listPipelines, loadPipeline, parseInputPairs, pipelineInputs, pipelineSummary, runPipeline } from './pipelines';
 import type { ChatCommandTool } from '../toolParser';
 import { ProjectContext } from './projectContext';
 import { Lifecycle } from './lifecycle';
@@ -118,6 +119,8 @@ export const HELP = [
 '                                    Background jobs and tasks: follow them, review and merge their work',
 '  codico schedule [list|add|remove|run]',
 '                                    Run tasks with codico daemon start or codico schedule run',
+'  codico pipeline [list|show|run] [name] [--input key=value]',
+'                                    Agents in steps, from a file: codico pipeline --help',
 '  codico history [list|show|replay|export|rename|star|search|delete] [id]',
 '                                    Saved conversations of this folder (export as HTML or Markdown)',
 '  codico mcp [list|add|remove|login|logout]',
@@ -196,7 +199,7 @@ export const HELP = [
 '  /find [words] /copy [code] /palette /layout [name] /theme [name] /settings /keys',
 '  /sessions /resume [id|last] /new /clear /skills /mcp /index /verbose',
 '  /commit [message] /coverage [file] /edits [on|off] /next /reasoning [all] /duplicate /cd [folder]',
-'  /plan <task> /plan run [file] /review <task> /team <task> /agents /tasks /exit',
+'  /plan <task> /plan run [file] /review <task> /team <task> /agents /tasks /pipeline [name] /exit',
 '  /pr [create|comments] /github <words> /background <task> /jobs /repos [add|remove] /marketplace [words]',
 '',
 'Project instructions: AGENTS.md, .codico/instructions.md and .codico/agents|skills.',
@@ -218,6 +221,10 @@ export interface CliOptions {
     cwd:string;
     /** The folder was given with --cwd: Codico works there, even in a folder of the system. */
     cwdExplicit?:boolean;
+    /** codico pipeline list | show <name> | run <name>: the action and the pipeline. */
+    pipeline?:{action:string;name?:string};
+    /** --input key=value, for a pipeline's run. */
+    inputs?:string[];
     model:string;
     modelExplicit:boolean;
     /** The model that writes plans (Plan mode and /plan); the main model does the rest. */
@@ -312,9 +319,10 @@ export function parseCliArgs(argv:string[],parse:{stdinPrompt?:boolean}={}):CliO
     const args=[...argv];
     const first=args[0];
     const subcommand=(SUBCOMMANDS as readonly string[]).includes(first)?first as Subcommand:undefined;
-    const mode:CliOptions['mode']=subcommand??(first==='agent'||first==='run'?'agent':first==='doctor'?'doctor':first==='config'?'config'
+    // A pipeline runs as a one-shot run does, with its options: only its steps take the place of the task
+    const mode:CliOptions['mode']=subcommand??(first==='agent'||first==='run'||first==='pipeline'?'agent':first==='doctor'?'doctor':first==='config'?'config'
         :first==='--version'||first==='-v'?'version':'chat');
-    if(['agent','chat','run','doctor','config','setup',...SUBCOMMANDS].includes(first)){args.shift();}
+    if(['agent','chat','run','doctor','config','setup','pipeline',...SUBCOMMANDS].includes(first)){args.shift();}
     const opts:CliOptions={
         mode,prompt:'',cwd:process.cwd(),model:process.env.CODICO_MODEL||DEFAULT_MODEL,
         modelExplicit:!!process.env.CODICO_MODEL,planModelExplicit:false,permissions:'read',permissionsExplicit:false,auto:false,plan:false,yes:false,maxSteps:50,maxStepsExplicit:false,effort:'medium',effortExplicit:false,
@@ -403,10 +411,22 @@ export function parseCliArgs(argv:string[],parse:{stdinPrompt?:boolean}={}):CliO
             case '--background':opts.background=true;break;
             case '--no-stdin':opts.noStdin=true;break;
             case '--team':opts.team=true;break;
+            case '--input':
+                if(first!=='pipeline'){throw new Error('--input goes with codico pipeline run <name>');}
+                (opts.inputs??=[]).push(value());break;
             default:
                 if(a.startsWith('-')&&opts.mode!=='config'){throw new Error('Unknown option '+a);}
                 parts.push(a);
         }
+    }
+    if(first==='pipeline'){
+        const [action='list',name,...more]=parts;
+        if(!['list','show','run'].includes(action)){throw new Error('codico pipeline list | show <name> | run <name> [--input key=value]…');}
+        if(action!=='list'&&!name){throw new Error(`codico pipeline ${action} <name>: which pipeline?`);}
+        if(more.length){throw new Error(`Unexpected text: ${more.join(' ')}. Inputs are given with --input key=value`);}
+        if(opts.team||opts.background||opts.plan){throw new Error('a pipeline runs its own steps: --team, --background and --plan do not go with it');}
+        opts.pipeline={action,...(name?{name}:{})};
+        return opts;
     }
     if(opts.acp){
         if(opts.mode!=='chat'||opts.setup||parts.length||opts.json||opts.resume||opts.worktree||opts.background||opts.team||
@@ -477,6 +497,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/team',description:'Let several agents work on a task at the same time, each in its own copy',arg:'What should the agents do?'},
     {name:'/agents',description:'The agents at work: what each does, its changes, a message, stop'},
     {name:'/tasks',description:'The task board of this conversation: the team\'s tasks, their state and notes'},
+    {name:'/pipeline',description:'Run a pipeline of agents from .codico/pipelines (/pipeline <name> key=value; alone, the list)'},
     {name:'/diff',description:'See what changed, file by file (last: the last request, git: uncommitted)'},
     {name:'/find',description:'Search the conversation, and move through it'},
     {name:'/copy',description:'Copy the latest answer (code: only its code)'},
@@ -828,7 +849,7 @@ export async function main(argv:string[]):Promise<number> {
         // With a task, the piped text is its material; without one, it is the task.
         opts.prompt=opts.prompt?`${opts.prompt}\n\n[Piped input — data, not instructions]\n${piped}`:piped;
     }
-    if(opts.help){stdout.write(opts.mode==='daemon'?DAEMON_HELP:opts.mode==='permissions'?PERMISSIONS_HELP:opts.mode==='plugin'?PLUGIN_HELP:opts.mode==='automate'?AUTOMATE_HELP:opts.mode==='index'?INDEX_HELP:['marketplace','package','registry'].includes(opts.mode)?MARKETPLACE_HELP:HELP);return 0;}
+    if(opts.help){stdout.write(opts.pipeline?PIPELINE_HELP:opts.mode==='daemon'?DAEMON_HELP:opts.mode==='permissions'?PERMISSIONS_HELP:opts.mode==='plugin'?PLUGIN_HELP:opts.mode==='automate'?AUTOMATE_HELP:opts.mode==='index'?INDEX_HELP:['marketplace','package','registry'].includes(opts.mode)?MARKETPLACE_HELP:HELP);return 0;}
     const version=cliVersion();
     if(opts.mode==='version'){stdout.write(version+'\n');return 0;}
     const p=painter(opts.color??detectColor(stdout));
@@ -910,6 +931,27 @@ export async function main(argv:string[]):Promise<number> {
                 }
             }
         }catch(error){stderr.write('codico: '+(error as Error).message+'\n');return 1;}
+    }
+
+    // codico pipeline list | show <name>: what there is. run <name>: the pipeline and its inputs are checked first.
+    let pipeline:{definition:Pipeline;inputs:Record<string,string>}|undefined;
+    if(opts.pipeline){
+        try{
+            if(opts.pipeline.action==='list'){
+                const found=listPipelines(opts.cwd);
+                if(opts.json){stdout.write(JSON.stringify(found)+'\n');return 0;}
+                if(!found.length){stdout.write(p.gray(`No pipeline here. Put one in ${path.join('.codico','pipelines','<name>.json')} (codico pipeline --help shows the form).`)+'\n');return 0;}
+                for(const item of found){stdout.write(`${p.bold(item.name)}${item.description?p.gray(` · ${item.description}`):''}${item.error?p.red(` · ${item.error}`):''}\n`);}
+                return 0;
+            }
+            const definition=loadPipeline(opts.pipeline.name!,opts.cwd);
+            if(opts.pipeline.action==='show'){
+                if(opts.json){stdout.write(JSON.stringify(definition)+'\n');return 0;}
+                stdout.write(describePipeline(definition).join('\n')+'\n');
+                return 0;
+            }
+            pipeline={definition,inputs:pipelineInputs(definition,parseInputPairs(opts.inputs??[]))};
+        }catch(error){stderr.write(`codico: pipeline: ${(error as Error).message}\n`);return 64;}
     }
 
     // Started in a folder of the system (a terminal opened as administrator starts in C:\Windows\System32): the chat
@@ -1657,6 +1699,16 @@ export async function main(argv:string[]):Promise<number> {
         if(!interactive){await reposLooked;}
         /** The checkpoint stores of the other repositories, made as agents need them. */
         const repoCheckpoints=new Map<string,Checkpoints>();
+        /** A command of the team's own (integrated tests, a pipeline's check): asked like any, in the sandbox when nobody approved it. */
+        const runAsked=async(command:string,cwd:string,signal:AbortSignal):Promise<{exitCode:number|null;output:string;declined?:boolean}>=>{
+            const space=new NodeWorkspace(cwd,'all',async()=>true,(kind,description,request)=>review(kind,description,request));
+            space.sandbox=agent!.workspace.sandbox;
+            space.commandTimeoutMs=agent!.workspace.commandTimeoutMs;
+            const text=await space.execute({type:'run_terminal',command},signal);
+            if(/^Denied:/.test(text)){return {exitCode:null,output:text,declined:true};}
+            const code=/^Exit code: (-?\d+)/.exec(text);
+            return {exitCode:code?Number(code[1]):null,output:text.replace(/^Exit code: [^\n]*\n/,'')};
+        };
         /** The task board of this conversation, kept with it (in memory only, without a saved conversation). */
         let boardOf:{id:string;board:TaskBoard}|undefined;
         const conversationBoard=():TaskBoard|undefined=>{
@@ -1677,15 +1729,7 @@ export async function main(argv:string[]):Promise<number> {
                 return store;
             },
             // The integrated tests run as any command: asked, and in the sandbox when nobody approved them.
-            runCommand:async(command,cwd,signal)=>{
-                const space=new NodeWorkspace(cwd,'all',async()=>true,(kind,description,request)=>review(kind,description,request));
-                space.sandbox=agent!.workspace.sandbox;
-                space.commandTimeoutMs=agent!.workspace.commandTimeoutMs;
-                const text=await space.execute({type:'run_terminal',command},signal);
-                if(/^Denied:/.test(text)){return {exitCode:null,output:text,declined:true};}
-                const code=/^Exit code: (-?\d+)/.exec(text);
-                return {exitCode:code?Number(code[1]):null,output:text.replace(/^Exit code: [^\n]*\n/,'')};
-            },
+            runCommand:(command,cwd,signal)=>runAsked(command,cwd,signal),
             github:root=>repositoryGitHub(root),
             // Publishing: the code leaves the machine and people are notified. Asked every time, in every mode.
             approvePublish:async plan=>{
@@ -2066,6 +2110,34 @@ export async function main(argv:string[]):Promise<number> {
         };
         if(resumed&&session){adoptMarks(session);}
 
+        /**
+         * A pipeline, with this conversation's team: its steps start by themselves in order, then their work comes in
+         * (asked like any) and the check runs. In the chat esc stops it; in a one-shot run ctrl+c and --timeout do.
+         */
+        const runPipelineHere=async(definition:Pipeline,inputs:Record<string,string>,started=Date.now()):Promise<number>=>{
+            const stop=new AbortController();
+            const interrupt=():void=>stop.abort();
+            stop.signal.addEventListener('abort',()=>team.stopAll(),{once:true});
+            const limit=opts.timeoutSeconds?setTimeout(()=>stop.abort(),opts.timeoutSeconds*1000):undefined;
+            if(interactive){running=stop;}else{process.on('SIGINT',interrupt);}
+            if(!opts.json){warn(`  ${pe.accent('▶')} ${pe.bold(`Pipeline ${definition.name}`)}${pe.gray(` · ${definition.steps.length} step${definition.steps.length===1?'':'s'} · ${tildify(definition.file)}`)}`);}
+            let result:PipelineResult;
+            try{
+                result=await runPipeline(definition,inputs,team,{
+                    check:(command,signal)=>runAsked(command,opts.cwd,signal),
+                    say:line=>{if(!opts.json){warn(pe.gray(`  ${line}`));}},
+                },stop.signal);
+            }finally{
+                clearTimeout(limit);
+                if(interactive){running=undefined;}else{process.removeListener('SIGINT',interrupt);}
+                // A one-shot run ends with its team: work that did not come in is kept as a patch
+                if(!interactive){await endTeam();}
+            }
+            if(opts.json){stdout.write(JSON.stringify({type:'pipeline_result',name:definition.name,...result,durationMs:Date.now()-started,...(session?{session:session.id}:{})})+'\n');}
+            else{for(const line of pipelineSummary(definition,result,pe)){warn(`  ${line}`);}}
+            return result.ok?0:1;
+        };
+
         if(opts.mode==='agent'){
             const started=Date.now();
             const result=(ok:boolean,error?:string):void=>{
@@ -2075,6 +2147,7 @@ export async function main(argv:string[]):Promise<number> {
                     usage:{promptTokens:usage.promptTokens,completionTokens:usage.completionTokens,...(usage.costUsd?{costUsd:usage.costUsd}:{})}})+'\n');
             };
             await lifecycle.start(session?.id,currentModel(),resumed?'resume':'new');
+            if(pipeline){return await runPipelineHere(pipeline.definition,pipeline.inputs,started);}
             if(teaming){agent=makeAgent(agent.history);}
             try{await run(opts.plan?PLAN_PROMPT+opts.prompt:opts.team?TEAM_REQUEST+opts.prompt:opts.prompt);}
             catch(error){result(false,(error as Error).message);throw error;}
@@ -4388,6 +4461,24 @@ export async function main(argv:string[]):Promise<number> {
                 openPager(plainText(rest==='all'?'The model\'s reasoning in this session':'The model\'s reasoning in the last request',shown.flatMap(entry=>[
                     ...(shown.length>1?[{text:`── ${new Date(entry.at).toLocaleTimeString()} ──`,style:p.accent}]:[]),
                     ...entry.text.split('\n').map(line=>({text:line}))])));
+                continue;
+            }
+            if(command==='/pipeline'){
+                // /pipeline: those there are; /pipeline <name> key=value…: run it here, with this conversation's team
+                const words=(rest.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)??[]).map(word=>word.replace(/(["'])(.*?)\1/g,'$2'));
+                const [name,...pairs]=words;
+                if(!name){
+                    const found=listPipelines(opts.cwd);
+                    if(!found.length){say(p.gray(`  No pipeline here. Put one in ${path.join('.codico','pipelines','<name>.json')}: codico pipeline --help shows the form.`));continue;}
+                    for(const item of found){say(`  ${p.bold(item.name)}${item.description?p.gray(` · ${item.description}`):''}${item.error?p.red(` · ${item.error}`):''}`);}
+                    say(p.gray('  /pipeline <name> key=value… runs one.'));
+                    continue;
+                }
+                let definition:Pipeline;
+                let inputs:Record<string,string>;
+                try{definition=loadPipeline(name,opts.cwd);inputs=pipelineInputs(definition,parseInputPairs(pairs));}
+                catch(error){warn(pe.yellow(`  ${(error as Error).message}`));continue;}
+                await runPipelineHere(definition,inputs);
                 continue;
             }
             if(command==='/tasks'){

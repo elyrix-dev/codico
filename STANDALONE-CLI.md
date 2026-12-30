@@ -294,6 +294,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/team <task>` | Let several agents work on it at the same time (see [Agents that work at the same time](#agents-that-work-at-the-same-time)) |
 | `/agents` | The agents: what each does, its changes, a message, stop, bring its work in (Ctrl+G) |
 | `/tasks` | The task board of this conversation: the team's tasks, their state, whom each is for and its last notes |
+| `/pipeline [name] [key=value…]` | Run a pipeline of agents from `.codico/pipelines`; alone, the list (see [Pipelines](#pipelines)) |
 | `/background <task>` | Hand a task to Codico in a git worktree and branch of its own, and keep working (see [Background tasks](#background-tasks-jobs-and-schedules)) |
 | `/jobs` | The background tasks: answer what one asks, see what it did, review, merge, open a pull request, reply, stop, discard |
 | `/repos [add\|remove]` | The repositories a team works across, in dependency order; add one or take one out |
@@ -487,6 +488,45 @@ uses comes first.
   pushes it, and opens a draft pull request, the dependency first. Each pull request then lists all of them in merge
   order and says what it depends on. It shows the plan first (which branches, which repositories, in which order) and
   asks every time, in every mode. One agent per repository is published; the checkouts stay as they are.
+
+### Pipelines
+
+A pipeline is work of several steps, written once and run again without a lead model: each step an agent with a role
+and a task, run in the order the steps wait for each other. It is a JSON file (comments allowed) in the project's
+`.codico/pipelines/<name>.json`, or in `~/.codico/pipelines` for every project:
+
+```jsonc
+{
+  "description": "Build a feature, test it, document it",
+  "inputs": { "feature": "What to build", "area": { "default": "src" } },
+  "steps": [
+    { "id": "build", "role": "developer", "task": "Build ${feature} in ${area}." },
+    { "id": "test", "role": "tester", "from": "build", "task": "Test ${feature}." },
+    { "id": "docs", "role": "writer", "after": ["build"], "task": "Document ${feature}." },
+    { "id": "review", "role": "reviewer", "after": ["test", "docs"], "task": "Review ${feature}." }
+  ],
+  "merge": ["build", "test", "docs"],
+  "check": "npm test"
+}
+```
+
+```sh
+codico pipeline list                                     # the project's pipelines, then your own
+codico pipeline show feature                             # its inputs, steps, what comes in, the check
+codico pipeline run feature --input feature="dark mode" --auto
+codico pipeline run feature --input feature="dark mode" --json   # JSONL, ending with a pipeline_result line
+```
+
+- Each step is a task of the board that runs by itself (see [Agents that work at the same time](#agents-that-work-at-the-same-time)):
+  its agent, named after the step, starts as soon as the steps it waits for (`after`) are done, is told what they
+  found, and with `from` starts from that step's work. At most `maxAgents` work at once.
+- At the end, the work of the steps in `merge` (by default each step that writes) is brought in, asked like any change,
+  and `check` runs in the project, asked like any command. `--auto`, or `--allow-edits` and `--allow-commands` with
+  `--yes`, runs it all without asking; a command the risk rules call high (such as `node -e`) still asks.
+- Exit code 0: every step done, its work in, the check passed; 1 otherwise; 64 for a pipeline that is not right (it is
+  checked before anything starts, and says what is wrong where). Work that did not come in is kept as a patch.
+- In the chat, `/pipeline` lists them and `/pipeline <name> key=value…` runs one with the conversation's team; Esc
+  stops it.
 
 ### One-shot runs and scripts
 

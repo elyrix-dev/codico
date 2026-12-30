@@ -110,3 +110,4 @@ export { recentFolders, carryConversation, sessionsRoot } from './sessions';
 export { movedArgs } from './cli';
 export { TaskBoard, boardFile, copyBoard, TASK_STATUSES } from './taskBoard';
 export { teamToolFromArgs, parseTeamFence } from '../teamTools';
+export { readPipeline, loadPipeline, listPipelines, pipelineInputs, parseInputPairs, runPipeline, describePipeline, pipelineSummary, PIPELINE_HELP } from './pipelines';
