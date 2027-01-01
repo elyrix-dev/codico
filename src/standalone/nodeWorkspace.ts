@@ -6,7 +6,8 @@ import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { isUtf8 } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
-import { buildTerminalEnvironment, clipTerminalOutput, runTerminalProcess } from '../terminalProcess';
+import { buildTerminalEnvironment, clipTerminalOutput, runTerminalProcess, type TerminalProcessResult } from '../terminalProcess';
+import type { BackgroundCommands } from './backgroundCommands';
 import type { ToolCall } from '../toolParser';
 import { buildLocalInvariantAudit } from '../localInvariantAudit';
 import { extractSymbols } from '../codeSearch';
@@ -36,6 +37,8 @@ export interface ReviewRequest {
     original?: string;
     /** A command to run. */
     command?: string;
+    /** The command runs on in the background, without a time limit. */
+    background?: boolean;
     /** A host-defined operation, such as diagnostics, cannot be edited on the approval card. */
     fixed?: boolean;
 }
@@ -191,6 +194,8 @@ export class NodeWorkspace {
     apps: AppRunner = new AppRunner();
     /** The program or the tests under the debugger (the debug tool): made at its first use unless the session gives one. */
     debugging?: CliDebugger;
+    /** Where run_terminal starts a command that runs on (background: true); not set: every command is waited for. */
+    background?: BackgroundCommands;
     /** An app answers at this origin: the browser may open it. */
     onApp?: (origin: string) => void;
     /** search_code's evidence from the project's semantic index (codico index), when it has one. */
@@ -683,25 +688,27 @@ export class NodeWorkspace {
             }
             case 'run_terminal': {
                 if (this.permissions !== 'all') { return 'Denied: commands are disabled. Use --allow-commands.'; }
-                const answer = await this.review('command', `Run command: ${tool.command}`, { command: tool.command });
+                const background = tool.background ? this.background : undefined;
+                const already = background?.refusal(tool.command);
+                if (already) { return already; }
+                const answer = await this.review('command', `Run command: ${tool.command}`, { command: tool.command, ...(background ? { background: true } : {}) });
                 if (!answer.approved) { return refusal('Denied: user did not approve command', answer); }
                 // The person may have changed the command before it ran: run theirs, and say so.
                 const command = answer.content?.trim() || tool.command;
                 const changed = command !== tool.command ? `[The user changed the command before running it. It ran: ${command}]\n` : '';
                 const box = await this.sandbox?.(answer.asked === true);
                 if (box?.refusal) { return box.refusal; }
-                const result = await runTerminalProcess({
-                    command,
-                    cwd: this.cwd,
-                    timeoutMs: this.commandTimeoutMs,
-                    onChunk: onOutput,
-                    signal,
-                    env: buildTerminalEnvironment(),
-                    maxCapturedBytes: 64 * 1024,
-                    sandbox: box?.wrap,
-                });
-                const output = `${clipTerminalOutput(result.output, TOOL_LIMIT)}${result.error ? '\n' + result.error : ''}`;
-                return `Exit code: ${result.exitCode}${result.timedOut ? ' (timed out)' : ''}${result.stopped ? ' (stopped)' : ''}${box?.confined ? ' (sandboxed)' : ''}\n${changed}${output}${box?.explain(result.output, result.exitCode) ?? ''}`;
+                const how = { command, cwd: this.cwd, env: buildTerminalEnvironment(), maxCapturedBytes: 64 * 1024, sandbox: box?.wrap };
+                const say = (result: TerminalProcessResult): string => {
+                    const output = `${clipTerminalOutput(result.output, TOOL_LIMIT)}${result.error ? '\n' + result.error : ''}`;
+                    const longer = result.timedOut && this.background ? `\n[Stopped at the time limit of ${this.commandTimeoutMs / 1000} s. A command that needs longer, or that does not end, runs with background: true.]` : '';
+                    return `Exit code: ${result.exitCode}${result.timedOut ? ' (timed out)' : ''}${result.stopped ? ' (stopped)' : ''}${box?.confined ? ' (sandboxed)' : ''}\n${changed}${output}${longer}${box?.explain(result.output, result.exitCode) ?? ''}`;
+                };
+                if (background) {
+                    const started = await background.start({ ...how, asked: tool.command, say }, signal);
+                    return /^Exit code:/.test(started) ? started : `${started}${changed ? '\n' + changed.trimEnd() : ''}${box?.confined ? '\n(It runs in the sandbox.)' : ''}`;
+                }
+                return say(await runTerminalProcess({ ...how, timeoutMs: this.commandTimeoutMs, onChunk: onOutput, signal }));
             }
             case 'app': {
                 if (tool.action === 'logs') { return `[app logs]\n${this.apps.logs()}`; }

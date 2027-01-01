@@ -118,7 +118,7 @@ export class Spinner {
 const TOOL_LABELS: Record<string, string> = {
     read_file: 'Read', list_directory: 'List', find_files: 'Find', search_files: 'Search', search_code: 'Search code',
     write_file: 'Write', edit_file: 'Update', run_terminal: 'Bash', get_diagnostics: 'Diagnostics', lsp_symbol: 'Symbols', lsp: 'LSP', desktop: 'Desktop', app: 'App', browser_expect: 'Check',
-    update_todo: 'Plan', remember: 'Remember', delegate: 'Task', team: 'Team', fetch_url: 'Fetch', web_search: 'Web search', mcp_call: 'MCP', chat_command: 'Codico',
+    update_todo: 'Plan', remember: 'Remember', delegate: 'Task', team: 'Team', fetch_url: 'Fetch', web_search: 'Web search', mcp_call: 'MCP', chat_command: 'Codico', background_command: 'Background',
     browser_navigate: 'Browser', browser_click: 'Click', browser_type: 'Type', browser_get_text: 'Page text',
     browser_screenshot: 'Screenshot', browser_close: 'Close browser',
 };
@@ -131,11 +131,21 @@ export function toolLabel(tool: string): string {
 const firstWords = (lines: string[]): string | undefined =>
     lines.find(l => l.trim() && !/^<\/?untrusted_content\b|^\[Note\] The block above|^\[MCP tool error\]$/.test(l.trim()));
 
+/** A background command: how it ended, or that it still runs, and its last lines. */
+function backgroundResult(lines: string[]): { summary: string; preview: string[] } {
+    const ended = /^(c\d+) (?:ended|was stopped by the user) after ([^:]+): /.exec(lines[0]);
+    const code = /^Exit code: (\S+)/.exec(lines[1] ?? '')?.[1];
+    if (!ended || code === undefined) { return { summary: truncate(lines[0].replace(/^ERROR: /, ''), 160), preview: lines.slice(1).filter(l => l.trim() && !/^(?:New output:|\(no new output\))$/.test(l)).slice(-4) }; }
+    const how = / was stopped by the user after /.test(lines[0]) ? 'stopped by you' : code === '0' ? 'ended' : `exited with code ${code}`;
+    return { summary: `${ended[1]} ${how} after ${ended[2]}`, preview: lines.slice(2).filter(l => l.trim()).slice(-4) };
+}
+
 /** One-line human summary of a tool result. */
 export function summarizeResult(tool: string, text: string, ok: boolean): { summary: string; preview: string[]; quiet?: boolean } {
     const clean = sanitize(text);
     const lines = clean.split('\n');
     if (!ok) {
+        if (tool === 'background_command') { return backgroundResult(lines); }
         if (tool === 'run_terminal' || tool === 'get_diagnostics') {
             const ended = /^Exit code: (\S+)(?: \((timed out|stopped)\))?/.exec(clean);
             const where = /^Exit code: \S+.*\(sandboxed\)/.test(clean) ? ' · in the sandbox' : '';
@@ -168,7 +178,10 @@ export function summarizeResult(tool: string, text: string, ok: boolean): { summ
             const hits = lines.filter(l => /:\d+[:\s-]/.test(l)).length;
             return { summary: hits ? `${hits} result${hits === 1 ? '' : 's'}` : truncate(lines[0], 120), preview: [] };
         }
+        case 'background_command': return backgroundResult(lines);
         case 'run_terminal': case 'get_diagnostics': {
+            const started = tool === 'run_terminal' ? /^Started in the background as (c\d+)/.exec(lines[0]) : null;
+            if (started) { return { summary: `Runs in the background as ${started[1]}`, preview: lines.slice(2).filter(l => l.trim()).slice(-4) }; }
             const body = lines.filter(l => l.trim() && !/^Exit code:/.test(l));
             const where = /^Exit code: \S+.*\(sandboxed\)/.test(lines[0]) ? ' · in the sandbox' : '';
             return { summary: (body.length ? `${body.length} line${body.length === 1 ? '' : 's'} of output` : 'Completed with no output') + where, preview: body.slice(-4) };
@@ -475,7 +488,7 @@ export class TranscriptRenderer {
                 const shownArg = truncate(arg, width - 20);
                 const linked = arg && PATH_TOOLS.has(event.tool ?? '') ? hyperlink(shownArg, this.link?.(arg)) : shownArg;
                 this.err.write(`${p.accent(SYMBOLS.dot)} ${label}${arg ? p.gray('(') + linked + p.gray(')') : ''}\n`);
-                this.spinner.start(event.tool === 'run_terminal' ? 'Running' : event.tool === 'delegate' ? 'Delegating' : event.tool === 'team' && /^wait/.test(event.text ?? '') ? 'Waiting for the agents' : 'Working');
+                this.spinner.start(event.tool === 'run_terminal' ? 'Running' : event.tool === 'delegate' ? 'Delegating' : event.tool === 'team' && /^wait/.test(event.text ?? '') ? 'Waiting for the agents' : event.tool === 'background_command' && /^wait/.test(event.text ?? '') ? 'Waiting for the command' : 'Working');
                 break;
             }
             case 'toolResult': {

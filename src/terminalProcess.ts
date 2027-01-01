@@ -26,8 +26,11 @@ export function buildTerminalEnvironment(source: NodeJS.ProcessEnv = process.env
 export interface TerminalProcessOptions {
     command: string;
     cwd?: string;
-    timeoutMs: number;
+    /** Stopped after this long; not given: it runs until it ends. */
+    timeoutMs?: number;
     signal: AbortSignal;
+    /** Given its process id (the group it leads, but on Windows) as soon as it runs. */
+    onStart?: (pid: number) => void;
     env?: NodeJS.ProcessEnv;
     onChunk?: (text: string) => void;
     maxCapturedBytes?: number;
@@ -95,6 +98,7 @@ export function runTerminalProcess(options: TerminalProcessOptions): Promise<Ter
         timeoutMs,
         signal,
         env = buildTerminalEnvironment(),
+        onStart,
         onChunk,
         maxCapturedBytes = 1024 * 1024,
         sandbox,
@@ -121,6 +125,8 @@ export function runTerminalProcess(options: TerminalProcessOptions): Promise<Ter
             // fails at once instead of waiting for an answer until the timeout
             stdio: ['ignore', 'pipe', 'pipe'],
         });
+
+        if (child.pid) { onStart?.(child.pid); }
 
         let timedOut = false;
         let settled = false;
@@ -180,7 +186,7 @@ export function runTerminalProcess(options: TerminalProcessOptions): Promise<Ter
             forceSettleTimer = setTimeout(() => settle(null, 'SIGKILL'), 5_000);
         };
 
-        const timeoutTimer = setTimeout(() => {
+        const timeoutTimer = timeoutMs === undefined ? undefined : setTimeout(() => {
             timedOut = true;
             terminate();
         }, Math.max(1, timeoutMs));

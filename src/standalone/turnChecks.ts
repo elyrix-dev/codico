@@ -25,18 +25,23 @@ export class TurnChecks {
     private readonly prompted = new Set<CheckReport['status']>();
     private denied = false;
 
+    /** `onEdit`: code was changed, so the checks before it count no more. */
+    constructor(private readonly onEdit: () => void = () => undefined) {}
+
+    private changed(): void { this.checks.clear(); this.onEdit(); }
+
     observe(tool: ToolCall, output: string): void {
         if ((tool.type === 'edit_file' || tool.type === 'write_file') && changedCode(tool, output) && !isDocumentationFile(tool.filepath)) {
             this.files.add(tool.filepath);
-            this.checks.clear();
+            this.changed();
             return;
         }
         // Work of other agents that came into the project is checked here like the agent's own.
         const brought = tool.type === 'team' ? /^\[team merge\] Brought in .*?'s? work: (.+)$/m.exec(output)?.[1].split(', ').filter(file => file !== 'nothing new' && !isDocumentationFile(file)) : undefined;
-        if (brought?.length) { brought.forEach(file => this.files.add(file)); this.checks.clear(); return; }
+        if (brought?.length) { brought.forEach(file => this.files.add(file)); this.changed(); return; }
         // A rename through the language server changed these files.
         const renamed = tool.type === 'lsp' && tool.action === 'rename' ? /^Rename .+ in \d+ files?: (.+)$/.exec(output)?.[1].split(', ').filter(file => !isDocumentationFile(file)) : undefined;
-        if (renamed?.length) { renamed.forEach(file => this.files.add(file)); this.checks.clear(); return; }
+        if (renamed?.length) { renamed.forEach(file => this.files.add(file)); this.changed(); return; }
         if (tool.type === 'browser_expect') {
             if (!this.files.size) { return; }
             const seen = /^\[browser_expect: (.*)\] (PASSED|FAILED): ([^\n]*)/.exec(output);
@@ -50,6 +55,8 @@ export class TurnChecks {
         if (output.startsWith('Denied:')) { this.denied = true; return; }
         if (!this.files.size) { return; }
         if (tool.type === 'get_diagnostics' && output.startsWith('Project-local TypeScript compiler not found')) { return; }
+        // One that runs on in the background is checked when it ends (the agent gives its result then)
+        if (tool.type === 'run_terminal' && tool.background && !output.startsWith('Exit code:')) { return; }
         // Keep directory, env and flags. Different packages can run identical test scripts.
         const command = tool.type === 'get_diagnostics' ? 'tsc --noEmit' : tool.command.trim();
         const kind = classifyCheck(command);

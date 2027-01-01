@@ -180,6 +180,20 @@ Only keys pressed after the approval appears count, one at a time, so text typed
 transcript and Ctrl+O has all of it. A command is stopped after two minutes: `codico config set commandTimeout 600` gives it
 ten.
 
+**Long commands in the background.** For a command that takes longer or does not end, such as a long build, a big test
+suite or a watcher, Codico starts it in the background and goes on working. It asks first, as for any command, and the
+same rules, hooks and sandbox apply. Such a command has no time limit, and up to eight run at once.
+
+- Codico reads the result when the command ends, or waits for it when it needs it. A test run that passes in the
+  background counts as checking the change, unless code changed after it started.
+- When a reply is done and a command still runs, it goes on, and the status line says `1 running`. Once it ends, the
+  chat tells you, and Codico reads the result with your next message.
+- `/running` lists the commands and the apps that run, shows their output and stops one. It works while Codico works too.
+- Esc stops the reply, not the commands in the background. `/new` leaves them running. They all stop when you leave Codico.
+
+In one-shot runs, in the SDK and for the agents of a team, what still runs when the request ends is stopped; the model is
+told so before it finishes. An editor over ACP keeps them until the session closes.
+
 **Questions.** When Codico needs a decision that is yours, it asks and offers the answers as a menu: Enter takes one, Space
 marks several where more than one can apply, and "Something else…" (or Esc) lets you type your own. In `codico agent` runs
 nobody can answer, so it decides for itself and says what it assumed.
@@ -297,6 +311,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/pipeline [name] [key=value…]` | Run a pipeline of agents from `.codico/pipelines`; alone, the list (see [Pipelines](#pipelines)) |
 | `/dashboard` | The agents, jobs, questions and task boards of every project, live: interrupt, stop, answer (see [The dashboard](#the-dashboard)) |
 | `/background <task>` | Hand a task to Codico in a git worktree and branch of its own, and keep working (see [Background tasks](#background-tasks-jobs-and-schedules)) |
+| `/running` | The commands and apps that Codico runs in the background: their output, stop one (see [Using the terminal](#using-the-terminal)) |
 | `/jobs` | The background tasks: answer what one asks, see what it did, review, merge, open a pull request, reply, stop, discard |
 | `/repos [add\|remove]` | The repositories a team works across, in dependency order; add one or take one out |
 | `/models` | A model for each kind of work, and what happens when a model fails |

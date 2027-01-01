@@ -48,7 +48,7 @@ You need Node.js 20 or later. You don't need an editor or a Codico account. To t
 | **Your choice of model** | Run a local model, use your own API key, or use the Claude Code or Codex login you already have. Switch with `/model` during a conversation. |
 | **Private if you want it** | With a model on your computer, your code isn't sent to a cloud model. `codico local recommend` finds the models your computer runs well, and `codico local bench` measures them. Codico collects no telemetry. |
 | **You approve changes** | You see the diff before a file changes and the command before it runs. Approve it, edit it, or say what to do instead. |
-| **You see what happens** | A command's output appears as it runs. Diagrams in answers are drawn right in the terminal. When a decision is yours, Codico asks and gives you answers to choose from. |
+| **You see what happens** | A command's output appears as it runs, and a long one can run in the background while Codico goes on. Diagrams in answers are drawn right in the terminal. When a decision is yours, Codico asks and gives you answers to choose from. |
 | **Easy to go back** | `/undo` puts files back. `/rewind` takes the files and the conversation back to an earlier request. Both need git installed. |
 | **Agents side by side** | `/team` splits a task among agents that work at the same time, each in its own copy of the project. Their work comes in after you approve it. They message each other, share a task board, start by themselves once the tasks they wait for are done, and come back with the conversation after a restart. `codico pipeline` runs such steps from a file, and `codico dashboard` shows the agents of every project. |
 | **Checks its work** | After a change, Codico tells you whether the project's tests or checks passed, or that nothing was verified. With the browser on, it starts your dev server and checks the page itself: what it shows, its errors, its dialogs. A reviewer model then reads each change and Codico fixes what it finds (`autoReview`, on by default). |
@@ -96,6 +96,7 @@ In Agent mode, press `a` on a command to always allow it in this folder, such as
 | `/web` | let Codico search the web and read docs (free: DuckDuckGo, or your own SearXNG) |
 | `/pr` | share your branch's pull request; `/pr create` opens one, `/pr comments` works through its review |
 | `/background` | hand a task to Codico on a branch of its own and keep working; `/jobs` to review and merge its work |
+| `/running` | see the output of the commands Codico runs in the background, or stop one |
 | `/edits` | hold Codico's changes and review them when the request ends: all, change by change, or none |
 | `/commit` | commit what the conversation changed, with a message the model writes (`autoCommit` does it after each request) |
 | `/coverage` | ask for tests of the lines no test runs, from your coverage report |
@@ -231,7 +232,7 @@ console.log(agent.lastVerification?.status);     // 'passed', 'failed' or 'unver
 | `ollamaUrl` | Address of a local OpenAI-compatible server |
 | `maxSteps`, `effort` | The most model requests per run, and how hard the model thinks: `'low'`, `'medium'` or `'high'` |
 | `canAsk` | `true` lets the model end a reply with a question; `false` tells it to decide for itself |
-| `commandTimeoutSeconds` | Seconds a command may run (120 unless set) |
+| `commandTimeoutSeconds` | Seconds a command may run (120 unless set). One the model starts in the background has no limit, and is stopped when the run ends. |
 | `extraInstructions` | Text added to the system prompt |
 
 | Event | Carries |
