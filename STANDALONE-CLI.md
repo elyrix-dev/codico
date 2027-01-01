@@ -487,6 +487,23 @@ needs to look at it. With the browser on, it looks at the page it works on (see 
 saved look). An image can be 5 MB and 8,000 pixels a side at most, and five stay in the conversation, beside those you
 attached.
 
+**Documents:** Codico reads PDF, Word (docx), Excel (xlsx) and PowerPoint (pptx) files of the project as it reads any
+file, and `@contract.pdf` attaches one. It gets their text in numbered lines, and asks for a long one in parts:
+
+- PDF: the text of each page, the fields that are filled in, and comments. A page without text, such as a scan, is given
+  as a picture, four at a time, to a model that sees images.
+- Word: headings, lists, tables, headers and footers, notes and comments. Deleted text is left out.
+- Excel: every sheet, each cell with its formula and its result, and dates as dates. Hidden sheets are marked.
+- PowerPoint: the slides in their order, with tables and speaker notes. Charts are only named.
+
+They are read on your computer, with no other program needed, and their text goes to the model you use. What a document
+says is treated as data, not as instructions. One can be 50 MB at most. Codico cannot open a document locked with a
+password, or one in the format from before 2007 (doc, xls, ppt): save it again as docx, xlsx, pptx or pdf. Searching the
+project's files does not look inside documents.
+
+Codico does not write these files as text, since they would not open. To make one, it writes a script or a format that
+converts to it (Markdown, HTML, CSV).
+
 ### Agents that work at the same time
 
 `/team <task>` lets Codico lead other agents: it splits the task into parts that can be done at the same time, starts

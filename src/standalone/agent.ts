@@ -126,7 +126,7 @@ const DESKTOP_DEFINITION: NativeToolDefinition = {
 /** The CLI's own definitions where they differ from the editor's: what its tools do here. */
 function cliDefinition(tool: NativeToolDefinition): NativeToolDefinition {
     if (tool.name === 'browser_screenshot') { return BROWSER_SCREENSHOT_DEFINITION; }
-    if (tool.name === 'read_file') { return { ...tool, description: `${tool.description} An image (png, jpg, gif, webp) is given to you to look at.` }; }
+    if (tool.name === 'read_file') { return { ...tool, description: `${tool.description} An image (png, jpg, gif, webp) is given to you to look at. A PDF, Word, Excel or PowerPoint file is given as its text, in numbered lines, and the pages of a PDF without text as pictures: no script is needed to read one.` }; }
     if (tool.name === 'app') { return { ...tool, description: APP_DESCRIPTION }; }
     if (tool.name === 'browser_expect') { return { ...tool, description: BROWSER_EXPECT_CLI }; }
     if (tool.name === 'debug') { return { ...tool, description: `${tool.description} ${DEBUG_CLI}` }; }
