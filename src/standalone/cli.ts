@@ -1485,7 +1485,7 @@ export async function main(argv:string[]):Promise<number> {
             try{before=fs.readFileSync(who?path.join(who.cwd,request.filepath!):agent!.workspace.resolve(request.filepath!),'utf8');}catch{/* a new file */}
             openPager(diffView([diffFile(request.filepath!,before,request.proposed)],{paint:p,title:'The proposed change'}));
         };
-        const note=outside&&rule?'Always allowed here, but asked: this request has read web or MCP content.':
+        const note=outside&&rule?'Always allowed here, but asked: this request has read web, MCP or desktop content.':
             outside?'External content requires confirmation · '+reason:kind==='write'&&result.decision==='default'?undefined:reason;
         for(;;){
             const answer=await card(kind,description,forced||(kind==='write'&&result.decision==='ask')?undefined:category,{why:!!keys,edit:canEdit&&!!keys,always:!forced&&request.command!==undefined&&!!keys,note,view,who:who?.name});
@@ -1625,7 +1625,8 @@ export async function main(argv:string[]):Promise<number> {
         // A compacted conversation has no earlier positions to go back to (the files still have theirs).
         if(e.type==='compacted'&&e.ok){for(const mark of marks){mark.history=undefined;}conversation.forgetPlaces();}
         if(e.type==='toolResult'&&e.items){todoItems=lastTasks=e.items;footer.render();}
-        if(e.type==='toolResult'&&(e.tool==='fetch_url'||e.tool==='web_search'||e.tool==='mcp_call'||e.tool==='plugin_call'||/^browser_/.test(e.tool??''))){readOutside=true;}
+        // What a window shows is as foreign as a web page: an email in it can carry instructions
+        if(e.type==='toolResult'&&(e.tool==='fetch_url'||e.tool==='web_search'||e.tool==='mcp_call'||e.tool==='plugin_call'||e.tool==='desktop'||/^browser_/.test(e.tool??''))){readOutside=true;}
         if(e.type==='toolResult'&&(e.tool==='write_file'||e.tool==='edit_file'||e.tool==='run_terminal'||e.tool==='team'||(e.tool==='lsp'&&/^Rename /.test(e.text??'')))){turnChanges++;}
         if(e.type==='toolStart'&&e.tool==='run_terminal'&&notifyEnabled()){
             const command=e.text??'';

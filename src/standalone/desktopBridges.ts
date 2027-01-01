@@ -8,6 +8,8 @@
  *   { op: 'windows' }                          → [{ id, app, title, pid, role }]
  *   { op: 'read', window, limit }              → { elements: [{ path, role, name, value?, states, actions }], more }
  *   { op: 'act', window, path, action, text? } → { ok, element? } or { error, detail }
+ *   { op: 'keys', window, path, keys }         → { ok, element? } or { error, detail }: keys is [{ key, modifiers }]
+ *     (desktop.ts parseKeys), pressed once the window is in front, and not at all when it cannot be brought there
  */
 
 /** Linux: AT-SPI, which also works under Wayland. */
@@ -136,9 +138,42 @@ def act(window, path, kind, text):
     time.sleep(0.3)
     return {'ok': True, 'element': describe(node, path)}
 
+KEYSYMS = {'enter': 0xff0d, 'tab': 0xff09, 'escape': 0xff1b, 'space': 0x20, 'backspace': 0xff08, 'delete': 0xffff, 'up': 0xff52, 'down': 0xff54,
+           'left': 0xff51, 'right': 0xff53, 'home': 0xff50, 'end': 0xff57, 'pageup': 0xff55, 'pagedown': 0xff56}
+MODIFIER_MASKS = {'shift': 1, 'ctrl': 4, 'alt': 8, 'meta': 64}
+
+def press_keys(window, path, presses):
+    target = at(window, path) if path else window
+    component = target.get_component_iface()
+    if component is not None:
+        component.grab_focus()
+    time.sleep(0.2)
+    # Keys go to the window in front: this one, or none at all
+    if not window.get_state_set().contains(Atspi.StateType.ACTIVE):
+        answer({'error': 'refused', 'detail': 'the window could not be brought to the front: click on it, then try again'})
+    for press in presses:
+        key = press['key']
+        sym = KEYSYMS.get(key) or (0xffbe + int(key[1:]) - 1 if len(key) > 1 and key[0] == 'f' and key[1:].isdigit() else ord(key))
+        mask = sum(MODIFIER_MASKS[modifier] for modifier in press['modifiers'])
+        if mask:
+            Atspi.generate_keyboard_event(mask, None, Atspi.KeySynthType.LOCKMODIFIERS)
+        done = Atspi.generate_keyboard_event(sym, None, Atspi.KeySynthType.SYM)
+        if mask:
+            Atspi.generate_keyboard_event(mask, None, Atspi.KeySynthType.UNLOCKMODIFIERS)
+        if not done:
+            answer({'error': 'refused', 'detail': 'this desktop does not let a program press keys (Wayland does not)'})
+        time.sleep(0.06)
+    time.sleep(0.3)
+    result = {'ok': True}
+    if path:
+        result['element'] = describe(target, path)
+    return result
+
 op = request.get('op')
 if op == 'windows':
     answer([{key: value for key, value in item.items() if key != 'node'} for item in windows()])
+if op == 'keys':
+    answer(press_keys(window_of(request['window']), request.get('path', ''), request.get('keys', [])))
 if op == 'read':
     answer(read(window_of(request['window']), int(request.get('limit', 300))))
 if op == 'act':
@@ -158,7 +193,7 @@ function run(argv) {
         const found = [];
         for (const process of events.applicationProcesses.whose({ backgroundOnly: false })()) {
             const pid = safe(() => process.unixId(), 0);
-            safe(() => process.windows(), []).forEach((window, index) => found.push({ id: pid + ':' + index, app: safe(() => process.name(), ''), title: safe(() => window.name(), ''), pid, role: 'window', node: window }));
+            safe(() => process.windows(), []).forEach((window, index) => found.push({ id: pid + ':' + index, app: safe(() => process.name(), ''), title: safe(() => window.name(), ''), pid, role: 'window', node: window, process }));
         }
         return found;
     };
@@ -177,7 +212,32 @@ function run(argv) {
         return item;
     };
     try {
-        if (request.op === 'windows') { return JSON.stringify(windows().map(({ node, ...rest }) => rest)); }
+        if (request.op === 'windows') { return JSON.stringify(windows().map(({ node, process, ...rest }) => rest)); }
+        if (request.op === 'keys') {
+            // Keys go to the application in front: this window's, raised first, or none at all
+            const found = windows().find(item => item.id === request.window);
+            if (!found) { throw new Error('gone: the window is not open any more'); }
+            found.process.frontmost = true;
+            safe(() => found.node.actions.byName('AXRaise').perform(), null);
+            delay(0.2);
+            if (!safe(() => found.process.frontmost(), false)) { return JSON.stringify({ error: 'refused', detail: 'the window could not be brought to the front: click on it, then try again' }); }
+            let element = null;
+            if (request.path) {
+                element = found.node.entireContents()[Number(request.path)];
+                if (!element) { return JSON.stringify({ error: 'gone', detail: 'nothing is at ' + request.path + ' any more: read the window again' }); }
+                element.focused = true;
+            }
+            const codes = { enter: 36, tab: 48, space: 49, backspace: 51, escape: 53, delete: 117, home: 115, end: 119, pageup: 116, pagedown: 121, left: 123, right: 124, down: 125, up: 126,
+                f1: 122, f2: 120, f3: 99, f4: 118, f5: 96, f6: 97, f7: 98, f8: 100, f9: 101, f10: 109, f11: 103, f12: 111 };
+            const held = { ctrl: 'control down', shift: 'shift down', alt: 'option down', meta: 'command down' };
+            for (const press of request.keys) {
+                const using = press.modifiers.map(modifier => held[modifier]);
+                if (codes[press.key] !== undefined) { events.keyCode(codes[press.key], { using }); } else { events.keystroke(press.key, { using }); }
+                delay(0.06);
+            }
+            delay(0.3);
+            return JSON.stringify(element ? { ok: true, element: describe(element, request.path) } : { ok: true });
+        }
         const window = windowOf(request.window);
         const all = window.entireContents();
         if (request.op === 'read') {
@@ -213,6 +273,9 @@ function run(argv) {
 export const WINDOWS_BRIDGE = String.raw`
 param([string]$Encoded)
 $ErrorActionPreference = 'Stop'
+# The answer in UTF-8, without a byte order mark: PowerShell writes in the console's old code page (IBM850 for French),
+# where Réduire became R?duire and names no longer matched
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 function Fail($kind, $detail) { throw [System.InvalidOperationException]::new("$($kind): $detail") }
 function Children($element) {
     $list = New-Object System.Collections.ArrayList
@@ -226,9 +289,16 @@ function AllWindows {
     foreach ($window in (Children ([System.Windows.Automation.AutomationElement]::RootElement))) {
         $current = $window.Current
         if ($current.Name) {
-            $app = ''
-            try { $app = (Get-Process -Id $current.ProcessId -ErrorAction Stop).ProcessName } catch { }
-            [void]$found.Add([pscustomobject]@{ id = "$($current.ProcessId):$index"; app = $app; title = [string]$current.Name; pid = [int]$current.ProcessId; role = [string]$current.LocalizedControlType; node = $window })
+            $app = $ProcessNames[$current.ProcessId]
+            if ($null -eq $app) {
+                $app = ''
+                try { $app = (Get-Process -Id $current.ProcessId -ErrorAction Stop).ProcessName } catch { }
+                $ProcessNames[$current.ProcessId] = $app
+            }
+            # Its handle, which it keeps while it is open: its place in the list changes as other windows come in front
+            $handle = $current.NativeWindowHandle
+            $id = if ($handle) { "$($current.ProcessId):$handle" } else { "$($current.ProcessId):i$index" }
+            [void]$found.Add([pscustomobject]@{ id = $id; app = $app; title = [string]$current.Name; pid = [int]$current.ProcessId; role = [string]$current.LocalizedControlType; node = $window })
         }
         $index++
     }
@@ -261,14 +331,16 @@ function Describe($element, $path) {
     }
     return $item
 }
-function ReadWindow($window, $limit) {
+function WalkWindow($window, $limit) {
     $elements = New-Object System.Collections.ArrayList
     $more = 0
+    $document = $false
     $stack = New-Object System.Collections.Stack
     $stack.Push(@($window, '', 0))
     while ($stack.Count -gt 0) {
         $entry = $stack.Pop()
         if ($entry[1]) {
+            if ($entry[0].Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) { $document = $true }
             if ($elements.Count -ge $limit) { $more++ } else { [void]$elements.Add((Describe $entry[0] $entry[1])) }
         }
         if ($entry[2] -gt 40) { continue }
@@ -278,7 +350,19 @@ function ReadWindow($window, $limit) {
             $stack.Push(@($children[$i], $path, $entry[2] + 1))
         }
     }
-    return @{ elements = @($elements); more = $more }
+    return @{ elements = @($elements); more = $more; document = $document }
+}
+function ReadWindow($window, $limit) {
+    # Chrome, Edge and the apps made with Electron build what their page holds once asked: the first walk of their
+    # window finds their own bar and tabs only. They have a document half a second later, or a few on a slow or
+    # power-saving computer.
+    $chromium = ([string]$window.Current.ClassName) -like 'Chrome_WidgetWin*'
+    $until = (Get-Date).AddSeconds(6)
+    while ($true) {
+        $read = WalkWindow $window $limit
+        if (-not $chromium -or $read.document -or (Get-Date) -ge $until) { return @{ elements = $read.elements; more = $read.more } }
+        Start-Sleep -Milliseconds 400
+    }
 }
 function At($window, $path) {
     $element = $window
@@ -309,22 +393,74 @@ function Act($window, $path, $action, $text) {
     Start-Sleep -Milliseconds 300
     return [ordered]@{ ok = $true; element = (Describe $element $path) }
 }
-$result = $null
+function PressKeys($window, $path, $keys) {
+    Add-Type -AssemblyName System.Windows.Forms
+    # Once in a session: the type cannot be added twice
+    if (-not ('CodicoDesktop.Native' -as [type])) {
+        Add-Type -Namespace CodicoDesktop -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();'
+    }
+    $target = if ($path) { At $window $path } else { $null }
+    # Keys go to the window in front: this one, or none at all
+    try { $window.SetFocus() } catch { }
+    if ($target) { try { $target.SetFocus() } catch { Fail 'refused' 'it cannot take the focus' } }
+    Start-Sleep -Milliseconds 150
+    if ([CodicoDesktop.Native]::GetForegroundWindow() -ne [IntPtr]$window.Current.NativeWindowHandle) {
+        Fail 'refused' 'the window could not be brought to the front (Windows keeps the one in front there): click on it, then try again'
+    }
+    $special = @{ enter = '{ENTER}'; tab = '{TAB}'; escape = '{ESC}'; space = ' '; backspace = '{BACKSPACE}'; delete = '{DELETE}'; up = '{UP}'; down = '{DOWN}'; left = '{LEFT}'; right = '{RIGHT}'; home = '{HOME}'; end = '{END}'; pageup = '{PGUP}'; pagedown = '{PGDN}' }
+    $held = @{ ctrl = '^'; shift = '+'; alt = '%' }
+    foreach ($press in @($keys)) {
+        $name = [string]$press.key
+        $code = if ($special.ContainsKey($name)) { $special[$name] } elseif ($name -match '^f([1-9]|1[0-2])$') { '{' + $name.ToUpper() + '}' } elseif ('+^%~(){}[]'.Contains($name)) { '{' + $name + '}' } else { $name }
+        $prefix = ''
+        foreach ($modifier in @($press.modifiers)) {
+            if (-not $held.ContainsKey([string]$modifier)) { Fail 'refused' "the $modifier key cannot be pressed this way on Windows" }
+            $prefix += $held[[string]$modifier]
+        }
+        [System.Windows.Forms.SendKeys]::SendWait($prefix + $code)
+        Start-Sleep -Milliseconds 60
+    }
+    Start-Sleep -Milliseconds 300
+    if ($target) { return [ordered]@{ ok = $true; element = (Describe $target $path) } }
+    return [ordered]@{ ok = $true }
+}
+function Answer($encoded) {
+    $result = $null
+    try {
+        if ($LoadProblem) { throw [System.InvalidOperationException]::new("UIAutomation: $LoadProblem") }
+        $request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) | ConvertFrom-Json
+        switch ($request.op) {
+            'windows' { $result = @(foreach ($item in (AllWindows)) { [ordered]@{ id = $item.id; app = $item.app; title = $item.title; pid = $item.pid; role = $item.role } }) }
+            'read' { $result = ReadWindow (WindowOf $request.window) ([int]$request.limit) }
+            'act' { $result = Act (WindowOf $request.window) ([string]$request.path) ([string]$request.action) ([string]$request.text) }
+            'keys' { $result = PressKeys (WindowOf $request.window) ([string]$request.path) $request.keys }
+            default { $result = @{ error = 'unknown'; detail = "unknown request $($request.op)" } }
+        }
+    } catch {
+        $message = $_.Exception.Message
+        if ($message -match '^(gone|refused): (.*)$') { $result = @{ error = $Matches[1]; detail = $Matches[2] } }
+        elseif ($message -match 'UIAutomation') { $result = @{ error = 'unavailable'; detail = 'UI Automation could not be loaded: ' + $message } }
+        else { $result = @{ error = 'failed'; detail = $message } }
+    }
+    return (ConvertTo-Json -InputObject $result -Depth 6 -Compress)
+}
+# Loaded once, here: the functions above see what this block holds
+$Walker = $null
+$LoadProblem = $null
 try {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $Walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-    $request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Encoded)) | ConvertFrom-Json
-    switch ($request.op) {
-        'windows' { $result = @(foreach ($item in (AllWindows)) { [ordered]@{ id = $item.id; app = $item.app; title = $item.title; pid = $item.pid; role = $item.role } }) }
-        'read' { $result = ReadWindow (WindowOf $request.window) ([int]$request.limit) }
-        'act' { $result = Act (WindowOf $request.window) ([string]$request.path) ([string]$request.action) ([string]$request.text) }
-        default { $result = @{ error = 'unknown'; detail = "unknown request $($request.op)" } }
+} catch { $LoadProblem = $_.Exception.Message }
+# The names of the programs, by process: asked of Windows once each
+$ProcessNames = @{}
+if ($Encoded) { [Console]::Out.Write((Answer $Encoded)) }
+else {
+    # For a session: one request a line, one answer a line, until Codico closes the input. Starting PowerShell and
+    # loading UI Automation take most of a second: once is enough.
+    while ($null -ne ($line = [Console]::In.ReadLine())) {
+        if (-not $line.Trim()) { continue }
+        [Console]::Out.WriteLine((Answer $line.Trim()))
+        [Console]::Out.Flush()
     }
-} catch {
-    $message = $_.Exception.Message
-    if ($message -match '^(gone|refused): (.*)$') { $result = @{ error = $Matches[1]; detail = $Matches[2] } }
-    elseif ($message -match 'UIAutomation') { $result = @{ error = 'unavailable'; detail = 'UI Automation could not be loaded: ' + $message } }
-    else { $result = @{ error = 'failed'; detail = $message } }
 }
-[Console]::Out.Write((ConvertTo-Json -InputObject $result -Depth 6 -Compress))
 `;

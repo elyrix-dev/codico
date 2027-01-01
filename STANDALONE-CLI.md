@@ -1205,7 +1205,7 @@ action or a web page does the same as turning that kind on for the session.
 well-known build and test tools with routine arguments (`npm test *`). Such a rule covers more arguments to that program and
 nothing else: `npm test; rm -rf ~`, `npm test | sh` and `npm test > file` still ask. The rules are kept in
 `~/.codico/workspaces.json`, never read from the project, and `/permissions` lists, adds and forgets them. In a request that
-has read web, browser or MCP content they ask again, because such content could try to steer the command.
+has read web, browser, desktop or MCP content they ask again, because such content could try to steer the command.
 
 **Read-only commands** are the ones that can only look: `git status`, `git diff`, `git log`, `git show`, listing branches
 and tags, `ls`, `dir`, `cat`, `head`, `grep`, `rg`, `find` and the like, and `--version` of the usual tools. The check is
@@ -1518,22 +1518,35 @@ system's accessibility interface, which is how screen readers see them:
 - `desktop windows` lists the open windows;
 - `desktop read` lists the elements of one, each with a path (such as `0/1`), its role, name, value, states and actions;
 - `click`, `type` (replaces a field's text), `focus` and `toggle` act on one element, named by its path or its name;
+- `key` presses keys in a window, or on one of its elements: a key or a combination (`enter`, `escape`, `ctrl+enter`),
+  several with spaces between them (`tab tab enter`). Keys go to the window in front, so Codico brings the window to the
+  front first, and presses nothing if it cannot. Under Wayland, no program can press keys;
 - `desktop open` starts the program under test without waiting for it, and gives its window.
 
 It works by what the controls are and what they are called, not by pixels, so it also works with models that read only
 text, and under Wayland. Each step is asked first, because what a window shows goes to the model; `a` allows desktop
-actions for the session. Starting a program is always asked: it runs as you, outside the sandbox, until Codico ends. In
-Auto mode, the other steps run without asking.
+actions for the session. In Auto mode, the other steps run without asking.
+
+Starting a program (`desktop open`) asks every time, in Auto mode too, because it runs as you, outside the sandbox, until
+Codico ends. A browser opening a web address asks too: text in a window could ask for an address that carries away what was
+read. What a window shows counts as outside content, so once a request has read one, commands beyond read-only ones ask
+again in it. A browser given only web addresses is started without a shell, so the `&` in an address cannot start another
+command. On Windows, a program named without its folder is also found where Windows' own `start` finds it, so `chrome`
+works although Chrome is not on the PATH.
+When the program hands its work to a copy already running (Chrome opening a tab), Codico says which window opened or
+changed.
 
 | System | How | What it needs |
 | --- | --- | --- |
 | Linux | AT-SPI | `python3-gi` and `gir1.2-atspi-2.0` (installed with GNOME and KDE) |
 | macOS | System Events | The Accessibility permission for the terminal (System Settings → Privacy & Security) |
-| Windows | UI Automation | Nothing more (PowerShell) |
+| Windows | UI Automation | Nothing more (PowerShell, started once per session) |
 
 A program shows its controls only if it supports accessibility. GTK, Qt, Windows Forms, WPF and Cocoa apps do. Programs
 started from an editor may have it turned off (VS Code sets `NO_AT_BRIDGE=1`); `desktop open` turns it back on for what it
-starts. Electron apps need `--force-renderer-accessibility`. `codico doctor` says whether desktop control works here.
+starts. Chrome, Edge and Electron apps build what their page holds only once something asks for it. On Windows,
+`desktop read` waits for the page. On other systems, start them with `--force-renderer-accessibility` if their pages stay
+empty. `codico doctor` says whether desktop control works here.
 
 **Visual regressions.** With the browser, the agent can save the look of a page and compare later versions with it.
 `browser_screenshot` with a `baseline` name saves the whole page (or one element, with `selector`) as

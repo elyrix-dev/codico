@@ -62,7 +62,7 @@ export function evaluationToolTarget(tool: ToolCall): string {
         case 'lsp':
             return clip(`${tool.action} ${tool.symbol ?? ''} ${tool.file}`.replace(/\s+/g, ' '));
         case 'desktop':
-            return clip(`${tool.action} ${tool.element ?? ''} ${tool.window ?? tool.command ?? ''}`.replace(/\s+/g, ' ').trim());
+            return clip(`${tool.action} ${tool.element ?? ''} ${tool.window ?? tool.launch ?? ''}`.replace(/\s+/g, ' ').trim());
         case 'chat_command':
             return clip(tool.command);
         case 'debug_get_variables':

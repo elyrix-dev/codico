@@ -279,7 +279,7 @@ test('the chat in a terminal', { concurrency: 4 }, async t => {
       const session = start(t, { url, cwd, home, args: ['--model', 'ollama/test-model', '--ollama-url', url, '--allow-edits', '--allow-commands', '--allow-web'] });
       await session.until(READY, 'the prompt');
       await session.type('read the web, then count', KEYS.enter);
-      await session.until(/Always allowed here, but asked: this request has read web or MCP content\.\s+Run command: npm --version/, 'the question again');
+      await session.until(/Always allowed here, but asked: this request has read web, MCP or desktop content\.\s+Run command: npm --version/, 'the question again');
       await session.send(KEYS.esc);
       await session.until(/Read and counted\./, 'the end of the turn');
     }),
