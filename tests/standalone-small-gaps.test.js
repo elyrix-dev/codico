@@ -118,6 +118,7 @@ test('in the chat: /duplicate goes on in a copy of the conversation; the origina
 // ── The MCP catalog ─────────────────────────────────────────────────────────────
 
 test('the MCP catalog: listed, a server of it added by its name alone, and marked as added', async t => {
+  isolatedHome(t);   // whoever runs this may be signed in to one of them
   const dir = tempDir(t, 'codico-catalog-');
   assert.deepEqual(m.MCP_CATALOG.map(entry => entry.id), ['playwright', 'chrome-devtools', 'context7', 'memory', 'sequential-thinking']);
   const listed = context(dir);

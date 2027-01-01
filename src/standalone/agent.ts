@@ -275,7 +275,7 @@ command: npm test
 \`\`\`mcp_call
 server: server-name
 tool: tool-name
-args: {}
+args: {"name":"value"}
 \`\`\`
 \`\`\`update_todo
 - [~] Inspect callers

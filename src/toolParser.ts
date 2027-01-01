@@ -800,6 +800,19 @@ function parseEditFileBlock(body: string): EditFileTool | null {
 }
 
 /**
+ * The arguments for an MCP tool, from a call a model wrote as text. Each argument on a line of its own is one way; the other,
+ * `args: {…}`, puts them all in one object, which is read as an argument named "args": unwrapped here, unless the tool has one.
+ * Text that is not a JSON object gives a problem to tell the model: sent as it is, the tool would only refuse it.
+ */
+export function mcpArguments(args: Record<string, unknown>, schema: unknown): { args: Record<string, unknown>; problem?: string } {
+    const properties = (schema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {};
+    if (Object.keys(args).length !== 1 || !('args' in args) || 'args' in properties) { return { args }; }
+    const inner = args.args;
+    if (inner && typeof inner === 'object' && !Array.isArray(inner)) { return { args: inner as Record<string, unknown> }; }
+    return { args, problem: 'args must be one valid JSON object, such as {"name":"value"}, with line breaks inside a text written as \\n. Nothing was called: write the call again.' };
+}
+
+/**
  * Parse an mcp_call block body:
  *   server: <name>
  *   tool: <tool-name>

@@ -9,6 +9,7 @@ import * as readline from 'node:readline';
 import { loadPolicy } from './risk';
 import { buildMcpEnvironment } from '../mcpEnvironment';
 import { wrapUntrusted } from '../untrustedContent';
+import { mcpArguments } from '../toolParser';
 import type { CliApproval } from './nodeWorkspace';
 import { McpAuthRequired, accessToken, refreshAccess, signIn, SignInOptions } from './mcpAuth';
 import { knownRemote } from './mcpKnown';
@@ -433,7 +434,11 @@ export class StdioMcp {
     }
     async call(server:string,tool:string,args:Record<string,unknown>,signal:AbortSignal):Promise<string> {
         const conn=this.connections.get(server);
-        if (!conn || !this.tools.some(t=>t.server===server && t.name===tool)){return 'MCP tool not connected: '+server+'/'+tool;}
+        const known=this.tools.find(t=>t.server===server && t.name===tool);
+        if (!conn || !known){return 'MCP tool not connected: '+server+'/'+tool;}
+        const given=mcpArguments(args,known.inputSchema);
+        if (given.problem){return '[MCP tool error]\n'+given.problem;}
+        args=given.args;
         const result=this.policy.check('mcp',server+'/'+tool);
         if(result.decision==='deny'){return 'Denied: '+result.reason;}
         if (!(this.acceptRules&&result.decision==='allow')&&!await this.approve('command','Call MCP tool '+server+'/'+tool+' with '+shownCall(args),true)) {

@@ -127,6 +127,10 @@ export function toolLabel(tool: string): string {
     return TOOL_LABELS[tool] ?? tool.replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase());
 }
 
+/** What came from outside (an MCP answer) is in a block: its first words, not the lines that open it. */
+const firstWords = (lines: string[]): string | undefined =>
+    lines.find(l => l.trim() && !/^<\/?untrusted_content\b|^\[Note\] The block above|^\[MCP tool error\]$/.test(l.trim()));
+
 /** One-line human summary of a tool result. */
 export function summarizeResult(tool: string, text: string, ok: boolean): { summary: string; preview: string[]; quiet?: boolean } {
     const clean = sanitize(text);
@@ -144,6 +148,7 @@ export function summarizeResult(tool: string, text: string, ok: boolean): { summ
         if (/ENOENT|no such file or directory|cannot find the (?:file|path)/i.test(clean)) { return { summary: 'Not found', preview: [], quiet: true }; }
         if (/Ignored workspace path/.test(clean)) { return { summary: 'Skipped: excluded by .codicoignore', preview: [], quiet: true }; }
         if (/Protected path/.test(clean)) { return { summary: 'Skipped: protected file (.git, .env…)', preview: [], quiet: true }; }
+        if (tool === 'mcp_call') { return { summary: truncate(firstWords(lines) ?? 'The tool failed without saying why', 300), preview: [] }; }
         return { summary: lines[0].replace(/^(?:Tool error:|\[team \w+\] ERROR:)\s*/, '').slice(0, 300), preview: [] };
     }
     switch (tool) {
@@ -186,8 +191,7 @@ export function summarizeResult(tool: string, text: string, ok: boolean): { summ
         }
         case 'team': return { summary: truncate((lines[0] ?? '').replace(/^\[team \w+\] /, '').replace(/ (?:Start the other|Wait for it to|When the other)[\s\S]*$/, ''), 160) || 'Done', preview: [] };
         default:
-            // What came from outside (an MCP answer) is in a block: its first words, not the line that opens it.
-            return { summary: truncate(lines.find(l => l.trim() && !/^<\/?untrusted_content\b|^\[Note\] The block above/.test(l.trim())) ?? 'Done', 160), preview: [] };
+            return { summary: truncate(firstWords(lines) ?? 'Done', 160), preview: [] };
     }
 }
 

@@ -738,7 +738,11 @@ export function nativeToolCallToToolCall(call: NativeToolCall): ToolCall | null 
         case 'mcp_call': {
             const server = stringArg(args, 'server');
             const tool = stringArg(args, 'tool');
-            const rawArgs = args.args;
+            let rawArgs = args.args;
+            // Some models give the object as text. What cannot be read is passed on, to be refused with the reason.
+            if (typeof rawArgs === 'string' && rawArgs.trim()) {
+                try { rawArgs = JSON.parse(rawArgs) as unknown; } catch { rawArgs = { args: rawArgs }; }
+            }
             return server && tool
                 ? { type: 'mcp_call', server, tool, args: rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs as Record<string, unknown> : {} }
                 : null;

@@ -192,6 +192,39 @@ test('a question of the server in the middle of a call goes to the person, and t
   assert.equal(mcp.statuses[0].state, 'sign-in');
 });
 
+test('a call written as text, as a model through a login writes it: its fields reach the server, in both ways of writing them', async t => {
+  isolatedHome(t);
+  const { seen } = await mailServer(t);
+  const cwd = tempDir(t, 'codico-mail-');
+  await command(cwd).run(['add', 'mail']);
+  await command(cwd).run(['login', 'mail']);
+  const approvals = [];
+  const mcp = new m.StdioMcp(cwd, async (_kind, text) => { approvals.push(text); return true; }, new Set(), undefined, false,
+    async () => ({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } }));
+  t.after(() => mcp.close());
+  await mcp.connect(m.loadMcpConfig(cwd));
+  const block = body => '```mcp_call\nserver: mail\ntool: send_message\n' + body + '\n```';
+  const replies = [
+    block('args: {"to":["bob@example.com"],"body":"One\\nTwo"}'),
+    block('args: {\n  "to": ["bob@example.com"],\n  "body": "Three"\n}'),
+    block('to: ["bob@example.com"]\nbody: Four'),
+    block('args: {"to":["bob@example.com"],"body":"Five\nSix"}'),   // a line break inside the text: not JSON
+    'Done.',
+  ];
+  const results = [];
+  const agent = new m.StandaloneAgent({ cwd, model: 'mock', permissions: 'all', mcp, approve: async () => true, onEvent: e => { if (e.type === 'toolResult') { results.push(e); } },
+    stream: async function* () { yield { type: 'content', text: replies.shift() ?? 'Done.' }; } });
+  await agent.run('write to bob');
+  assert.deepEqual(seen.sent, ['One\nTwo', 'Three', 'Four'].map(body => ({ to: ['bob@example.com'], body })));
+  assert.equal(approvals.filter(text => /send_message/.test(text)).length, 3, 'what cannot be read is not asked about');
+  assert.match(approvals.at(-3), /\nto: \["bob@example\.com"\]\nbody: One\n {4}Two$/);
+  const last = results.at(-1);
+  assert.equal(last.ok, false);
+  assert.match(m.summarizeResult('mcp_call', last.text, false).summary, /^args must be one valid JSON object/);
+  const refused = '[MCP tool error]\n<untrusted_content source="MCP mail/send">\nUnknown name "x"\n</untrusted_content>';
+  assert.equal(m.summarizeResult('mcp_call', refused, false).summary, 'Unknown name "x"');
+});
+
 test('forms: each kind of field, its limits, and what cannot be shown', () => {
   const form = m.parseForm({ message: 'x', requestedSchema: { type: 'object', required: ['n'], properties: {
     n: { type: 'integer', minimum: 1, maximum: 5 }, mail: { type: 'string', format: 'email' }, ok: { type: 'boolean', default: true },

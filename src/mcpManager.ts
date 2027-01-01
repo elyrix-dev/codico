@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { McpClient, McpTool, McpToolResult } from './mcpClient';
+import { mcpArguments } from './toolParser';
 
 export interface McpServerConfig {
     name: string;
@@ -76,7 +77,9 @@ export class McpManager {
     async callTool(serverName: string, toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<McpToolResult> {
         const client = this._clients.get(serverName);
         if (!client) { throw new Error(`MCP server "${serverName}" is not loaded`); }
-        return client.callTool(toolName, args, signal);
+        const given = mcpArguments(args, this.allTools.find(one => one.serverName === serverName && one.tool.name === toolName)?.tool.inputSchema);
+        if (given.problem) { throw new Error(given.problem); }
+        return client.callTool(toolName, given.args, signal);
     }
 
     /** True if any server is connected. */

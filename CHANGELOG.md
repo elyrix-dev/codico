@@ -12,6 +12,11 @@ All notable changes to Codico will be documented in this file.
 - **Standalone CLI: a tool that only reads can stop asking.** On the approval of an MCP tool that its server says only reads, `a` stops asking for that exact tool until Codico closes.
 - **Standalone CLI: Codico looks at images by itself.** With a model that sees them, it opens an image of the project (png, jpg, gif, webp) as it reads a file, and looks at the page in the browser with `browser_screenshot`, where it was only told that a file was saved. Comparing a page with its saved look shows the model the picture with the differences in red. A model that sees no images is told so, with what to do instead.
 
+### Fixed
+
+- **Calls to MCP tools from a model that writes them as text**, as with a Claude Code login: arguments given as `args: {…}` reached the server inside an extra `args`, and it refused them. Arguments that are not valid JSON now go back to the model with the reason. In the extension too.
+- Standalone CLI: a failed MCP call shows what the server said, not only `[MCP tool error]`.
+
 ## 0.22.0 - 2027-01-01
 
 ### Added
