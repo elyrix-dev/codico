@@ -80,7 +80,7 @@ export { THEMES, contrast, setTheme, setAccent, themeById, backgroundFrom, backg
 export { welcome, welcomeName, keyColumns } from './tui/welcome';
 export { wrapStyled, wrapNotice, SYMBOLS } from './tui/ansi';
 export { arrangeModels } from './models';
-export { copyText } from './clipboard';
+export { copyText, clipboardText } from './clipboard';
 export { diffHunks } from '../lineDiff';
 export { FullScreen, panelWidth } from './tui/fullScreen';
 export { Sidebar, overview, panelSections, duration } from './tui/sidebar';

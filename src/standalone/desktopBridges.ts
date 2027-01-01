@@ -8,6 +8,8 @@
  *   { op: 'windows' }                          → [{ id, app, title, pid, role }]
  *   { op: 'read', window, limit }              → { elements: [{ path, role, name, value?, states, actions }], more }
  *   { op: 'act', window, path, action, text? } → { ok, element? } or { error, detail }
+ *     action: click, right_click, double_click, type, focus, toggle, or scroll (text: where to; path '': the window)
+ *   { op: 'arrange', window, to }              → { ok } or { error, detail }: front, minimize, maximize, restore, close, left, right, 800x600
  *   { op: 'keys', window, path, keys }         → { ok, element? } or { error, detail }: keys is [{ key, modifiers }]
  *     (desktop.ts parseKeys), pressed once the window is in front, and not at all when it cannot be brought there
  */
@@ -128,9 +130,13 @@ def act(window, path, kind, text):
         component = node.get_component_iface()
         if component is None or not component.grab_focus():
             answer({'error': 'refused', 'detail': 'it cannot take the focus'})
+    elif kind == 'scroll':
+        component = node.get_component_iface()
+        if text or not path or component is None or not component.scroll_to(Atspi.ScrollType.ANYWHERE):
+            answer({'error': 'refused', 'detail': 'on Linux only an element can be scrolled to: name it without to, or press pagedown with key'})
     else:
         names = actions_of(node)
-        wanted = ['toggle', 'click', 'press', 'activate'] if kind == 'toggle' else ['click', 'press', 'activate', 'jump', 'open', 'toggle', 'select']
+        wanted = ['toggle', 'click', 'press', 'activate'] if kind == 'toggle' else ['showcontextmenu', 'showmenu', 'menu', 'popup'] if kind == 'right_click' else ['activate', 'open'] if kind == 'double_click' else ['click', 'press', 'activate', 'jump', 'open', 'toggle', 'select']
         chosen = next((names.index(name) for name in wanted if name in names), None)
         if chosen is None:
             answer({'error': 'refused', 'detail': 'it has no action to ' + kind + ' it' + (' (its actions: ' + ', '.join(names) + ')' if names else '')})
@@ -172,6 +178,8 @@ def press_keys(window, path, presses):
 op = request.get('op')
 if op == 'windows':
     answer([{key: value for key, value in item.items() if key != 'node'} for item in windows()])
+if op == 'arrange':
+    answer({'error': 'refused', 'detail': 'on Linux a program cannot arrange the windows of others through the accessibility interface'})
 if op == 'keys':
     answer(press_keys(window_of(request['window']), request.get('path', ''), request.get('keys', [])))
 if op == 'read':
@@ -238,6 +246,20 @@ function run(argv) {
             delay(0.3);
             return JSON.stringify(element ? { ok: true, element: describe(element, request.path) } : { ok: true });
         }
+        if (request.op === 'arrange') {
+            const found = windows().find(item => item.id === request.window);
+            if (!found) { throw new Error('gone: the window is not open any more'); }
+            const window = found.node, attribute = name => window.attributes.byName(name);
+            const size = /^(\d+)x(\d+)$/.exec(request.to);
+            if (request.to === 'front') { found.process.frontmost = true; window.actions.byName('AXRaise').perform(); }
+            else if (request.to === 'minimize') { attribute('AXMinimized').value = true; }
+            else if (request.to === 'restore') { attribute('AXMinimized').value = false; }
+            else if (request.to === 'close') { window.buttons.whose({ subrole: 'AXCloseButton' })[0].actions.byName('AXPress').perform(); }
+            else if (size) { window.size = [Number(size[1]), Number(size[2])]; }
+            else { const screen = Application('Finder').desktop.window.bounds(); const half = Math.floor(screen.width / 2); window.position = [request.to === 'right' ? half : 0, 25]; window.size = [request.to === 'maximize' ? screen.width : half, screen.height - 25]; }
+            delay(0.3);
+            return JSON.stringify({ ok: true });
+        }
         const window = windowOf(request.window);
         const all = window.entireContents();
         if (request.op === 'read') {
@@ -248,6 +270,12 @@ function run(argv) {
             const element = all[Number(request.path)];
             if (!element) { return JSON.stringify({ error: 'gone', detail: 'nothing is at ' + request.path + ' any more: read the window again' }); }
             if (request.action === 'type') { element.value = request.text || ''; }
+            else if (['right_click', 'double_click', 'scroll'].includes(request.action)) {
+                const wanted = { right_click: 'AXShowMenu', double_click: 'AXOpen', scroll: 'AXScrollToVisible' }[request.action];
+                if (request.action === 'scroll' && request.text) { return JSON.stringify({ error: 'refused', detail: 'on macOS only an element can be scrolled to: name it without to, or press pagedown with key' }); }
+                if (!safe(() => element.actions().map(action => action.name()), []).includes(wanted)) { return JSON.stringify({ error: 'refused', detail: 'it has no action for that' }); }
+                element.actions.byName(wanted).perform();
+            }
             else if (request.action === 'focus') { element.focused = true; }
             else {
                 const names = safe(() => element.actions().map(action => action.name()), []);
@@ -431,9 +459,95 @@ function At($window, $path) {
     }
     return $element
 }
+# The mouse, for what the accessibility interface has no action for: where the element is, in the window in front, if nothing covers it
+function Mouse($window, $element, $right, $times) {
+    AddNative
+    $item = Pattern $element ([System.Windows.Automation.ScrollItemPattern]::Pattern)
+    if ($item -and $element.Current.IsOffscreen) { try { $item.ScrollIntoView(); Start-Sleep -Milliseconds 200 } catch { } }
+    $handle = [IntPtr]$window.Current.NativeWindowHandle
+    if (-not [CodicoDesktop.Native]::Bring($handle)) { Fail 'refused' 'the window could not be brought to the front' }
+    # In the units of the program itself: where the screen is scaled and the program is not, Windows mixes the two for the
+    # rows of a list, and each row down is further off
+    $before = [CodicoDesktop.Native]::UnitsOf($handle)
+    try {
+        $box = $element.Current.BoundingRectangle
+        if ($box.IsEmpty -or $box.Width -lt 1 -or $box.Height -lt 1) { Fail 'refused' 'it is not on the screen' }
+        $x = [int][Math]::Floor($box.X + $box.Width / 2); $y = [int][Math]::Floor($box.Y + $box.Height / 2)
+        # What is there must be the element, something in it, or what it is in (its text in a button): not its neighbour
+        Add-Type -AssemblyName WindowsBase
+        $there = $null
+        try { $there = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point $x, $y)) } catch { }
+        if ($there -and -not (Within $there $element) -and -not (Within $element $there)) { Fail 'refused' "the $(($there.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '').ToLower()) ""$($there.Current.Name)"" is where it should be" }
+        $wrong = [CodicoDesktop.Native]::Click($handle, $x, $y, $right, $times)
+        if ($wrong) { Fail 'refused' $wrong }
+    } finally { [CodicoDesktop.Native]::Units($before) }
+}
+function Within($one, $other) {
+    for ($at = $one; $at; $at = $Walker.GetParent($at)) { if ([System.Windows.Automation.Automation]::Compare($at, $other)) { return $true } }
+    return $false
+}
+# What scrolls: the element or what it is in, else the largest part of the window that does
+function Scroller($window, $element, $across) {
+    $property = if ($across) { [System.Windows.Automation.ScrollPattern]::HorizontallyScrollableProperty } else { [System.Windows.Automation.ScrollPattern]::VerticallyScrollableProperty }
+    for ($one = $element; $one; $one = $Walker.GetParent($one)) {
+        if ($one.GetCurrentPropertyValue($property) -eq $true) { return (Pattern $one ([System.Windows.Automation.ScrollPattern]::Pattern)) }
+        if ([System.Windows.Automation.Automation]::Compare($one, $window)) { break }
+    }
+    $largest = $null; $area = 0
+    foreach ($one in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition $property, $true))) {
+        $box = $one.Current.BoundingRectangle
+        if (-not $box.IsEmpty -and $box.Width * $box.Height -gt $area) { $largest = $one; $area = $box.Width * $box.Height }
+    }
+    if ($largest) { return (Pattern $largest ([System.Windows.Automation.ScrollPattern]::Pattern)) }
+    Fail 'refused' 'nothing in it scrolls that way'
+}
+function Scroll($window, $path, $to) {
+    $element = if ($path) { At $window $path } else { $window }
+    if (-not $to) {
+        $item = Pattern $element ([System.Windows.Automation.ScrollItemPattern]::Pattern)
+        if (-not $item) { Fail 'refused' 'it cannot be scrolled to' }
+        $item.ScrollIntoView(); Start-Sleep -Milliseconds 300
+        return [ordered]@{ ok = $true }
+    }
+    $across = $to -in 'left', 'right'
+    $scroll = Scroller $window $element $across
+    $none = [System.Windows.Automation.ScrollPattern]::NoScroll
+    switch ($to) {
+        'up' { $scroll.ScrollVertical([System.Windows.Automation.ScrollAmount]::LargeDecrement) }
+        'down' { $scroll.ScrollVertical([System.Windows.Automation.ScrollAmount]::LargeIncrement) }
+        'left' { $scroll.ScrollHorizontal([System.Windows.Automation.ScrollAmount]::LargeDecrement) }
+        'right' { $scroll.ScrollHorizontal([System.Windows.Automation.ScrollAmount]::LargeIncrement) }
+        'top' { $scroll.SetScrollPercent($none, 0) }
+        'bottom' { $scroll.SetScrollPercent($none, 100) }
+    }
+    Start-Sleep -Milliseconds 300
+    $at = if ($across) { $scroll.Current.HorizontalScrollPercent } else { $scroll.Current.VerticalScrollPercent }
+    return [ordered]@{ ok = $true; at = [int][Math]::Round($at) }
+}
+function Arrange($window, $to) {
+    AddNative
+    $handle = [IntPtr]$window.Current.NativeWindowHandle
+    if ($to -eq 'front') { if (-not [CodicoDesktop.Native]::Bring($handle)) { Fail 'refused' 'Windows keeps another window in front' }; return [ordered]@{ ok = $true } }
+    if ($to -eq 'close') {
+        $state = Pattern $window ([System.Windows.Automation.WindowPattern]::Pattern)
+        if (-not $state) { Fail 'refused' 'this window cannot be closed this way' }
+        $state.Close(); Start-Sleep -Milliseconds 400
+        return [ordered]@{ ok = $true }
+    }
+    # Not through the accessibility interface, whose resize leaves the windows of some programs hidden
+    $width = 0; $height = 0
+    if ($to -match '^(\d+)x(\d+)$') { $width = [int]$Matches[1]; $height = [int]$Matches[2] }
+    $wrong = [CodicoDesktop.Native]::Place($handle, $to, $width, $height)
+    if ($wrong) { Fail 'refused' $wrong }
+    Start-Sleep -Milliseconds 300
+    return [ordered]@{ ok = $true }
+}
 function Act($window, $path, $action, $text) {
+    if ($action -eq 'scroll') { return (Scroll $window $path $text) }
     $element = At $window $path
     switch ($action) {
+        'right_click' { Mouse $window $element $true 1 }
+        'double_click' { Mouse $window $element $false 2 }
         'type' { $value = Pattern $element ([System.Windows.Automation.ValuePattern]::Pattern); if (-not $value) { Fail 'refused' 'it is not a field one can type in' }; $value.SetValue([string]$text) }
         'focus' { $element.SetFocus() }
         'toggle' {
@@ -444,14 +558,13 @@ function Act($window, $path, $action, $text) {
             $invoke = Pattern $element ([System.Windows.Automation.InvokePattern]::Pattern)
             $select = Pattern $element ([System.Windows.Automation.SelectionItemPattern]::Pattern)
             $toggle = Pattern $element ([System.Windows.Automation.TogglePattern]::Pattern)
-            if ($invoke) { $invoke.Invoke() } elseif ($select) { $select.Select() } elseif ($toggle) { $toggle.Toggle() } else { Fail 'refused' "it has no action to $action it" }
+            if ($invoke) { $invoke.Invoke() } elseif ($select) { $select.Select() } elseif ($toggle) { $toggle.Toggle() } else { Mouse $window $element $false 1 }
         }
     }
     Start-Sleep -Milliseconds 300
     return [ordered]@{ ok = $true; element = (Describe $element $path) }
 }
-function PressKeys($window, $path, $keys) {
-    Add-Type -AssemblyName System.Windows.Forms
+function AddNative {
     # Once in a session: the type cannot be added twice
     if (-not ('CodicoDesktop.Native' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -469,6 +582,60 @@ namespace CodicoDesktop {
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr process);
         [DllImport("user32.dll")] static extern bool AttachThreadInput(uint one, uint other, bool attach);
         [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+        [StructLayout(LayoutKind.Sequential)] struct Point { public int X; public int Y; }
+        [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point at);
+        [DllImport("user32.dll")] static extern bool GetCursorPos(out Point at);
+        [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+        [DllImport("user32.dll")] static extern void mouse_event(uint what, uint x, uint y, uint data, IntPtr extra);
+        [DllImport("user32.dll")] static extern int GetSystemMetrics(int what);
+        [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+        [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
+        // Clicks at a point of the screen that shows this window, then puts the pointer back. Null, or why it did not.
+        public static string Click(IntPtr window, int x, int y, bool right, int times) {
+            Point at = new Point(); at.X = x; at.Y = y;
+            IntPtr top = GetAncestor(WindowFromPoint(at), 2);
+            if (top != window && GetAncestor(top, 3) != window) { return "something else is over it, or it is outside the window"; }
+            Point was; GetCursorPos(out was);
+            // A mouse set for the left hand has its buttons the other way round
+            bool second = right != (GetSystemMetrics(23) != 0);
+            SetCursorPos(x, y); Thread.Sleep(40);
+            for (int i = 0; i < times; i++) { mouse_event(second ? 8u : 2u, 0, 0, 0, IntPtr.Zero); mouse_event(second ? 16u : 4u, 0, 0, 0, IntPtr.Zero); Thread.Sleep(40); }
+            Thread.Sleep(80); SetCursorPos(was.X, was.Y);
+            return null;
+        }
+        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int what);
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint how);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window, uint how);
+        [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref Monitor about);
+        [StructLayout(LayoutKind.Sequential)] struct Box { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] struct Monitor { public int Size; public Box All; public Box Work; public int Flags; }
+        // Minimizes, maximizes or restores a window, puts it on a half of its screen, or gives it a size, in its own units
+        public static string Place(IntPtr window, string to, int width, int height) {
+            if (to == "minimize") { ShowWindow(window, 6); return null; }
+            if (to == "maximize") { ShowWindow(window, 3); return IsZoomed(window) ? null : "this window cannot be maximized"; }
+            if (to == "restore") { ShowWindow(window, 9); return null; }
+            // WS_THICKFRAME: a window whose size the person can change
+            if ((GetWindowLong(window, -16) & 0x40000) == 0) { return "the size of this window cannot be changed"; }
+            if (IsIconic(window) || IsZoomed(window)) { ShowWindow(window, 9); Thread.Sleep(150); }
+            IntPtr before = UnitsOf(window);
+            try {
+                bool done;
+                // Neither its place among the others nor the focus change (SWP_NOZORDER, SWP_NOACTIVATE)
+                if (width > 0) { done = SetWindowPos(window, IntPtr.Zero, 0, 0, width, height, 0x16); }
+                else {
+                    Monitor about = new Monitor(); about.Size = Marshal.SizeOf(about);
+                    if (!GetMonitorInfo(MonitorFromWindow(window, 2), ref about)) { return "its screen could not be found"; }
+                    int half = (about.Work.Right - about.Work.Left) / 2;
+                    done = SetWindowPos(window, IntPtr.Zero, to == "right" ? about.Work.Left + half : about.Work.Left, about.Work.Top, half, about.Work.Bottom - about.Work.Top, 0x14);
+                }
+                return done && IsWindowVisible(window) ? null : "Windows did not move it";
+            } finally { Units(before); }
+        }
+        // Points of the screen in the units a window counts in (its DPI awareness); gives the ones before. Windows 10 and later
+        public static IntPtr UnitsOf(IntPtr window) { try { return SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(window)); } catch (EntryPointNotFoundException) { return IntPtr.Zero; } }
+        public static void Units(IntPtr before) { if (before != IntPtr.Zero) { SetThreadDpiAwarenessContext(before); } }
         // The window itself, or a dialog of it
         public static bool InFront(IntPtr window) { IntPtr front = GetForegroundWindow(); return front == window || (front != IntPtr.Zero && GetAncestor(front, 3) == window); }
         // Windows lets a program change what is in front only from the thread that has the keyboard: this one joins it for that
@@ -485,6 +652,10 @@ namespace CodicoDesktop {
 }
 '@
     }
+}
+function PressKeys($window, $path, $keys) {
+    Add-Type -AssemblyName System.Windows.Forms
+    AddNative
     $target = if ($path) { At $window $path } else { $null }
     # Keys go to the window in front: this one, or none at all
     $handle = [IntPtr]$window.Current.NativeWindowHandle
@@ -520,6 +691,7 @@ function Answer($encoded) {
             'windows' { $result = @(foreach ($item in (AllWindows)) { [ordered]@{ id = $item.id; app = $item.app; title = $item.title; pid = $item.pid; role = $item.role } }) }
             'read' { $result = ReadWindow (WindowOf $request.window) ([int]$request.limit) }
             'act' { $result = Act (WindowOf $request.window) ([string]$request.path) ([string]$request.action) ([string]$request.text) }
+            'arrange' { $result = Arrange (WindowOf $request.window) ([string]$request.to) }
             'keys' { $result = PressKeys (WindowOf $request.window) ([string]$request.path) $request.keys }
             default { $result = @{ error = 'unknown'; detail = "unknown request $($request.op)" } }
         }
