@@ -18,6 +18,8 @@ import { computeLineDiff } from '../lineDiff';
 import { CompiledRule, compileIgnoreRules, ignoredByRules } from '../ignorePattern';
 import type { ConfinedCommand } from './sandbox';
 import { MAX_IMAGE_BYTES, Picture, imageType, picture } from './pictures';
+import { Documents, betterFormat, isDocument, partsOf } from './documents';
+import { wrapUntrusted } from '../untrustedContent';
 
 export type CliPermission = 'read' | 'edits' | 'all';
 /** `always`: asked even when that kind of action is allowed without asking (Auto mode, --yes, "a"). */
@@ -57,6 +59,8 @@ function refusal(base: string, answer: ReviewAnswer): string {
 const SKIP_DIRS = new Set(['.git', '.codico', 'node_modules', 'out', 'dist', '.next', 'coverage', '.cache']);
 const PROTECTED = new Set(['.git', '.env', '.npmrc', '.ssh', '.aws', '.gnupg', '.netrc']);
 const READ_LIMIT = 16_000;
+/** Pages without text shown as pictures at once. */
+const SCANS_SHOWN = 4;
 const TOOL_LIMIT = 12_000;
 const FILE_LIMIT = 2 * 1024 * 1024;
 /** An approval is asked about the whole change: whoever shows it says so when it shows less. */
@@ -68,6 +72,13 @@ async function readEditable(target: string): Promise<string> {
         throw new Error('Edit rejected: expected a UTF-8 text file');
     }
     return bytes.toString('utf8');
+}
+
+/** Whether a file starts as a binary one does: some have the ending of a document and are text (a .key, a Graphviz .dot). */
+async function startsBinary(file: string): Promise<boolean> {
+    const handle = await fs.promises.open(file);
+    try { const { buffer, bytesRead } = await handle.read(Buffer.alloc(512), 0, 512, 0); return buffer.subarray(0, bytesRead).includes(0); }
+    finally { await handle.close(); }
 }
 
 function fileGlob(pattern: string): RegExp {
@@ -447,6 +458,35 @@ export class NodeWorkspace {
     private taken: Picture[] = [];
     pictures(): Picture[] { return this.taken.splice(0); }
 
+    private readonly documents = new Documents();
+    /** A PDF or Office file as numbered lines. What it says comes from whoever wrote it, so it is marked as data. */
+    private async readDocument(name: string, absolute: string, from: number | undefined, to: number | undefined, signal: AbortSignal): Promise<string> {
+        let document;
+        try { document = await this.documents.text(absolute, signal); }
+        catch (error) { signal.throwIfAborted(); return `Binary file: ${name} cannot be read: ${(error as Error).message}`; }
+        if (!document.lines.some(line => line.trim())) { return `[read_file: ${name}] ${document.about}, without any text.`; }
+        const view = sliceFileByLines(document.lines.join('\n'), from, to, 200);
+        const visible = numberLines(view.text, view.startLine).slice(0, READ_LIMIT);
+        const end = view.startLine + visible.split('\n').length - 1;
+        const notes: string[] = [];
+        const scans = [...document.scans].filter(([line]) => line >= view.startLine && line <= end);
+        const shown: number[] = [];
+        for (const [, page] of scans.slice(0, SCANS_SHOWN)) {
+            signal.throwIfAborted();
+            try {
+                const data = await this.documents.page(absolute, page);
+                const taken = data && picture(data, `${name}, page ${page}`);
+                if (taken && !('problem' in taken)) { this.taken.push({ url: taken.url, what: taken.what }); shown.push(page); }
+            } catch { /* said below: no picture of it */ }
+        }
+        const missing = scans.slice(0, SCANS_SHOWN).map(([, page]) => page).filter(page => !shown.includes(page));
+        if (shown.length) { notes.push(`[A picture of page${shown.length === 1 ? '' : 's'} ${shown.join(', ')} follows: read the text in it.]`); }
+        if (missing.length) { notes.push(`[Page${missing.length === 1 ? '' : 's'} ${missing.join(', ')}: no text, and no image that can be shown.]`); }
+        if (scans.length > SCANS_SHOWN) { notes.push(`[More pages without text: read from start_line ${scans[SCANS_SHOWN][0]} for their pictures.]`); }
+        if (end < view.totalLines) { notes.push(`[More follows: read from start_line ${end + 1}. Its parts start at lines: ${partsOf(document)}]`); }
+        return `[read_file: ${name} lines ${view.startLine}–${end} of ${view.totalLines} · ${document.about}]\n${wrapUntrusted(name, visible)}${notes.map(note => '\n' + note).join('')}`;
+    }
+
     /** `onOutput`: what a command prints, as it prints it. */
     async execute(tool: ToolCall, signal: AbortSignal, onOutput?: (text: string) => void): Promise<string> {
         if (signal.aborted) { return 'Stopped'; }
@@ -462,6 +502,10 @@ export class NodeWorkspace {
                     if ('problem' in shown) { return `Binary file: ${tool.filepath} cannot be looked at: ${shown.problem}`; }
                     this.taken.push({ url: shown.url, what: shown.what });
                     return `[read_file: ${tool.filepath}] The image follows, ${shown.size}.`;
+                }
+                if (isDocument(absolute)) { return await this.readDocument(tool.filepath, absolute, tool.startLine, tool.endLine, signal); }
+                if (betterFormat(absolute) && await startsBinary(absolute)) {
+                    return `Binary file: ${tool.filepath} is in a format Codico does not read. Save or convert it as ${betterFormat(absolute)} or pdf.`;
                 }
                 if (stat.size > FILE_LIMIT) { return 'File too large to read (2 MB limit)'; }
                 // Edits mode: a held change is what the file is, for the agent
@@ -563,6 +607,9 @@ export class NodeWorkspace {
             case 'write_file': {
                 if (this.permissions === 'read') { return 'Denied: file changes are disabled. Use --allow-edits.'; }
                 const target = this.resolve(tool.filepath);
+                if (isDocument(target) || /\.(?:doc|xls|xlsb|ppt|odt|ods|odp)$/i.test(target)) {
+                    return `Edit rejected: write_file writes text, and a ${path.extname(target)} file is not: it would not open. Write Markdown, HTML or CSV, or make the document with a script (run_terminal).`;
+                }
                 let original: string | undefined;
                 try { original = await readEditable(target); }
                 catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } }

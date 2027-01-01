@@ -6,6 +6,7 @@ All notable changes to Codico will be documented in this file.
 
 ### Added
 
+- **Codico reads PDF, Word, Excel and PowerPoint files.** The agent opens them as any file, in the CLI, the SDK and the extension, and `@contract.pdf` attaches one. It gets their text in numbered lines: pages, headings, tables, every sheet with its formulas, slides with their speaker notes, filled-in form fields and comments. The pages of a scanned PDF are given as pictures, to a model that sees them. Everything is read on your computer. Documents locked with a password, and the formats from before 2007 (doc, xls, ppt), are not read.
 - **Standalone CLI: Gmail.** `codico mcp add gmail`, then `codico mcp login gmail`, connects Codico to Google's own server for Gmail: search and read mail, write drafts, send, reply, forward and sort with labels. Google needs a client ID of your own, made once on a page Codico points to. Codico shows the whole email before it is sent, and Google asks its own confirmation when it goes to others.
 - **Standalone CLI: MCP servers can ask you something during a call**, such as a confirmation or a choice. Only you answer, in Auto mode too. It works with remote servers that speak the protocol of 2026-07-28, which Codico now uses where the server does.
 - **Standalone CLI: sign in to MCP servers that let no application register**, with a client ID of your own. Codico refused them before.

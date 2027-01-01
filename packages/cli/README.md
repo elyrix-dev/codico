@@ -84,7 +84,7 @@ In Agent mode, press `a` on a command to always allow it in this folder, such as
 
 | Type | To |
 | --- | --- |
-| `@src/app.ts` | attach a file, a folder or an image |
+| `@src/app.ts` | attach a file, a folder, an image, or a PDF, Word, Excel or PowerPoint document |
 | Ctrl+V | paste a screenshot |
 | Ctrl+P | find any command, setting or earlier conversation |
 | Ctrl+F | search the conversation |
