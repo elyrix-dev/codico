@@ -36,7 +36,8 @@ jobs:
 
 
   browser-engines:
-    runs-on: ubuntu-latest
+    # Playwright 1.60 provides all three Linux builds for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
