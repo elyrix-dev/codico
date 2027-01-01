@@ -414,7 +414,14 @@ test('a browser on Windows: its page is in the first read of its window, though 
   const page = path.join(dir, 'mail.html');
   fs.writeFileSync(page, '<!doctype html><title>Codico mail test</title><label>To <input aria-label="To"></label><button>Send</button>');
   const desktop = new m.CliDesktop(async () => true);
-  t.after(() => { desktop.stopAll(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); });
+  t.after(async () => {
+    desktop.stopAll();
+    // Its processes end one after the other, writing in the profile until then: it can be removed once they have
+    for (let tries = 0; ; tries++) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); return; }
+      catch (error) { if (tries >= 60) { throw error; } await new Promise(resolve => setTimeout(resolve, 500)); }
+    }
+  });
   const run = tool => desktop.run({ type: 'desktop', ...tool }, signal());
   t.diagnostic(await run({ action: 'open', launch: `"${chromeOnWindows()}" --user-data-dir="${path.join(dir, 'profile')}" --no-first-run --no-default-browser-check --new-window "file:///${page.replace(/\\/g, '/')}"` }));
   // Until the page's title is the window's, its window is not there to read

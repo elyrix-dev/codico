@@ -354,11 +354,13 @@ function WalkWindow($window, $limit) {
 }
 function ReadWindow($window, $limit) {
     # Chrome, Edge and the apps made with Electron build what their page holds once asked: the first walk of their
-    # window finds their own bar and tabs only. They have a document half a second later.
+    # window finds their own bar and tabs only. They have a document half a second later, or a few on a slow or
+    # power-saving computer.
     $chromium = ([string]$window.Current.ClassName) -like 'Chrome_WidgetWin*'
-    for ($try = 0; ; $try++) {
+    $until = (Get-Date).AddSeconds(6)
+    while ($true) {
         $read = WalkWindow $window $limit
-        if (-not $chromium -or $read.document -or $try -ge 4) { return @{ elements = $read.elements; more = $read.more } }
+        if (-not $chromium -or $read.document -or (Get-Date) -ge $until) { return @{ elements = $read.elements; more = $read.more } }
         Start-Sleep -Milliseconds 400
     }
 }
