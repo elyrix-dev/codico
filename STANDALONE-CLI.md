@@ -479,8 +479,8 @@ mention.
   itself. On Linux it needs `wl-clipboard` or `xclip`.
 - An image file dropped on the terminal is attached, also from outside the project.
 
-A pasted or dropped image appears as `[Image #1]` in the message; Backspace takes it out. Images cannot be sent through a
-Claude Code or Codex login: Codico says so and sends the text.
+A pasted or dropped image appears as `[Image #1]` in the message; Backspace takes it out. A Claude Code login sends images
+too. They cannot be sent through a Codex login: Codico says so and sends the text.
 
 ### Agents that work at the same time
 
@@ -1526,6 +1526,7 @@ system's accessibility interface, which is how screen readers see them:
 - `arrange` brings a window to the front, minimizes, maximizes, restores or closes it, puts it on the left or right half of
   the screen, or gives it a size (`800x600`);
 - `clipboard` reads the clipboard, or puts a text on it;
+- `screenshot` takes a picture of one window, for what the accessibility interface does not show (see below);
 - `key` presses keys in a window, or on one of its elements: a key or a combination (`enter`, `escape`, `ctrl+enter`),
   several with spaces between them (`tab tab enter`). Keys go to the window in front, so Codico brings the window to the
   front first, and presses nothing if it cannot. Under Wayland, no program can press keys;
@@ -1575,10 +1576,23 @@ On Windows, a right click, a double click, and a click on an element without an 
 the window comes to the front, and the pointer goes back where it was. Nothing is clicked when something else covers the
 element. On macOS, those and scrolling need an element that offers the action. On Linux, windows cannot be arranged.
 
+**Pictures, for what has no controls.** A drawing, a game or an old program shows nothing to read. There, on Windows, Codico
+can take a picture of the window and act on points of it: click, right-click, double-click, type, scroll, or drag from one
+point to another. Each step gives a new picture, so the model sees what it did.
+- The picture is of that window only, not of the screen, even when other windows cover it (a browser covered completely is
+  brought to the front first). It goes to the model, and the
+  first one is asked like a read. A few programs draw nothing when asked; those are pictured from the screen, in front.
+- The model has to see images: most models with an API key do, and so does a Claude Code login. A ChatGPT login does not.
+  A model that refuses a picture is told so, and goes on with what it can read.
+- Whether a click is asked goes by what the model says is there, and by what Windows says is there, when it knows. A point
+  that nobody names asks every time. In a drawing only the model's word tells what a button does, so watch those more.
+- Reading controls stays the first choice: it is exact, and costs less than a picture (some 1,500 tokens each).
+
 A program shows its controls only if it supports accessibility. GTK, Qt, Windows Forms, WPF and Cocoa apps do. Programs
 started from an editor may have it turned off (VS Code sets `NO_AT_BRIDGE=1`); `desktop open` turns it back on for what it
 starts. Chrome, Edge and Electron apps build what their page holds only once something asks for it. On Windows,
-`desktop read` waits for the page. On other systems, start them with `--force-renderer-accessibility` if their pages stay
+`desktop read` waits for the page, but a browser that other windows cover completely never builds it: Codico says so, and
+brings the window to the front first. On other systems, start them with `--force-renderer-accessibility` if their pages stay
 empty. `codico doctor` says whether desktop control works here.
 
 **Visual regressions.** With the browser, the agent can save the look of a page and compare later versions with it.

@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const cp = require('node:child_process');
+const { desktopTurn, TURN } = require('./helpers/desktopTurn.js');
 const m = require('../dist/standalone.js');
 
 const call = (args) => m.nativeToolCallToToolCall({ id: '1', name: 'desktop', arguments: args });
@@ -105,7 +106,7 @@ test('what a Gmail run stumbled on: marks not seen in names, a path written as s
   assert.deepEqual(call({ action: 'open', program: 'chrome', args: '"https://mail.google.com"' }), { type: 'desktop', action: 'open', launch: 'chrome "https://mail.google.com"' });
   assert.deepEqual(call({ action: 'launch', program: 'C:\\Program Files\\App\\app.exe' }), { type: 'desktop', action: 'open', launch: '"C:\\Program Files\\App\\app.exe"' });
   assert.deepEqual(m.parseToolCalls('```desktop\naction: open\nprogram: chrome\nargs: "https://mail.google.com"\n```'), [{ type: 'desktop', action: 'open', launch: 'chrome "https://mail.google.com"' }]);
-  assert.match(m.unreadableFenceResult('desktop'), /^\[desktop\] Not run: this block could not be read\. desktop takes action: windows, read, click, type, focus, toggle, key, wait, right_click, double_click, scroll, arrange, clipboard or open\. [\s\S]*open needs command: \(the whole command line\)\.$/);
+  assert.match(m.unreadableFenceResult('desktop'), /^\[desktop\] Not run: this block could not be read\. desktop takes action: windows, read, click, type, focus, toggle, key, wait, right_click, double_click, scroll, arrange, clipboard, screenshot, drag or open\. [\s\S]*open needs command: \(the whole command line\)\.$/);
 
   // A window that has another id by the time it is read is found again, by its program and title, and acted on there
   let moved = false;
@@ -360,7 +361,8 @@ test('a real window on Linux: started, read, typed in, clicked, read again, ende
   assert.match(await run({ action: 'read', window: 'Codico desktop test' }), /label "Hello, Ada"/);
 });
 
-test('a real window on Windows: a form read, typed in and clicked through UI Automation', { skip: process.platform !== 'win32' && 'not Windows' }, async t => {
+test('a real window on Windows: a form read, typed in and clicked through UI Automation', { ...TURN, skip: process.platform !== 'win32' && 'not Windows' }, async t => {
+  await desktopTurn(t);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codico-desktop-'));
   const form = path.join(dir, 'form.ps1');
   fs.writeFileSync(form, [
@@ -409,7 +411,8 @@ function chromeOnWindows() {
     path.join(process.env.LOCALAPPDATA ?? '', 'Google', 'Chrome', 'Application', 'chrome.exe')].find(file => fs.existsSync(file));
 }
 
-test('a browser on Windows: its page is in the first read of its window, though Chrome builds it only once asked', { skip: !chromeOnWindows() && 'no Chrome on Windows here' }, async t => {
+test('a browser on Windows: its page is in the first read of its window, though Chrome builds it only once asked', { ...TURN, skip: !chromeOnWindows() && 'no Chrome on Windows here' }, async t => {
+  await desktopTurn(t);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codico-chrome-'));
   const page = path.join(dir, 'mail.html');
   fs.writeFileSync(page, '<!doctype html><title>Codico mail test</title><label>To <input aria-label="To"></label><button>Send</button>');
@@ -430,8 +433,11 @@ test('a browser on Windows: its page is in the first read of its window, though 
     read = await run({ action: 'read', window: 'Codico mail test' });
     if (/No open window|matches/.test(read)) { await new Promise(resolve => setTimeout(resolve, 500)); }
   }
-  // On a computer with much else to do, its page can take longer than a read waits: the model is told to read again
-  for (let i = 0; i < 3 && /Read the window again in a moment/.test(read); i++) { t.diagnostic('read again'); read = await run({ action: 'read', window: 'Codico mail test' }); }
+  // Covered by another window, a browser builds no page: that is said, and the page is there once it is in front
+  for (let i = 0; i < 3 && /Bring it to the front with arrange|Read the window again in a moment/.test(read); i++) {
+    if (/Bring it to the front/.test(read)) { t.diagnostic(await run({ action: 'arrange', window: 'Codico mail test', to: 'front' })); }
+    read = await run({ action: 'read', window: 'Codico mail test' });
+  }
   assert.match(read, /button "Send"/, read);
   assert.match(read, /edit "To"/);
   assert.doesNotMatch(read, /not in what this browser shows yet/);

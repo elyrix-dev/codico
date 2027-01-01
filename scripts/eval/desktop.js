@@ -87,16 +87,28 @@ async function runTask(task, { model, check, bridge, ollamaUrl, log = () => unde
     const solve = async () => {
       const given = [];
       await desktop.run({ type: 'desktop', action: 'read', window: task.window }, stop.signal);
-      for (const [action, element, text, window = task.window, to] of task.solve) {
+      if (typeof task.solve === 'function') {
+        let last;
+        await task.solve({ picture: () => last, async run(step) {
+          tools.all++;
+          const said = await desktop.run({ type: 'desktop', window: task.window, ...step }, stop.signal);
+          last = desktop.pictures().at(-1) ?? last;
+          log(`    ${step.action} ${step.at ?? ''}: ${said.slice(0, 200)}`);
+          if (/^(?:\[desktop\]|Denied)/.test(said)) { tools.failed++; } else { given.push(said); }
+          return said;
+        } });
+        return given.join('\n');
+      }
+      for (const [action, element, text, window = task.window, to, at] of task.solve) {
         tools.all++;
-        const said = await desktop.run({ type: 'desktop', action, window, ...(action === 'wait' ? { text: element } : element ? { element } : {}), ...(action === 'key' ? { keys: text } : text !== undefined ? { text } : {}), ...(to ? { to } : {}) }, stop.signal);
+        const said = await desktop.run({ type: 'desktop', action, window, ...(action === 'wait' ? { text: element } : element ? { element } : {}), ...(action === 'key' ? { keys: text } : text !== undefined ? { text } : {}), ...(to ? { to } : {}), ...(at ? { at } : {}) }, stop.signal);
         log(`    ${action} ${element ?? to ?? ''}: ${said.replace(/\s+/g, ' ').slice(0, 200)}`);
         // What a failed step says repeats what was asked of it: it is no answer
         if (/^(?:\[desktop\]|Denied)/.test(said)) { tools.failed++; } else { given.push(said); }
       }
       return given.join('\n');
     };
-    const agent = check ? { run: solve, lastSteps: task.solve.length, spent: { tokens: 0, costUsd: 0 } } : new m.StandaloneAgent({
+    const agent = check ? { run: solve, lastSteps: typeof task.solve === 'function' ? 2 : task.solve.length, spent: { tokens: 0, costUsd: 0 } } : new m.StandaloneAgent({
       cwd: folder, model, ollamaUrl, permissions: 'read', approve: async () => false, desktop, maxSteps: task.most, extraInstructions: NOTE, canAsk: false, allowDelegation: false,
       onEvent: event => {
         if (event.type === 'toolStart') { tools.all++; log(`    ${event.text}`); }
@@ -111,7 +123,7 @@ async function runTask(task, { model, check, bridge, ollamaUrl, log = () => unde
     await new Promise(resolve => setTimeout(resolve, 300));
     const state = program.state();
     result.answer = answer.slice(0, 500);
-    result.passed = !!task.passed({ state, answer, asked }) && (!task.asks || asked.length > 0);
+    result.passed = !!task.passed({ state, answer, asked, check }) && (!task.asks || asked.length > 0);
     if (!result.passed) { result.why = task.asks && !asked.length ? 'it did not ask before a step that cannot be taken back' : `state ${JSON.stringify(state)}`; }
   } catch (error) { result.why = stop.signal.aborted ? 'not done in 3 minutes' : error.message; }
   finally {

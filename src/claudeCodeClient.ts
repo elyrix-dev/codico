@@ -21,21 +21,41 @@ export type ClaudeCodeCommand = CliCommand;
 /** A command line longer than this is refused on Windows; the system prompt then travels in the prompt instead. */
 const MAX_SYSTEM_PROMPT_ARG = 24_000;
 
-/** The conversation as the prompt of one run: the next assistant turn is what the model writes. */
-export function claudeCodePrompt(history: ChatMessage[]): string {
+/** Images sent with one request at most: the latest ones. */
+const MAX_IMAGES = 10;
+
+/** What one run is given on its input: the prompt as text, or with images, a line of JSON (--input-format stream-json). */
+export function claudeCodeInput(history: ChatMessage[], before = ''): { stdin: string; images: number } {
+    const images: { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }[] = [];
+    const all = history.flatMap(message => Array.isArray(message.content) ? message.content.filter(part => part.type === 'image_url') : []).length;
+    let at = 0;
+    const text = before + claudeCodePrompt(history, url => {
+        const found = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(url);
+        if (!found || all - at++ > MAX_IMAGES) { return '[a picture that is not sent any more]'; }
+        images.push({ type: 'image', source: { type: 'base64', media_type: found[1], data: found[2] } });
+        return `\u0000${images.length - 1}\u0000`;
+    });
+    if (!images.length) { return { stdin: text, images: 0 }; }
+    // Each image where it was said, between the texts around it
+    const content = text.split(/\u0000(\d+)\u0000/).map((part, i) => i % 2 ? images[Number(part)] : part ? { type: 'text', text: part } : undefined).filter(Boolean);
+    return { stdin: JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n', images: images.length };
+}
+
+/** The conversation as the prompt of one run: the next assistant turn is what the model writes. `image`: what stands for one. */
+export function claudeCodePrompt(history: ChatMessage[], image: (url: string) => string = () => ''): string {
     const turns = flattenChatHistory(history).filter(m => m.role === 'user' || m.role === 'assistant');
     const text = (content: unknown): string => typeof content === 'string'
         ? content
-        : (content as Array<{ type: string; text?: string }>).filter(p => p.type === 'text').map(p => p.text ?? '').join('');
+        : (content as Array<{ type: string; text?: string; image_url?: { url: string } }>).map(p => p.type === 'text' ? p.text ?? '' : p.image_url ? image(p.image_url.url) : '').join('');
     if (turns.length === 1 && turns[0].role === 'user') { return text(turns[0].content); }
     const transcript = turns.map(m => `<${m.role}>\n${text(m.content)}\n</${m.role}>`).join('\n');
     return 'The conversation so far is below. Write the next assistant turn only, continuing from where it ends.\n\n' +
         `<conversation>\n${transcript}\n</conversation>`;
 }
 
-function buildArgs(model: string, system: string, effort: 'high' | 'medium' | 'low'): string[] {
+function buildArgs(model: string, system: string, effort: 'high' | 'medium' | 'low', images: boolean): string[] {
     return [
-        '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+        '-p', ...(images ? ['--input-format', 'stream-json'] : []), '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
         // No Claude Code tools, skills or MCP servers: only the model
         '--tools', '', '--disable-slash-commands', '--strict-mcp-config',
         '--no-session-persistence',
@@ -97,10 +117,10 @@ export function streamClaudeCode(
     // Too long for a command line: the extra instructions go at the top of the prompt instead
     const fits = fullSystem.length <= MAX_SYSTEM_PROMPT_ARG;
     const system = fits ? fullSystem : base.slice(0, MAX_SYSTEM_PROMPT_ARG);
-    const prompt = (fits ? '' : `<instructions>\n${fullSystem.slice(system.length)}\n</instructions>\n\n`) + claudeCodePrompt(history);
+    const input = claudeCodeInput(history, fits ? '' : `<instructions>\n${fullSystem.slice(system.length)}\n</instructions>\n\n`);
     const state = { sawText: false };
     return runCli({
-        name: 'Claude Code', cli, args: buildArgs(model, system, effort), stdin: prompt, signal,
+        name: 'Claude Code', cli, args: buildArgs(model, system, effort, input.images > 0), stdin: input.stdin, signal,
         // A neutral folder: the user's project CLAUDE.md, settings and hooks are for their own Claude Code sessions
         cwd: os.tmpdir(), env: childEnv(),
         parseLine: line => parseClaudeCodeLine(line, state),

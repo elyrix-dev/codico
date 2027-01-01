@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { desktopTurn, TURN } = require('./helpers/desktopTurn.js');
 const m = require('../dist/standalone.js');
 
 const signal = () => new AbortController().signal;
@@ -89,7 +90,8 @@ test('the clipboard: reading it is asked every time, putting a text on it is not
   assert.equal(await m.clipboardText('linux', { DISPLAY: ':0', WSL_DISTRO_NAME: '' }, tool('xsel', 'x')), 'x');
 });
 
-test('on Windows: a real window, its context menu, a double click, its size, and closing it', { skip: process.platform !== 'win32' && 'not Windows' }, async t => {
+test('on Windows: a real window, its context menu, a double click, its size, and closing it', { ...TURN, skip: process.platform !== 'win32' && 'not Windows' }, async t => {
+  await desktopTurn(t);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codico-control-'));
   const form = path.join(dir, 'form.ps1');
   fs.writeFileSync(form, [

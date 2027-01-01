@@ -149,6 +149,9 @@ export async function modelProblem(model: string, ollamaUrl: string): Promise<st
 }
 
 /** Providers' ways of saying that the model takes text only. */
+/** Whether images can be sent with a model at all: the ChatGPT login takes text only. Whether the model sees them is its own. */
+export const takesImages = (model: string): boolean => !model.startsWith('chatgpt/');
+
 export const IMAGE_REFUSED = /(?:not|n't|cannot|no endpoints found that) support (?:image|vision|multimodal)|image[\w\s'"`.()]{0,60}(?:not (?:be )?support|unsupported|not available|is disabled)|unknown variant `?image_url|missing data required for image input/i;
 
 /**
