@@ -1520,6 +1520,12 @@ system's accessibility interface, which is how screen readers see them:
   With `text`, it gives only what shows that text and what is beside it, such as the row of a long table. What a password
   field holds is never read on Windows;
 - `click`, `type` (replaces a field's text), `focus` and `toggle` act on one element, named by its path or its name;
+- `right_click` opens an element's context menu, and `double_click` opens what it stands for, such as a file in a list;
+- `scroll` goes `up`, `down`, `left`, `right`, to the `top` or the `bottom` of a window or a list, or to an element. It says
+  what was loaded on the way. What is only out of view is read and clicked without scrolling;
+- `arrange` brings a window to the front, minimizes, maximizes, restores or closes it, puts it on the left or right half of
+  the screen, or gives it a size (`800x600`);
+- `clipboard` reads the clipboard, or puts a text on it;
 - `key` presses keys in a window, or on one of its elements: a key or a combination (`enter`, `escape`, `ctrl+enter`),
   several with spaces between them (`tab tab enter`). Keys go to the window in front, so Codico brings the window to the
   front first, and presses nothing if it cannot. Under Wayland, no program can press keys;
@@ -1542,6 +1548,8 @@ Auto mode and after `a` too. The card says why, and shows what is filled in arou
 - A key is told by what has the focus. Moving, selecting, copying and typing in a field do not ask. Enter does, except in a
   search or address field; so do Ctrl+Enter, Delete outside a field, and shortcuts Codico does not know.
 
+- Closing a window asks, as what is not saved may be lost. So does reading the clipboard, as anything you copied can be on it.
+
 This is a safety net, not a guarantee: a control can have a misleading name, or one in another language.
 
 **Stopping it.** On Windows, **Ctrl+Alt+Esc** stops the request from any window. Every Codico using the desktop stops. A
@@ -1562,6 +1570,10 @@ changed.
 | Linux | AT-SPI | `python3-gi` and `gir1.2-atspi-2.0` (installed with GNOME and KDE) |
 | macOS | System Events | The Accessibility permission for the terminal (System Settings → Privacy & Security) |
 | Windows | UI Automation | Nothing more (PowerShell, started once per session) |
+
+On Windows, a right click, a double click, and a click on an element without an action of its own are made with the mouse:
+the window comes to the front, and the pointer goes back where it was. Nothing is clicked when something else covers the
+element. On macOS, those and scrolling need an element that offers the action. On Linux, windows cannot be arranged.
 
 A program shows its controls only if it supports accessibility. GTK, Qt, Windows Forms, WPF and Cocoa apps do. Programs
 started from an editor may have it turned off (VS Code sets `NO_AT_BRIDGE=1`); `desktop open` turns it back on for what it

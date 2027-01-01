@@ -87,12 +87,12 @@ async function runTask(task, { model, check, bridge, ollamaUrl, log = () => unde
     const solve = async () => {
       const given = [];
       await desktop.run({ type: 'desktop', action: 'read', window: task.window }, stop.signal);
-      for (const [action, element, text, window = task.window] of task.solve) {
+      for (const [action, element, text, window = task.window, to] of task.solve) {
         tools.all++;
-        const said = await desktop.run({ type: 'desktop', action, window, ...(action === 'wait' ? { text: element } : element ? { element } : {}), ...(action === 'key' ? { keys: text } : text !== undefined ? { text } : {}) }, stop.signal);
-        log(`    ${action} ${element ?? ''}: ${said.replace(/\s+/g, ' ').slice(0, 200)}`);
-        if (/^(?:\[desktop\]|Denied)/.test(said)) { tools.failed++; }
-        given.push(said);
+        const said = await desktop.run({ type: 'desktop', action, window, ...(action === 'wait' ? { text: element } : element ? { element } : {}), ...(action === 'key' ? { keys: text } : text !== undefined ? { text } : {}), ...(to ? { to } : {}) }, stop.signal);
+        log(`    ${action} ${element ?? to ?? ''}: ${said.replace(/\s+/g, ' ').slice(0, 200)}`);
+        // What a failed step says repeats what was asked of it: it is no answer
+        if (/^(?:\[desktop\]|Denied)/.test(said)) { tools.failed++; } else { given.push(said); }
       }
       return given.join('\n');
     };

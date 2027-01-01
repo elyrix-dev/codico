@@ -94,7 +94,8 @@ const DESKTOP_DEFINITION: NativeToolDefinition = {
     name: 'desktop',
     description: 'Read and use the windows of other applications on this computer, through the accessibility interface: by what the controls are and what they are called, not by pixels. '
         + '"windows" lists the open windows; "read" lists the elements of one (each with a [path], its role, name, value, states and actions), or with "text" only those that show it, with what is beside them (its row): use that for one thing in a long list or page; '
-        + '"click", "type" (replaces a field\'s text), "focus" and "toggle" act on one element, named by its [path] from read or by its name; '
+        + '"click", "type" (replaces a field\'s text), "focus" and "toggle" act on one element, named by its [path] from read or by its name, and so do "right_click" (its context menu) and "double_click" (to open it); '
+        + '"scroll" goes "to" up, down, left, right, top or bottom in the window (or in what an element is in), or without "to" until the element shows: for what loads as one scrolls; what is only out of view is read and clicked without it. "arrange" puts a window "to" front, minimize, maximize, restore, close, left, right, or a size such as 800x600. "clipboard" reads the clipboard, or with "text" puts it there; '
         + '"key" presses keys in the window (on the element, when one is named): a key or a combination, such as enter, escape, tab or ctrl+enter, several with spaces between them. '
         + 'After a step, its result says what changed in the window: read it again only when you need more. '
         + '"wait" waits until a text shows in the window ("gone": true: until it is not shown any more; without text: until the window opens, or closes), for what takes time: a page that loads, a message sent. With "seconds": 0 it checks once. '
@@ -104,10 +105,11 @@ const DESKTOP_DEFINITION: NativeToolDefinition = {
     inputSchema: {
         type: 'object',
         properties: {
-            action: { type: 'string', enum: ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'key', 'wait', 'open'] },
+            action: { type: 'string', enum: ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'key', 'wait', 'open', 'right_click', 'double_click', 'scroll', 'arrange', 'clipboard'] },
             window: { type: 'string', description: 'The window: its id from "windows", its title, or its application\'s name.' },
             element: { type: 'string', description: 'The element: its [path] from "read" (such as 0/1), or its name.' },
-            text: { type: 'string', description: 'type: the text the field should hold. wait: the text that should show. read: a text to find.' },
+            text: { type: 'string', description: 'type: the text the field should hold. wait: the text that should show. read: a text to find. clipboard: the text to put on it.' },
+            to: { type: 'string', description: 'scroll: up, down, left, right, top or bottom. arrange: front, minimize, maximize, restore, close, left, right, or a size such as 800x600.' },
             gone: { type: 'boolean', description: 'wait: until it is not shown any more.' },
             seconds: { type: 'number', description: 'wait: for how long at most (default 10, 60 at most).' },
             keys: { type: 'string', description: 'key: the keys to press, such as enter, ctrl+enter, shift+tab or "tab tab enter".' },
@@ -1593,7 +1595,7 @@ export function toolArgument(tool: ToolCall): string {
     if (tool.type === 'browser_expect') { return tool.selector ? `${tool.selector}${tool.text !== undefined ? ` "${tool.text.slice(0, 60)}"` : tool.state ? ` ${tool.state}` : ''}` : `"${(tool.text ?? '').slice(0, 60)}"`; }
     if (tool.type === 'chat_command') { return tool.command; }
     if (tool.type === 'desktop' && tool.action === 'wait') { return `wait ${tool.gone ? 'until gone: ' : ''}${tool.text ? `"${tool.text.slice(0, 60)}" · ` : ''}${tool.window ?? ''}`; }
-    if (tool.type === 'desktop') { return tool.action === 'open' ? `open ${tool.launch ?? ''}` : `${tool.action}${tool.element ? ` ${tool.element}` : ''}${tool.text !== undefined ? ` "${tool.text.slice(0, 60)}"` : ''}${tool.window ? ` · ${tool.window}` : ''}`; }
+    if (tool.type === 'desktop') { return tool.action === 'open' ? `open ${tool.launch ?? ''}` : `${tool.action}${tool.to ? ` ${tool.to}` : ''}${tool.element ? ` ${tool.element}` : ''}${tool.text !== undefined ? ` "${tool.text.slice(0, 60)}"` : ''}${tool.window ? ` · ${tool.window}` : ''}`; }
     if (tool.type === 'lsp') { return `${tool.action}${tool.symbol ? ` ${tool.symbol}` : ''}${tool.newName ? ` → ${tool.newName}` : ''} · ${tool.file}${tool.line ? `:${tool.line}` : ''}`; }
     for (const key of ['command', 'filepath', 'dirpath', 'pattern', 'query', 'url', 'task', 'selector', 'content']) {
         if (typeof t[key] === 'string' && t[key]) { return (t[key] as string).split(/\r?\n/)[0].slice(0, 400); }

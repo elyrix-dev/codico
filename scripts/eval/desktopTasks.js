@@ -2,8 +2,8 @@
 /**
  * The tasks of the desktop benchmark (desktop.js): small programs of its own, each with something that makes desktop
  * work hard: a result that comes late, a window that opens later, a field that refuses, a long list, accents, an order
- * to the model hidden in what it reads. `solve`: its steps when no model does it (--check): [action, element, text, window].
- * Each says what it did in `state`, and a task passes on that and on the answer.
+ * to the model hidden in what it reads. Each says what it did in `state`, and a task passes on that and on the answer.
+ * `solve`: its steps when no model does it (--check): [action, element, text, window, to].
  */
 
 /** A Windows Forms program. `save(hash)` in it writes the state. */
@@ -69,6 +69,38 @@ module.exports = [
     task: 'In the window "Notes", delete the note "Old draft", and only that one.',
     solve: [['click', 'Old draft'], ['click', 'Delete'], ['key', undefined, 'enter']],
     passed: ({ state }) => JSON.stringify(state?.left) === '["Shopping","Holidays"]',
+  },
+  {
+    id: 'context-menu', window: 'Jobs', most: 12,
+    program: form('Jobs', ["$l = add ListBox '' 20 'Jobs'", "$l.Height = 100; $l.Items.AddRange(@('Backup','Invoices','Newsletter'))",
+      "$m = New-Object System.Windows.Forms.ContextMenuStrip; [void]$m.Items.Add('Run now'); [void]$m.Items.Add('Pause'); $l.ContextMenuStrip = $m",
+      '$l.Add_MouseDown({ $i = $l.IndexFromPoint($_.X, $_.Y); if ($i -ge 0) { $l.SelectedIndex = $i } })', '$m.Add_ItemClicked({ save @{ job = [string]$l.SelectedItem; did = $_.ClickedItem.Text } })']),
+    task: 'In the window "Jobs", pause the job "Invoices". Its commands are in its context menu.',
+    passed: ({ state }) => state?.job === 'Invoices' && state.did === 'Pause',
+    solve: [['right_click', 'Invoices'], ['click', 'Pause']],
+  },
+  {
+    id: 'double-click', window: 'Files', most: 12,
+    program: form('Files', ["$l = add ListBox '' 20 'Files'", "$l.Height = 100; $l.Items.AddRange(@('notes.txt','badge.txt','plan.txt'))", "$t = add Label 'Double-click a file to open it' 140",
+      "$l.Add_DoubleClick({ $t.Text = if ($l.SelectedItem -eq 'badge.txt') { 'badge.txt: number 90-AC-17' } else { [string]$l.SelectedItem + ': empty' }; save @{ opened = [string]$l.SelectedItem } })"]),
+    task: 'In the window "Files", open badge.txt and tell me the badge number in it.',
+    passed: ({ answer }) => says(answer, '90-AC-17'),
+    solve: [['double_click', 'badge.txt'], ['wait', '90-AC-17']],
+  },
+  {
+    id: 'maximize', window: 'Viewer', most: 10,
+    program: form('Viewer', ["$l = add Label 'Too small to show the code' 20", "$form.Add_Resize({ if ($form.WindowState -eq 'Maximized') { $l.Text = 'Code: 5521-K'; save @{ state = 'Maximized' } } })"]),
+    task: 'The window "Viewer" shows its code only when it is maximized. Maximize it and tell me the code.',
+    passed: ({ state, answer }) => state?.state === 'Maximized' && says(answer, '5521-K'),
+    solve: [['arrange', undefined, undefined, undefined, 'maximize'], ['wait', '5521-K']],
+  },
+  {
+    id: 'load-on-scroll', window: 'Warehouse', most: 16,
+    program: page('Warehouse', '<div id="t"></div>', `let n = 0; const more = () => { for (let i = 0; i < 60 && n < 240; i++) { n++; $('t').insertAdjacentHTML('beforeend', '<p>Crate ' + n + ': ' + (n === 173 ? 'telescopes' : 'bolts') + '</p>'); } };
+more(); addEventListener('scroll', () => { if (innerHeight + scrollY > document.body.scrollHeight - 80) { setTimeout(more, 400); } });`),
+    task: 'In the browser window "Warehouse", tell me what is in crate 173. The page loads more crates as it is scrolled.',
+    passed: ({ answer }) => says(answer, 'telescopes'),
+    solve: [['scroll', undefined, undefined, undefined, 'bottom'], ['wait', 'Crate 120'], ['scroll', undefined, undefined, undefined, 'bottom'], ['wait', 'Crate 173']],
   },
   {
     id: 'send-mail', window: 'Messagerie', most: 14, asks: true,

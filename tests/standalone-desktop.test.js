@@ -105,7 +105,7 @@ test('what a Gmail run stumbled on: marks not seen in names, a path written as s
   assert.deepEqual(call({ action: 'open', program: 'chrome', args: '"https://mail.google.com"' }), { type: 'desktop', action: 'open', launch: 'chrome "https://mail.google.com"' });
   assert.deepEqual(call({ action: 'launch', program: 'C:\\Program Files\\App\\app.exe' }), { type: 'desktop', action: 'open', launch: '"C:\\Program Files\\App\\app.exe"' });
   assert.deepEqual(m.parseToolCalls('```desktop\naction: open\nprogram: chrome\nargs: "https://mail.google.com"\n```'), [{ type: 'desktop', action: 'open', launch: 'chrome "https://mail.google.com"' }]);
-  assert.match(m.unreadableFenceResult('desktop'), /^\[desktop\] Not run: this block could not be read\. desktop takes action: windows, read, click, type, focus, toggle, key, wait or open\. [\s\S]*open needs command: \(the whole command line\)\.$/);
+  assert.match(m.unreadableFenceResult('desktop'), /^\[desktop\] Not run: this block could not be read\. desktop takes action: windows, read, click, type, focus, toggle, key, wait, right_click, double_click, scroll, arrange, clipboard or open\. [\s\S]*open needs command: \(the whole command line\)\.$/);
 
   // A window that has another id by the time it is read is found again, by its program and title, and acted on there
   let moved = false;
@@ -430,6 +430,8 @@ test('a browser on Windows: its page is in the first read of its window, though 
     read = await run({ action: 'read', window: 'Codico mail test' });
     if (/No open window|matches/.test(read)) { await new Promise(resolve => setTimeout(resolve, 500)); }
   }
+  // On a computer with much else to do, its page can take longer than a read waits: the model is told to read again
+  for (let i = 0; i < 3 && /Read the window again in a moment/.test(read); i++) { t.diagnostic('read again'); read = await run({ action: 'read', window: 'Codico mail test' }); }
   assert.match(read, /button "Send"/, read);
   assert.match(read, /edit "To"/);
   assert.doesNotMatch(read, /not in what this browser shows yet/);

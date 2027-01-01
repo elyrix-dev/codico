@@ -62,6 +62,20 @@ export async function copyText(text: string, platform: NodeJS.Platform = process
     return { sequence };
 }
 
+/** The text on the clipboard ('' when there is none), or undefined when no tool here can read it. */
+export async function clipboardText(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, run: RunTool = runTool): Promise<string | undefined> {
+    const tools: [string, string[]][] = platform === 'darwin' ? [['pbpaste', []]]
+        : platform === 'win32' || inWsl(env) ? [['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; [Console]::Out.Write((Get-Clipboard -Raw))']]]
+        : [...(env.WAYLAND_DISPLAY ? [['wl-paste', ['--no-newline', '--type', 'text']] as [string, string[]]] : []),
+            ...(env.DISPLAY ? [['xclip', ['-selection', 'clipboard', '-o']], ['xsel', ['--clipboard', '--output']]] as [string, string[]][] : [])];
+    for (const [file, args] of tools) {
+        const { stdout, missing, ok } = await run(file, args);
+        // Those of Linux fail when it holds no text
+        if (!missing) { return ok ? stdout.toString('utf8').replace(/^\uFEFF/, '') : ''; }
+    }
+    return undefined;
+}
+
 /** Prints the clipboard's image as base64; prints nothing when there is none. */
 const POWERSHELL = [
     'Add-Type -AssemblyName System.Windows.Forms, System.Drawing',

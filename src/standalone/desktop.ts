@@ -10,6 +10,7 @@ import { ChildProcess, execFile, spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import type { DesktopTool } from '../toolParser';
 import { killWindowsTree } from '../terminalProcess';
+import { clipboardText, copyText } from './clipboard';
 import { findProgram } from './lsp';
 import { LINUX_BRIDGE, MAC_BRIDGE, WINDOWS_BRIDGE, WINDOWS_STOP_WATCHER } from './desktopBridges';
 import type { CliApproval } from './nodeWorkspace';
@@ -341,6 +342,12 @@ const pause = (ms: number, signal: AbortSignal): Promise<void> => new Promise(re
 const HOLDERS = new Set(['panel', 'filler', 'grouping', 'section', 'pane', 'group', 'custom', 'unknown', 'layered pane', 'scroll pane', 'viewport', 'redundant object']);
 const isHolder = (element: DesktopElement): boolean => HOLDERS.has(element.role) && !element.name && element.value === undefined && !doing(element).length;
 
+/** The person's clipboard. Tests give their own. `write`: whether the text is on it. */
+export interface DesktopClipboard { read(): Promise<string | undefined>; write(text: string): Promise<boolean> }
+const SYSTEM_CLIPBOARD: DesktopClipboard = { read: () => clipboardText(), write: async text => !(await copyText(text)).sequence };
+const SCROLLS = new Set(['up', 'down', 'left', 'right', 'top', 'bottom']);
+const ARRANGES = /^(?:front|minimize|maximize|restore|close|left|right|\d{2,5}x\d{2,5})$/;
+
 export class CliDesktop {
     private readonly started = new Set<ChildProcess>();
     /** Windows whose content may go to the model: read, or waited on, once the person allowed it. Steps in them say what changed. */
@@ -351,7 +358,8 @@ export class CliDesktop {
     using?: () => void;
 
     constructor(private readonly approve: CliApproval, private readonly platform: NodeJS.Platform = process.platform,
-        private readonly bridge: BridgeRunner = bridgeRunner(platform), private readonly env: NodeJS.ProcessEnv = process.env) { }
+        private readonly bridge: BridgeRunner = bridgeRunner(platform), private readonly env: NodeJS.ProcessEnv = process.env,
+        private readonly clipboard: DesktopClipboard = SYSTEM_CLIPBOARD) { }
 
     private async ask<T>(request: object, signal: AbortSignal): Promise<Answer<T>> {
         try { return await this.bridge(request, signal) as Answer<T>; }
@@ -439,6 +447,7 @@ export class CliDesktop {
                 : 'No window is open that the accessibility interface can see.';
         }
         if (tool.action === 'wait') { return this.wait(tool, signal); }
+        if (tool.action === 'clipboard') { return this.useClipboard(tool.text); }
         const window = await this.window(tool.window, signal);
         if (typeof window === 'string') { return `[desktop] ${window}`; }
         const shown = `"${window.title || window.app}"`;
@@ -464,6 +473,8 @@ export class CliDesktop {
                 ...(noPage ? ['The page itself is not in what this browser shows yet: it builds it once asked. Read the window again in a moment.'] : [])].join('\n') + await this.siblings(window, signal);
         }
         if (tool.action === 'key') { return this.press(window, tool, signal); }
+        if (tool.action === 'arrange') { return this.arrange(window, tool.to ?? '', signal); }
+        if (tool.action === 'scroll') { return this.scroll(window, tool, signal); }
         if (!tool.element) { return '[desktop] Name the element: its [path] from desktop read, or its name.'; }
         const read = await this.read(window, 2000, signal);
         if (typeof read === 'string') { return `[desktop] ${read}`; }
@@ -472,19 +483,73 @@ export class CliDesktop {
         const stray = this.stray(window, element, tool.element);
         if (stray) { return stray; }
         const what = `${element.role}${element.name ? ` "${element.name}"` : ''}`;
-        const description = tool.action === 'type' ? `Desktop: type "${(tool.text ?? '').slice(0, 200)}" into the ${what} in ${shown}` : `Desktop: ${tool.action} the ${what} in ${shown}`;
+        const description = tool.action === 'type' ? `Desktop: type "${(tool.text ?? '').slice(0, 200)}" into the ${what} in ${shown}` : `Desktop: ${tool.action.replace('_', '-')} the ${what} in ${shown}`;
         const open = this.listed?.windows ?? [];
-        const risk = tool.action === 'click' || tool.action === 'toggle' ? riskyControl(element) : undefined;
+        const clicks = ['click', 'double_click', 'toggle', 'right_click'].includes(tool.action);
+        // A right-click only opens a menu: what is chosen in it is a click of its own
+        const risk = clicks && tool.action !== 'right_click' ? riskyControl(element) : undefined;
         if (!await this.allowed(description, risk, read.elements)) { return `Denied: the user did not approve the desktop action`; }
         if (signal.aborted) { return 'Stopped'; }
         const done = await this.ask<{ ok: boolean; element?: DesktopElement }>({ op: 'act', window: window.id, path: element.path, action: tool.action, text: tool.text ?? '' }, signal);
         // A click can open or close a window (Send closes Gmail's compose window): the next step lists them again
         this.listed = undefined;
-        if (isError(done)) { return `[desktop] Could not ${tool.action} the ${what}: ${explain(done, this.platform)}`; }
+        if (isError(done)) { return `[desktop] Could not ${tool.action.replace('_', '-')} the ${what}: ${explain(done, this.platform)}`; }
         const after = done.element ? `\nNow: ${elementLine({ ...plainElement(done.element), path: element.path }).trim()}` : '';
         if (done.element) { this.tell(window, [{ ...plainElement(done.element), path: element.path }]); }
-        const verb = { click: 'Clicked', type: 'Typed into', focus: 'Focused', toggle: 'Toggled' }[tool.action as 'click' | 'type' | 'focus' | 'toggle'];
-        return `${verb} the ${what} in ${shown}.${after}\n${await this.changesAfter(window, read.elements, tool.action === 'click' || tool.action === 'toggle', signal, done.element && element.path)}${await this.opened(window, open, signal)}`;
+        const verb = { click: 'Clicked', right_click: 'Right-clicked', double_click: 'Double-clicked', type: 'Typed into', focus: 'Focused', toggle: 'Toggled' }[tool.action as 'click' | 'right_click' | 'double_click' | 'type' | 'focus' | 'toggle'];
+        return `${verb} the ${what} in ${shown}.${after}\n${await this.changesAfter(window, read.elements, clicks, signal, done.element && element.path)}${await this.opened(window, open, signal)}`;
+    }
+
+    /** Moves, resizes or closes a window. Closing is asked every time: what is not saved in it can be lost. */
+    private async arrange(window: DesktopWindow, to: string, signal: AbortSignal): Promise<string> {
+        if (!ARRANGES.test(to)) { return `[desktop] "${to.slice(0, 40)}" is no way to arrange a window: front, minimize, maximize, restore, close, left, right (a half of the screen), or a size such as 800x600.`; }
+        const shown = `"${window.title || window.app}"`;
+        const what = { front: 'bring to the front', left: 'move to the left half of the screen', right: 'move to the right half of the screen' }[to] ?? (/x/.test(to) && /^\d/.test(to) ? `resize to ${to}` : to);
+        if (!await this.allowed(`Desktop: ${what}: the window ${shown}`, to === 'close' ? 'What is not saved in it may be lost.' : undefined, [])) { return 'Denied: the user did not approve the desktop action'; }
+        if (signal.aborted) { return 'Stopped'; }
+        const before = this.seen.has(window.id) && to !== 'close' && to !== 'minimize' ? await this.read(window, 2000, signal) : undefined;
+        const done = await this.ask<{ ok: boolean }>({ op: 'arrange', window: window.id, to }, signal);
+        this.listed = undefined;
+        if (isError(done)) { return `[desktop] Could not ${what}: ${explain(done, this.platform)}`; }
+        if (to === 'close') {
+            const now = await this.windows(signal, true);
+            const open = typeof now !== 'string' && now.some(other => other.id === window.id);
+            return open ? `${shown} is still open: it may ask something first. Read it.` : `Closed the window ${shown}.`;
+        }
+        return `Done: ${what}, the window ${shown}.${before && typeof before !== 'string' ? `\n${await this.changesAfter(window, before.elements, false, signal)}` : ''}`;
+    }
+
+    /** Scrolls a window, or what an element is in; without `to`, until the element shows. */
+    private async scroll(window: DesktopWindow, tool: DesktopTool, signal: AbortSignal): Promise<string> {
+        const to = tool.to ?? '';
+        if (to && !SCROLLS.has(to)) { return `[desktop] "${to.slice(0, 40)}" is no way to scroll: up, down, left, right, top or bottom.`; }
+        const read = await this.read(window, 2000, signal);
+        if (typeof read === 'string') { return `[desktop] ${read}`; }
+        const element = tool.element ? matchElement(read.elements, tool.element) : undefined;
+        if (typeof element === 'string') { return `[desktop] ${element}`; }
+        const stray = element && this.stray(window, element, tool.element!);
+        if (stray) { return stray; }
+        const shown = `"${window.title || window.app}"`;
+        const what = element ? `${to ? `${to}, at the` : 'to the'} ${element.role}${element.name ? ` "${element.name}"` : ''}` : to;
+        if (!await this.approve('command', `Desktop: scroll ${what} in ${shown}`)) { return 'Denied: the user did not approve the desktop action'; }
+        if (signal.aborted) { return 'Stopped'; }
+        const done = await this.ask<{ ok: boolean; at?: number }>({ op: 'act', window: window.id, path: element?.path ?? '', action: 'scroll', text: to }, signal);
+        if (isError(done)) { return `[desktop] Could not scroll: ${explain(done, this.platform)}`; }
+        const at = done.at === undefined || done.at < 0 ? '' : done.at >= 100 ? ', to the end' : done.at <= 0 ? ', to the start' : `, at ${done.at} %`;
+        // What only comes into view was told already, by its path: what matters is what was loaded
+        const inView = (elements: readonly DesktopElement[]): DesktopElement[] => elements.map(one => ({ ...one, states: one.states.filter(state => state !== 'hidden') }));
+        return `Scrolled ${what} in ${shown}${at}.\n${await this.changesAfter(window, inView(read.elements), true, signal, undefined, inView)}`;
+    }
+
+    /** Reads the clipboard, or puts a text on it. Reading is asked every time: anything the person copied can be on it. */
+    private async useClipboard(text: string | undefined): Promise<string> {
+        if (text !== undefined) {
+            if (!await this.approve('command', `Desktop: put on the clipboard, in place of what is on it: "${text.slice(0, 200)}"`)) { return 'Denied: the user did not approve using the clipboard'; }
+            return await this.clipboard.write(text) ? 'It is on the clipboard: paste it with key ctrl+v (cmd+v on macOS) in the field that has the focus.' : '[desktop] The clipboard could not be written on this computer.';
+        }
+        if (!await this.approve('command', 'Desktop: read the clipboard (what is on it goes to the model)\nAnything you copied can be on it, a password too.', true)) { return 'Denied: the user did not approve reading the clipboard'; }
+        const held = await this.clipboard.read();
+        return held === undefined ? '[desktop] The clipboard cannot be read on this computer.' : held.trim() ? `On the clipboard:\n${held.slice(0, 20_000)}${held.length > 20_000 ? '\n… cut here' : ''}` : 'There is no text on the clipboard.';
     }
 
     /** Whether a step may go: one with a `risk` is asked every time, saying why and what is filled in around it. */
@@ -533,7 +598,7 @@ export class CliDesktop {
      * what is gone. Only in a window the model may see (seen). `settle`: until it changed and stays so, 1.5 seconds
      * when nothing does; where a read takes long (not Windows), one read. `told`: the element whose state is said already.
      */
-    private async changesAfter(window: DesktopWindow, before: readonly DesktopElement[], settle: boolean, signal: AbortSignal, told?: string): Promise<string> {
+    private async changesAfter(window: DesktopWindow, before: readonly DesktopElement[], settle: boolean, signal: AbortSignal, told?: string, as = (elements: readonly DesktopElement[]): readonly DesktopElement[] => elements): Promise<string> {
         if (!this.seen.has(window.id)) { return 'Read the window again to see what changed.'; }
         const started = Date.now();
         let last: string | undefined;
@@ -542,7 +607,7 @@ export class CliDesktop {
             if (signal.aborted) { return 'Stopped'; }
             if (isError(read)) { return read.error === 'gone' ? 'The window closed.' : 'Read the window again to see what changed.'; }
             const others = (elements: readonly DesktopElement[]): DesktopElement[] => elements.filter(element => element.path !== told);
-            const { shown, gone } = windowChanges(others(before), others((read.elements ?? []).map(plainElement)));
+            const { shown, gone } = windowChanges(others(before), others(as((read.elements ?? []).map(plainElement))));
             const now = JSON.stringify([shown.map(sameness), gone.length]);
             const changed = shown.length + gone.length > 0;
             if (!settle || this.platform !== 'win32' || (changed && now === last) || Date.now() - started > (changed ? 3000 : 1500)) {
