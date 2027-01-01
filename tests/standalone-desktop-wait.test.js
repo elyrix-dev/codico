@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { desktopTurn, TURN } = require('./helpers/desktopTurn.js');
 const m = require('../dist/standalone.js');
 
 const signal = () => new AbortController().signal;
@@ -100,6 +101,16 @@ test('a wait for a path is answered at once; a read, and a wait in vain, name th
   assert.match(await run({ action: 'wait', window: '5:1', text: 'Number', seconds: 0 }), /Other windows of this program: 5:2 "Details"$/);
 });
 
+test('a browser that other windows cover has no page: a read and a wait say so at once, and what to do', async () => {
+  const desktop = new m.CliDesktop(async () => true, 'win32', async request => request.op === 'windows' ? [{ id: '7:1', app: 'chrome', title: 'Mail', pid: 7 }]
+    : { elements: [{ path: '0', role: 'tool bar', name: 'Bar', states: [], actions: [] }], more: 0, covered: true });
+  const run = tool => desktop.run({ type: 'desktop', window: 'Mail', ...tool }, signal());
+  assert.match(await run({ action: 'read' }), /The page itself is not here: other windows cover this one[\s\S]*Bring it to the front with arrange, then read it again\.$/);
+  const began = Date.now();
+  assert.match(await run({ action: 'wait', text: 'Sent' }), /^\[desktop\] The page itself is not here: other windows cover/);
+  assert.ok(Date.now() - began < 1000, 'it would never come');
+});
+
 test('steps written in the same reply as a read do not take paths the model has not seen yet', async t => {
   const { fakeModel, tempDir } = require('./helpers/terminalSession.js');
   const acted = [];
@@ -148,7 +159,8 @@ test('wait: until the text shows or goes away, or the window opens or closes; sa
   assert.ok(Date.now() - began < 2000, 'at once');
 });
 
-test('on Windows: a real window says what a click changed, what shows later is waited for, and a password is not told', { skip: process.platform !== 'win32' && 'not Windows' }, async t => {
+test('on Windows: a real window says what a click changed, what shows later is waited for, and a password is not told', { ...TURN, skip: process.platform !== 'win32' && 'not Windows' }, async t => {
+  await desktopTurn(t);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codico-wait-'));
   const form = path.join(dir, 'form.ps1');
   fs.writeFileSync(form, [

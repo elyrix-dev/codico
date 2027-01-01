@@ -4,6 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const cp = require('node:child_process');
+const { desktopTurn, TURN } = require('./helpers/desktopTurn.js');
 const m = require('../dist/standalone.js');
 const { KEYS, fakeModel, start, tempDir } = require('./helpers/terminalSession.js');
 
@@ -95,7 +96,8 @@ const PRESS = codes => ['$native = Add-Type -PassThru -Namespace CodicoTest -Nam
 const press = codes => new Promise(resolve => cp.execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', PRESS(codes)], { windowsHide: true }, resolve));
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test('the stop keys are seen whatever window is in front: all of them together, once each time', { skip: process.platform !== 'win32' && 'not Windows' }, async t => {
+test('the stop keys are seen whatever window is in front: all of them together, once each time', { ...TURN, skip: process.platform !== 'win32' && 'not Windows' }, async t => {
+  await desktopTurn(t);
   // F23 and F24: on no keyboard, and nothing uses them
   const [F23, F24] = [0x86, 0x87];
   let stops = 0;
@@ -121,7 +123,8 @@ test('on other systems there is no stop key from any window: Esc in the terminal
 
 // The real keys, which every Codico at work on this desktop would take as said to it: in CI, or when asked for
 test('in the chat: the keys stop the request while Codico works in other windows, and the chat goes on',
-  { skip: (process.platform !== 'win32' || !(process.env.CI || process.env.CODICO_TEST_KEYS)) && 'Windows, in CI or with CODICO_TEST_KEYS=1' }, async t => {
+  { ...TURN, skip: (process.platform !== 'win32' || !(process.env.CI || process.env.CODICO_TEST_KEYS)) && 'Windows, in CI or with CODICO_TEST_KEYS=1' }, async t => {
+    await desktopTurn(t);
     const { url } = await fakeModel(t, async ({ said, steps }) => {
       if (!/^look/.test(said)) { return { text: `The answer to ${said}.` }; }
       if (!steps) { return { tool: ['desktop', { action: 'windows' }] }; }

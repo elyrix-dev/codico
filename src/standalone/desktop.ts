@@ -207,6 +207,9 @@ export const keysLine = (presses: readonly KeyPress[]): string => presses.map(pr
 /** Windows of a browser: they show their page once asked, and the model is told when it is not there yet. */
 const BROWSERS = /chrome|chromium|msedge|edge|brave|vivaldi|opera|firefox|safari|arc\b/i;
 
+/** Said of a browser behind other windows: bringing it forward takes the keyboard, so it is a step of its own. */
+const COVERED = 'The page itself is not here: other windows cover this one, and a browser does not build a page nobody sees. Bring it to the front with arrange, then read it again.';
+
 /** How long the list of windows is used again before it is asked for anew (one step lists them, the next reads one). */
 const LISTED_MS = 3000;
 
@@ -345,6 +348,14 @@ const isHolder = (element: DesktopElement): boolean => HOLDERS.has(element.role)
 /** The person's clipboard. Tests give their own. `write`: whether the text is on it. */
 export interface DesktopClipboard { read(): Promise<string | undefined>; write(text: string): Promise<boolean> }
 const SYSTEM_CLIPBOARD: DesktopClipboard = { read: () => clipboardText(), write: async text => !(await copyText(text)).sequence };
+/** A point of a picture, x,y in its pixels (or in hundredths of it: 50%,20%), as parts of its width and height. */
+export function pointIn(text: string, width: number, height: number): { x: number; y: number } | undefined {
+    const match = /^[([]?\s*(\d+(?:\.\d+)?)(%?)\s*[,;\s]\s*(\d+(?:\.\d+)?)(%?)\s*[)\]]?$/.exec(text.trim());
+    if (!match) { return undefined; }
+    const [x, y] = [Number(match[1]) / (match[2] ? 100 : width), Number(match[3]) / (match[4] ? 100 : height)];
+    return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : undefined;
+}
+
 const SCROLLS = new Set(['up', 'down', 'left', 'right', 'top', 'bottom']);
 const ARRANGES = /^(?:front|minimize|maximize|restore|close|left|right|\d{2,5}x\d{2,5})$/;
 
@@ -354,6 +365,12 @@ export class CliDesktop {
     private readonly seen = new Set<string>();
     /** What the model was shown in each window, by path: a path is taken only for the element it was shown there. */
     private readonly told = new Map<string, Map<string, string>>();
+    /** The size of the last picture of each window, and of the window then: points are of that picture. */
+    private readonly pictured = new Map<string, { width: number; height: number; of: number[] }>();
+    /** Pictures taken and not yet given to the model. */
+    private taken: string[] = [];
+    /** The pictures the last steps took, for the host to show the model (data: URLs). */
+    pictures(): string[] { return this.taken.splice(0); }
     /** Called before each step: the host watches for the stop key from then on. */
     using?: () => void;
 
@@ -397,8 +414,8 @@ export class CliDesktop {
      * list, which changes as windows come and go): it is looked for again by its program and title, and `window`
      * takes its new id, for what is done next.
      */
-    private async read(window: DesktopWindow, limit: number, signal: AbortSignal): Promise<{ elements: DesktopElement[]; more: number } | string> {
-        let read = await this.ask<{ elements: DesktopElement[]; more: number }>({ op: 'read', window: window.id, limit }, signal);
+    private async read(window: DesktopWindow, limit: number, signal: AbortSignal): Promise<{ elements: DesktopElement[]; more: number; covered?: boolean } | string> {
+        let read = await this.ask<{ elements: DesktopElement[]; more: number; covered?: boolean }>({ op: 'read', window: window.id, limit }, signal);
         if (isError(read) && read.error === 'gone') {
             const now = await this.windows(signal, true);
             const same = typeof now === 'string' ? [] : now.filter(other => other.pid === window.pid && other.title === window.title);
@@ -407,7 +424,7 @@ export class CliDesktop {
                 read = await this.ask<{ elements: DesktopElement[]; more: number }>({ op: 'read', window: window.id, limit }, signal);
             }
         }
-        return isError(read) ? explain(read, this.platform) : { elements: (read.elements ?? []).map(plainElement), more: read.more ?? 0 };
+        return isError(read) ? explain(read, this.platform) : { elements: (read.elements ?? []).map(plainElement), more: read.more ?? 0, ...(read.covered ? { covered: true } : {}) };
     }
 
     /** The model is shown these elements; `all`: the whole window, in place of what it was shown before. */
@@ -470,9 +487,12 @@ export class CliDesktop {
             const noPage = BROWSERS.test(window.app) && !read.more && !read.elements.some(e => /document|web area/.test(e.role));
             return [`Window ${shown} (${window.app}, ${window.id}): ${lines.length} element${lines.length === 1 ? '' : 's'}. Act on one by its [path] or its name.`, ...lines,
                 ...(read.more ? [`… ${read.more} more not read: read it with text, a word of what you look for, to find it`] : []),
-                ...(noPage ? ['The page itself is not in what this browser shows yet: it builds it once asked. Read the window again in a moment.'] : [])].join('\n') + await this.siblings(window, signal);
+                ...(read.covered ? [COVERED]
+                    : noPage ? ['The page itself is not in what this browser shows yet: it builds it once asked. Read the window again in a moment.'] : [])].join('\n') + await this.siblings(window, signal);
         }
         if (tool.action === 'key') { return this.press(window, tool, signal); }
+        if (tool.action === 'screenshot') { return this.screenshot(window, signal); }
+        if (tool.at) { return this.point(window, tool, signal); }
         if (tool.action === 'arrange') { return this.arrange(window, tool.to ?? '', signal); }
         if (tool.action === 'scroll') { return this.scroll(window, tool, signal); }
         if (!tool.element) { return '[desktop] Name the element: its [path] from desktop read, or its name.'; }
@@ -498,6 +518,53 @@ export class CliDesktop {
         if (done.element) { this.tell(window, [{ ...plainElement(done.element), path: element.path }]); }
         const verb = { click: 'Clicked', right_click: 'Right-clicked', double_click: 'Double-clicked', type: 'Typed into', focus: 'Focused', toggle: 'Toggled' }[tool.action as 'click' | 'right_click' | 'double_click' | 'type' | 'focus' | 'toggle'];
         return `${verb} the ${what} in ${shown}.${after}\n${await this.changesAfter(window, read.elements, clicks, signal, done.element && element.path)}${await this.opened(window, open, signal)}`;
+    }
+
+    /** Takes a picture of a window, that window only. Undefined, or why it could not. */
+    private async takePicture(window: DesktopWindow, signal: AbortSignal): Promise<string | { width: number; height: number }> {
+        const done = await this.ask<{ ok: boolean; data: string; type: string; width: number; height: number; of: number[] }>({ op: 'picture', window: window.id, most: 1280 }, signal);
+        if (isError(done)) { this.pictured.delete(window.id); return explain(done, this.platform); }
+        this.pictured.set(window.id, { width: done.width, height: done.height, of: done.of });
+        // One picture a reply is enough: the last
+        this.taken = [`data:${done.type};base64,${done.data}`];
+        return done;
+    }
+
+    private async screenshot(window: DesktopWindow, signal: AbortSignal): Promise<string> {
+        const shown = `"${window.title || window.app}"`;
+        if (this.platform !== 'win32') { return '[desktop] Pictures of a window are taken on Windows only, for now. Use read.'; }
+        if (!await this.approve('command', `Desktop: take a picture of the window ${shown} (it goes to the model)`)) { return 'Denied: the user did not approve the picture'; }
+        if (signal.aborted) { return 'Stopped'; }
+        const done = await this.takePicture(window, signal);
+        return typeof done === 'string' ? `[desktop] No picture could be taken: ${done}`
+            : `The picture of the window ${shown} follows, ${done.width}x${done.height}. Act on a point of it with at: x,y in its pixels, and say what is there in element.`;
+    }
+
+    /** A step at a point of the last picture: what it does is told by what the model says is there, and what the system says. */
+    private async point(window: DesktopWindow, tool: DesktopTool, signal: AbortSignal): Promise<string> {
+        const last = this.pictured.get(window.id);
+        if (!last) { return '[desktop] Not done: a point is of a picture of this window. Take one first, with screenshot.'; }
+        const at = pointIn(tool.at ?? '', last.width, last.height);
+        const end = tool.action === 'drag' ? pointIn(tool.to ?? '', last.width, last.height) : undefined;
+        if (!at || (tool.action === 'drag' && !end)) { return `[desktop] "${(at ? tool.to ?? '' : tool.at ?? '').slice(0, 40)}" is no point of the picture: give x,y in its pixels, within ${last.width}x${last.height}.`; }
+        if (tool.action === 'scroll' && !['up', 'down'].includes(tool.to ?? '')) { return '[desktop] At a point, scroll goes up or down.'; }
+        if (tool.action === 'type' && /[\r\n]/.test(tool.text ?? '')) { return '[desktop] At a point, type takes one line: press enter with key for the next, as it may send.'; }
+        const shown = `"${window.title || window.app}"`;
+        const under = await this.ask<{ role?: string; name?: string }>({ op: 'under', window: window.id, ...at }, signal);
+        // What only holds the rest (the page, the drawing) has the name of the whole
+        const named = isError(under) || !under.name || /^(?:document|pane|window|custom|group|image)$/.test(under.role ?? '') ? '' : plain(under.name);
+        const clicks = ['click', 'double_click'].includes(tool.action);
+        const risk = !clicks ? undefined : !tool.element && !named ? 'Nothing says what is there.'
+            : [tool.element ?? '', named].filter(Boolean).map(name => riskyControl({ path: '', role: 'button', name, states: [], actions: [] })).find(Boolean);
+        const what = `${tool.action.replace('_', '-')}${tool.action === 'scroll' ? ` ${tool.to}` : tool.action === 'type' ? ` "${(tool.text ?? '').slice(0, 200)}"` : ''} at ${tool.at}${tool.action === 'drag' ? ` to ${tool.to}` : ''}${tool.element ? ` (${tool.element.slice(0, 80)})` : ''}${named && named !== tool.element ? `, on ${under && 'role' in under ? `the ${under.role} ` : ''}"${named.slice(0, 80)}"` : ''}`;
+        if (!await this.allowed(`Desktop: ${what} in ${shown}`, risk, [])) { return 'Denied: the user did not approve the desktop action'; }
+        if (signal.aborted) { return 'Stopped'; }
+        const done = await this.ask<{ ok: boolean }>({ op: 'point', window: window.id, kind: tool.action, ...at, ...(end ? { toX: end.x, toY: end.y } : {}), to: tool.to ?? '', text: tool.text ?? '', of: last.of }, signal);
+        this.listed = undefined;
+        if (isError(done)) { return `[desktop] Could not ${what}: ${explain(done, this.platform)}`; }
+        await pause(400, signal);
+        const now = await this.takePicture(window, signal);
+        return `Done: ${what} in ${shown}. ${typeof now === 'string' ? `No picture after it: ${now}` : `The picture after it follows, ${now.width}x${now.height}.`}${await this.opened(window, [window], signal)}`;
     }
 
     /** Moves, resizes or closes a window. Closing is asked every time: what is not saved in it can be lost. */
@@ -655,6 +722,7 @@ export class CliDesktop {
                 if (text) {
                     const read = await this.read(window, 2000, signal);
                     if (typeof read !== 'string') {
+                        if (read.covered) { return `[desktop] ${COVERED}`; }
                         this.seen.add(window.id);
                         found = showing(read.elements, text);
                         if (gone ? !found.length : found.length) {

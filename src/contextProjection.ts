@@ -324,7 +324,9 @@ export interface StableProjectionOptions extends HistoryProjectionOptions {
 const MIN_TRIM_CHARS = 24_000;
 
 function contentChars(message: ChatMessage): number {
-    return typeof message.content === 'string' ? message.content.length : JSON.stringify(message.content ?? '').length;
+    // An image costs what it shows, not the length of its data: some 1,600 tokens
+    return typeof message.content === 'string' ? message.content.length
+        : (message.content ?? []).reduce((sum, part) => sum + (part.type === 'text' ? part.text.length : 4800), 0);
 }
 
 function isToolResult(message: ChatMessage): boolean {

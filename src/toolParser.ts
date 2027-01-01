@@ -139,13 +139,15 @@ export interface LspSymbolTool {
 export interface DesktopTool {
     type: 'desktop';
     action: 'windows' | 'read' | 'click' | 'type' | 'focus' | 'toggle' | 'key' | 'wait' | 'open'
-        | 'right_click' | 'double_click' | 'scroll' | 'arrange' | 'clipboard';
+        | 'right_click' | 'double_click' | 'scroll' | 'arrange' | 'clipboard' | 'screenshot' | 'drag';
     window?: string;
     element?: string;
     text?: string;
     /** key: the keys to press (enter, ctrl+enter, shift+tab…). */
     keys?: string;
-    /** scroll: up, down, left, right, top or bottom (not given: until the element shows). arrange: front, minimize, maximize, restore, close, left, right, or 800x600. */
+    /** A point of the last screenshot, x,y, for a click, a drag… on what has no element; element then says what is there. */
+    at?: string;
+    /** scroll: up, down, left, right, top or bottom (not given: until the element shows). arrange: front, minimize, maximize, restore, close, left, right, or 800x600. drag: the point where it ends. */
     to?: string;
     /** wait: until the text is not shown any more (or the window closed), instead of shown. */
     gone?: boolean;
@@ -528,7 +530,7 @@ export function parseToolBody(toolType: string, body: string): ToolCall[] {
             break;
         }
         case 'desktop': {
-            const tool = desktopToolFromArgs({ action: extractField(body, 'action'), window: extractField(body, 'window'), element: extractField(body, 'element'), text: extractField(body, 'text'), keys: extractField(body, 'keys') ?? extractField(body, 'key'), to: extractField(body, 'to') ?? extractField(body, 'direction'), gone: extractField(body, 'gone'), seconds: extractField(body, 'seconds'),
+            const tool = desktopToolFromArgs({ action: extractField(body, 'action'), window: extractField(body, 'window'), element: extractField(body, 'element'), text: extractField(body, 'text'), keys: extractField(body, 'keys') ?? extractField(body, 'key'), to: extractField(body, 'to') ?? extractField(body, 'direction'), at: extractField(body, 'at'), x: extractField(body, 'x') ?? undefined, y: extractField(body, 'y') ?? undefined, gone: extractField(body, 'gone'), seconds: extractField(body, 'seconds'),
                 command: extractField(body, 'command'), program: extractField(body, 'program'), args: extractField(body, 'args') ?? extractField(body, 'arguments') });
             if (tool) { tools.push(tool); }
             break;
@@ -586,18 +588,19 @@ export function chatCommandToolFromArgs(args: Record<string, unknown>): ChatComm
     return { type: 'chat_command', command, ...(args.create === true ? { create: true } : {}), ...(goOn === false ? { goOn: false } : {}) };
 }
 
-const DESKTOP_ACTIONS = ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'key', 'wait', 'open', 'right_click', 'double_click', 'scroll', 'arrange', 'clipboard'] as const;
+const DESKTOP_ACTIONS = ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'key', 'wait', 'open', 'right_click', 'double_click', 'scroll', 'arrange', 'clipboard', 'screenshot', 'drag'] as const;
 /** The names models give the actions (list the windows, press a key, launch a program). */
 const DESKTOP_ALIASES: Record<string, DesktopTool['action']> = {
     list: 'windows', list_windows: 'windows', 'list-windows': 'windows', press: 'key', keys: 'key', hotkey: 'key', shortcut: 'key', launch: 'open', start: 'open',
     wait_for: 'wait', waitfor: 'wait', 'wait-for': 'wait', verify: 'wait', check: 'wait', expect: 'wait',
     rightclick: 'right_click', 'right-click': 'right_click', context_menu: 'right_click', doubleclick: 'double_click', 'double-click': 'double_click', dblclick: 'double_click',
+    picture: 'screenshot', capture: 'screenshot', take_screenshot: 'screenshot', drag_and_drop: 'drag',
     read_clipboard: 'clipboard', get_clipboard: 'clipboard', set_clipboard: 'clipboard', write_clipboard: 'clipboard',
 };
 
 /** What a desktop call needs, said when one cannot be used: the model otherwise guesses. */
-export const DESKTOP_USAGE = 'desktop takes action: windows, read, click, type, focus, toggle, key, wait, right_click, double_click, scroll, arrange, clipboard or open. All but windows, clipboard and open need window: (its id, its title or its application). '
-    + 'click, right_click, double_click, type, focus and toggle need element: (its path from read, or its name); type needs text:, key needs keys: (such as enter, ctrl+enter, or tab tab enter), wait takes text: (what should show; without it, the window itself), gone: true and seconds:, scroll takes to: (up, down, top, bottom…) or element:, arrange needs to: (front, minimize, maximize, restore, close, left, right, or a size such as 800x600), clipboard takes text: to put on it (without it, it is read), '
+export const DESKTOP_USAGE = 'desktop takes action: windows, read, click, type, focus, toggle, key, wait, right_click, double_click, scroll, arrange, clipboard, screenshot, drag or open. All but windows, clipboard and open need window: (its id, its title or its application). '
+    + 'click, right_click, double_click, type, focus and toggle need element: (its path from read, or its name), or at: (x,y in the last screenshot); drag needs at: and to: (two such points); type needs text:, key needs keys: (such as enter, ctrl+enter, or tab tab enter), wait takes text: (what should show; without it, the window itself), gone: true and seconds:, scroll takes to: (up, down, top, bottom…) or element:, arrange needs to: (front, minimize, maximize, restore, close, left, right, or a size such as 800x600), clipboard takes text: to put on it (without it, it is read), '
     + 'and open needs command: (the whole command line).';
 
 /** A desktop call from the model's arguments, or null when it lacks what its action needs. */
@@ -619,6 +622,18 @@ export function desktopToolFromArgs(args: Record<string, unknown>): DesktopTool 
     const typed = typeof args.text === 'string' ? args.text : undefined;
     if (action === 'open' && !command) { return null; }
     if (action !== 'open' && action !== 'windows' && action !== 'clipboard' && !window) { return null; }
+    // A point: in at, or as x and y, or a pair
+    const pair = (value: unknown): string | undefined => Array.isArray(value) && value.length === 2 ? value.join(',') : typeof value === 'string' && value.trim() ? value.trim() : undefined;
+    const at = pair(args.at) ?? pair(args.coordinate) ?? (args.x !== undefined && args.y !== undefined ? `${String(args.x)},${String(args.y)}` : undefined);
+    if (action === 'drag') {
+        const end = pair(args.to);
+        return at && end ? { type: 'desktop', action, window, at, to: end, ...(element ? { element } : {}) } : null;
+    }
+    if (at && ['click', 'right_click', 'double_click', 'type', 'scroll'].includes(action)) {
+        if (action === 'type' && typed === undefined) { return null; }
+        const way = action === 'scroll' ? (scrolled ?? text('to') ?? text('direction') ?? 'down').toLowerCase() : undefined;
+        return { type: 'desktop', action, window, at, ...(element ? { element } : {}), ...(way ? { to: way } : {}), ...(action === 'type' ? { text: typed } : {}) };
+    }
     if (['click', 'right_click', 'double_click', 'type', 'focus', 'toggle'].includes(action) && !element) { return null; }
     if (action === 'scroll' || action === 'arrange') {
         const to = (scrolled ?? arranged ?? text('to') ?? text('direction') ?? text('size') ?? (action === 'arrange' ? text('text') : undefined))?.toLowerCase();

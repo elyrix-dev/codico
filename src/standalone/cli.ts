@@ -43,7 +43,7 @@ import { PLAN_PROMPT, REVIEW_PROMPT } from '../agentPrompts';
 import { CONFIG_KEYS, UserConfig, configFile, firstTime, loadUserConfig, setUserConfig, workspaceMode, rememberWorkspaceMode, workspaceSettings, updateWorkspaceSettings } from './config';
 import { commandBox, sandboxMissing } from './sandbox';
 import { LanguageServers, confinedLaunch, plainLaunch } from './lsp';
-import { IMAGE_REFUSED, arrangeModels, couldRun, friendlyError, isModel, modelChoices, modelProblem } from './models';
+import { IMAGE_REFUSED, takesImages, arrangeModels, couldRun, friendlyError, isModel, modelChoices, modelProblem } from './models';
 import { SetupResult, SetupUi, followChoice, setUpModel } from './setup';
 import { replayItems, replayText } from './replay';
 import { Choice, select, selectMany, SelectOptions } from './tui/select';
@@ -2138,7 +2138,7 @@ export async function main(argv:string[]):Promise<number> {
                     images=[...attached.images,...pasted.map(n=>pastedImages.get(n)!.url)];
                     attached.attached.push(...pasted.map(n=>`Image #${n} (${Math.max(1,Math.round(pastedImages.get(n)!.bytes/1024))} kB)`));
                     if(images.length>5){images=images.slice(0,5);attached.notes.push('only the first 5 images were attached: 5 is the most in one message');}
-                    if(images.length&&/^(?:claude-code|chatgpt)\//.test(currentModel())){
+                    if(images.length&&!takesImages(currentModel())){
                         images=[];
                         attached.notes.push('images cannot be sent through this login: use a model with an API key, or a local one that sees images');
                     }

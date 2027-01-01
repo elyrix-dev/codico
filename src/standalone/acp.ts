@@ -7,6 +7,7 @@ import { Readable, Writable } from 'node:stream';
 import type { CliOptions } from './cli';
 import { type UserConfig, workspaceSettings } from './config';
 import { isSystemFolder, sameFolder } from './folders';
+import { takesImages } from './models';
 import { Lifecycle } from './lifecycle';
 import { announceAgents } from './daemonPresence';
 import { loadPolicy } from './risk';
@@ -48,7 +49,7 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
     const sessions = new Map<string, Session>();
     const allowed = opts.permissionsExplicit && opts.permissions === 'read' ? modes.slice(0, 2) : modes;
     const initial = opts.plan ? 'plan' : allowed.length === 2 ? 'ask' : 'agent';
-    const vision = (model: string) => !/^(?:claude-code|chatgpt)\//.test(model);
+    const vision = takesImages;
     const invalid = (message: string): never => { throw RequestError.invalidParams(undefined, message); };
     const modeState = (mode: string) => ({
         modes: { currentModeId: mode, availableModes: allowed },

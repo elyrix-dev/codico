@@ -6,10 +6,13 @@
  * desktop.ts gets from `read` before it acts.
  *
  *   { op: 'windows' }                          → [{ id, app, title, pid, role }]
- *   { op: 'read', window, limit }              → { elements: [{ path, role, name, value?, states, actions }], more }
+ *   { op: 'read', window, limit }              → { elements: [{ path, role, name, value?, states, actions }], more, covered? }
  *   { op: 'act', window, path, action, text? } → { ok, element? } or { error, detail }
  *     action: click, right_click, double_click, type, focus, toggle, or scroll (text: where to; path '': the window)
  *   { op: 'arrange', window, to }              → { ok } or { error, detail }: front, minimize, maximize, restore, close, left, right, 800x600
+ *   { op: 'picture', window, most }            → { ok, data, type, width, height, of } (Windows): the window, no wider nor higher than most
+ *   { op: 'under', window, x, y }              → { role, name }: what is at a point, in parts of the window's width and height
+ *   { op: 'point', window, kind, x, y, toX, toY, to, text, of } → { ok }: a mouse step there, if the window still has the size \`of\`
  *   { op: 'keys', window, path, keys }         → { ok, element? } or { error, detail }: keys is [{ key, modifiers }]
  *     (desktop.ts parseKeys), pressed once the window is in front, and not at all when it cannot be brought there
  */
@@ -437,15 +440,18 @@ function Walk($window, $limit, $live) {
     }
     return @{ elements = @($elements); more = $more; document = $document }
 }
+function Chromium($window) { return ([string]$window.Current.ClassName) -like 'Chrome_WidgetWin*' }
 function ReadWindow($window, $limit) {
     # Chrome, Edge and the apps made with Electron build what their page holds once asked: the first walk of their
-    # window finds their own bar and tabs only. They have a document half a second later, or a few on a slow or
-    # power-saving computer.
-    $chromium = ([string]$window.Current.ClassName) -like 'Chrome_WidgetWin*'
+    # window finds their own bar and tabs only, and there is a document half a second later. Covered by other windows,
+    # they draw nothing and never build it, until they come to the front: that is said, as it takes the keyboard.
     $until = (Get-Date).AddSeconds(6)
     while ($true) {
         $read = WalkWindow $window $limit
-        if (-not $chromium -or $read.document -or (Get-Date) -ge $until) { return @{ elements = $read.elements; more = $read.more } }
+        if (-not (Chromium $window) -or $read.document) { return @{ elements = $read.elements; more = $read.more } }
+        AddNative
+        $covered = [CodicoDesktop.Native]::Covered([IntPtr]$window.Current.NativeWindowHandle)
+        if ($covered -or (Get-Date) -ge $until) { return @{ elements = $read.elements; more = $read.more; covered = $covered } }
         Start-Sleep -Milliseconds 400
     }
 }
@@ -588,6 +594,10 @@ namespace CodicoDesktop {
         [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] static extern void mouse_event(uint what, uint x, uint y, uint data, IntPtr extra);
         [DllImport("user32.dll")] static extern int GetSystemMetrics(int what);
+        // INPUT, for the mouse (its kind is 0)
+        [StructLayout(LayoutKind.Sequential)] struct Input { public uint Kind; public Mouse At; public uint What { set { At.Flags = value; } } }
+        [StructLayout(LayoutKind.Sequential)] struct Mouse { public int X, Y; public uint Data, Flags, Time; public IntPtr Extra; }
+        [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, Input[] inputs, int size);
         [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
         [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
         // Clicks at a point of the screen that shows this window, then puts the pointer back. Null, or why it did not.
@@ -599,7 +609,45 @@ namespace CodicoDesktop {
             // A mouse set for the left hand has its buttons the other way round
             bool second = right != (GetSystemMetrics(23) != 0);
             SetCursorPos(x, y); Thread.Sleep(40);
-            for (int i = 0; i < times; i++) { mouse_event(second ? 8u : 2u, 0, 0, 0, IntPtr.Zero); mouse_event(second ? 16u : 4u, 0, 0, 0, IntPtr.Zero); Thread.Sleep(40); }
+            // All at once, so that nothing comes between the two clicks of a double click
+            Input[] clicks = new Input[times * 2];
+            for (int i = 0; i < clicks.Length; i++) { clicks[i].What = i % 2 == 0 ? (second ? 8u : 2u) : (second ? 16u : 4u); }
+            if (SendInput((uint)clicks.Length, clicks, Marshal.SizeOf(typeof(Input))) != clicks.Length) { SetCursorPos(was.X, was.Y); return "Windows did not take the click"; }
+            Thread.Sleep(80); SetCursorPos(was.X, was.Y);
+            return null;
+        }
+        // Whether nothing of a window can be seen: others are over all of it, or it is minimized
+        public static bool Covered(IntPtr window) {
+            if (IsIconic(window)) { return true; }
+            IntPtr before = UnitsOf(window);
+            try {
+                int[] box = Where(window);
+                for (int i = 1; i < 16; i++) { for (int j = 1; j < 16; j++) { if (Shows(window, box[0] + box[2] * i / 16, box[1] + box[3] * j / 16)) { return false; } } }
+                return true;
+            } finally { Units(before); }
+        }
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Box box);
+        [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr into, uint how);
+        // Where a window is: left, top, width, height
+        public static int[] Where(IntPtr window) { Box box; GetWindowRect(window, out box); return new int[] { box.Left, box.Top, box.Right - box.Left, box.Bottom - box.Top }; }
+        public static bool Minimized(IntPtr window) { return IsIconic(window); }
+        // The window as it draws itself, whatever is over it (PW_RENDERFULLCONTENT)
+        public static bool Print(IntPtr window, IntPtr into) { return PrintWindow(window, into, 2); }
+        static bool Shows(IntPtr window, int x, int y) { Point at = new Point(); at.X = x; at.Y = y; IntPtr top = GetAncestor(WindowFromPoint(at), 2); return top == window || GetAncestor(top, 3) == window; }
+        // Turns the wheel, or drags from a point to another. Null, or why it did not
+        public static string Wheel(IntPtr window, int x, int y, int turns) {
+            if (!Shows(window, x, y)) { return "something else is over it, or it is outside the window"; }
+            Point was; GetCursorPos(out was); SetCursorPos(x, y); Thread.Sleep(40);
+            mouse_event(0x800, 0, 0, unchecked((uint)(turns * 120)), IntPtr.Zero); Thread.Sleep(150); SetCursorPos(was.X, was.Y);
+            return null;
+        }
+        public static string Drag(IntPtr window, int x, int y, int toX, int toY) {
+            if (!Shows(window, x, y) || !Shows(window, toX, toY)) { return "something else is over it, or it is outside the window"; }
+            bool swapped = GetSystemMetrics(23) != 0;
+            Point was; GetCursorPos(out was); SetCursorPos(x, y); Thread.Sleep(60);
+            mouse_event(swapped ? 8u : 2u, 0, 0, 0, IntPtr.Zero);
+            try { for (int i = 1; i <= 15; i++) { Thread.Sleep(20); SetCursorPos(x + (toX - x) * i / 15, y + (toY - y) * i / 15); } Thread.Sleep(80); }
+            finally { mouse_event(swapped ? 16u : 4u, 0, 0, 0, IntPtr.Zero); }
             Thread.Sleep(80); SetCursorPos(was.X, was.Y);
             return null;
         }
@@ -653,6 +701,84 @@ namespace CodicoDesktop {
 '@
     }
 }
+function Picture($window, $most) {
+    AddNative
+    Add-Type -AssemblyName System.Drawing
+    $handle = [IntPtr]$window.Current.NativeWindowHandle
+    if ([CodicoDesktop.Native]::Minimized($handle)) { Fail 'refused' 'the window is minimized: restore it first, with arrange' }
+    if ((Chromium $window) -and [CodicoDesktop.Native]::Covered($handle)) { Fail 'refused' 'other windows cover it, and it draws nothing then: bring it to the front with arrange, and take the picture again' }
+    $before = [CodicoDesktop.Native]::UnitsOf($handle)
+    $whole = $null; $small = $null
+    try {
+        $box = [CodicoDesktop.Native]::Where($handle)
+        if ($box[2] -lt 1 -or $box[3] -lt 1) { Fail 'refused' 'the window has no size' }
+        $whole = New-Object System.Drawing.Bitmap $box[2], $box[3]
+        $onto = [System.Drawing.Graphics]::FromImage($whole)
+        $into = $onto.GetHdc()
+        try { $printed = [CodicoDesktop.Native]::Print($handle, $into) } finally { $onto.ReleaseHdc($into) }
+        # Some programs draw nothing when asked: then it is what the screen shows, with the window in front
+        $first = $whole.GetPixel([int]($box[2] / 2), [int]($box[3] / 2)).ToArgb(); $one = $true
+        for ($i = 1; $i -lt 20 -and $one; $i++) { for ($j = 1; $j -lt 20; $j++) { if ($whole.GetPixel([int]($box[2] * $i / 20), [int]($box[3] * $j / 20)).ToArgb() -ne $first) { $one = $false; break } } }
+        if (-not $printed -or $one) {
+            if (-not [CodicoDesktop.Native]::Bring($handle)) { Fail 'refused' 'the window draws nothing for a picture, and could not be brought to the front' }
+            Start-Sleep -Milliseconds 250
+            $onto.CopyFromScreen($box[0], $box[1], 0, 0, $whole.Size)
+        }
+        $onto.Dispose()
+        $scale = [Math]::Min([double]1, [double]($most / [Math]::Max($box[2], $box[3])))
+        $small = $whole
+        if ($scale -lt 1) {
+            $small = New-Object System.Drawing.Bitmap ([int]($box[2] * $scale)), ([int]($box[3] * $scale))
+            $draw = [System.Drawing.Graphics]::FromImage($small)
+            $draw.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $draw.DrawImage($whole, 0, 0, $small.Width, $small.Height); $draw.Dispose()
+        }
+        $type = 'image/png'
+        $stream = New-Object System.IO.MemoryStream
+        $small.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
+        # A photograph is far larger as PNG
+        if ($stream.Length -gt 1000000) { $type = 'image/jpeg'; $stream = New-Object System.IO.MemoryStream; $small.Save($stream, [System.Drawing.Imaging.ImageFormat]::Jpeg) }
+        return [ordered]@{ ok = $true; type = $type; data = [Convert]::ToBase64String($stream.ToArray()); width = $small.Width; height = $small.Height; of = @($box[2], $box[3]) }
+    } finally { [CodicoDesktop.Native]::Units($before); if ($small) { $small.Dispose() }; if ($whole) { $whole.Dispose() } }
+}
+function Under($window, $x, $y) {
+    AddNative
+    Add-Type -AssemblyName WindowsBase
+    $handle = [IntPtr]$window.Current.NativeWindowHandle
+    $before = [CodicoDesktop.Native]::UnitsOf($handle)
+    try {
+        $box = [CodicoDesktop.Native]::Where($handle)
+        $there = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point ([int]($box[0] + $box[2] * $x)), ([int]($box[1] + $box[3] * $y))))
+        if (-not $there -or -not (Within $there $window)) { return [ordered]@{ role = ''; name = '' } }
+        return [ordered]@{ role = ($there.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '').ToLower(); name = [string]$there.Current.Name }
+    } finally { [CodicoDesktop.Native]::Units($before) }
+}
+function AtPoint($window, $request) {
+    AddNative
+    $handle = [IntPtr]$window.Current.NativeWindowHandle
+    if (-not [CodicoDesktop.Native]::Bring($handle)) { Fail 'refused' 'the window could not be brought to the front' }
+    $before = [CodicoDesktop.Native]::UnitsOf($handle)
+    try {
+        $box = [CodicoDesktop.Native]::Where($handle)
+        if ($box[2] -ne $request.of[0] -or $box[3] -ne $request.of[1]) { Fail 'refused' 'the window has another size than in the picture: take a new one' }
+        $x = [int][Math]::Min($box[0] + $box[2] - 1, $box[0] + $box[2] * $request.x); $y = [int][Math]::Min($box[1] + $box[3] - 1, $box[1] + $box[3] * $request.y)
+        $wrong = switch ($request.kind) {
+            'right_click' { [CodicoDesktop.Native]::Click($handle, $x, $y, $true, 1) }
+            'double_click' { [CodicoDesktop.Native]::Click($handle, $x, $y, $false, 2) }
+            'scroll' { [CodicoDesktop.Native]::Wheel($handle, $x, $y, $(if ($request.to -eq 'up') { 5 } else { -5 })) }
+            'drag' { [CodicoDesktop.Native]::Drag($handle, $x, $y, [int]($box[0] + $box[2] * $request.toX), [int]($box[1] + $box[3] * $request.toY)) }
+            default { [CodicoDesktop.Native]::Click($handle, $x, $y, $false, 1) }
+        }
+        if ($wrong) { Fail 'refused' $wrong }
+        if ($request.kind -eq 'type' -and $request.text) {
+            Add-Type -AssemblyName System.Windows.Forms
+            Start-Sleep -Milliseconds 150
+            if (-not [CodicoDesktop.Native]::InFront($handle)) { Fail 'refused' 'another window came to the front: nothing was typed' }
+            [System.Windows.Forms.SendKeys]::SendWait(([string]$request.text -replace '[+^%~(){}\[\]]', '{$0}'))
+        }
+    } finally { [CodicoDesktop.Native]::Units($before) }
+    return [ordered]@{ ok = $true }
+}
 function PressKeys($window, $path, $keys) {
     Add-Type -AssemblyName System.Windows.Forms
     AddNative
@@ -691,6 +817,9 @@ function Answer($encoded) {
             'windows' { $result = @(foreach ($item in (AllWindows)) { [ordered]@{ id = $item.id; app = $item.app; title = $item.title; pid = $item.pid; role = $item.role } }) }
             'read' { $result = ReadWindow (WindowOf $request.window) ([int]$request.limit) }
             'act' { $result = Act (WindowOf $request.window) ([string]$request.path) ([string]$request.action) ([string]$request.text) }
+            'picture' { $result = Picture (WindowOf $request.window) ([int]$request.most) }
+            'under' { $result = Under (WindowOf $request.window) ([double]$request.x) ([double]$request.y) }
+            'point' { $result = AtPoint (WindowOf $request.window) $request }
             'arrange' { $result = Arrange (WindowOf $request.window) ([string]$request.to) }
             'keys' { $result = PressKeys (WindowOf $request.window) ([string]$request.path) $request.keys }
             default { $result = @{ error = 'unknown'; detail = "unknown request $($request.op)" } }
