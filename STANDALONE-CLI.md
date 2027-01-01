@@ -1281,6 +1281,11 @@ another repository (`git -C`), or would run a program that the project brings.
 
 ## How the agent works on a change
 
+**It looks before it acts.** A model that writes its calls as text, as with a Claude Code login, may go on in the same
+reply as if it had the results already. Codico reads such a reply only up to the first change or command that depends on
+a result the model has not seen, or up to a result it made up. What came before runs, and the model goes on from the real
+results. Reading several files in one reply, or an edit followed by its tests, works as before.
+
 - Ask about a concept or identifier with `search_code`. The CLI ranks code by query terms and definitions, then shows source ranges, importers and possible tests. Test suggestions come from imports and file names. They do not prove coverage. Use `search_files` for exact text or a regular expression.
 - `search_files` and `find_files` use [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) when it is installed: they are fast in large projects and leave out what `.gitignore` lists, like the editor's search. Without it, a built-in search looks at up to 100,000 files and folders and says when it stopped before the end. A glob without a folder (`*.ts`) matches in every folder, and `*.{ts,tsx}` picks either. Secrets (`.env*`, `.npmrc`, `.ssh`…), `.codicoignore` and `.copilotignore` stay excluded either way, and an `rg` inside the project is never used.
 - The first ranked search builds an in-memory index. Further searches check for changes and reuse unchanged files. The index covers up to 5,000 files, 200,000 bytes per file and 30 million characters in total. Large or generated files can be absent.

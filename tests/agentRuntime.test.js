@@ -128,10 +128,11 @@ test('text batches share read deduplication and approvals stay serialized', asyn
   put(cwd, 'a.txt', 'old');
   const tool = (name, body) => ['```' + name, body, '```'].join('\n');
   const readA = tool('read_file', 'filepath: a.txt');
-  const { agent, events } = scripted(cwd, [[say([readA, readA, tool('edit_file', 'filepath: a.txt\nold_str:\nold\nnew_str:\nnew'), readA].join('\n'))], [say('done')] ]);
+  // The file was read before: an edit in the reply that first reads it would wait for the result (standalone-unseen.test.js)
+  const { agent, events } = scripted(cwd, [[say(readA)], [say([readA, readA, tool('edit_file', 'filepath: a.txt\nold_str:\nold\nnew_str:\nnew'), readA].join('\n'))], [say('done')] ]);
   await agent.run('change');
-  assert.deepEqual(events.filter(e => e.type === 'toolStart').map(e => e.tool), ['read_file','edit_file','read_file']);
-  assert.match(agent.history[2].content, /old[\s\S]*old[\s\S]*Edited[\s\S]*new/);
+  assert.deepEqual(events.filter(e => e.type === 'toolStart').map(e => e.tool), ['read_file','read_file','edit_file','read_file']);
+  assert.match(agent.history[4].content, /old[\s\S]*old[\s\S]*Edited[\s\S]*new/);
 });
 
 test('cancellation while awaiting approval prevents the write and later actions, keeping native pairs', async t => {
