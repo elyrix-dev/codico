@@ -327,12 +327,60 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/duplicate` | Go on in a copy of this conversation; the original stays as it was (`/fork` too) |
 | `/cd [folder\|-]` | Move Codico to another folder, with this conversation (see [Another folder](#another-folder)) |
 | `/status`, `/cost` | Model, plan model, mode, what is approved without asking, changes, session, token use and cost (when the provider reports it) |
-| `/skills` | Project agents and skills |
+| `/skills` | Project agents and skills, and your commands (see [Your own commands](#your-own-commands)) |
 | `/mcp` | MCP servers: status, tools, log, restart, sign in or out, on or off for this folder |
 | `/index [search <words>]` | The semantic index: build, update or remove it, or search it (see [Finding code by meaning](#finding-code-by-meaning-the-semantic-index)) |
 | `/marketplace [words]` | Community skills, agents, MCP servers and hooks: install one after its review and a security scan, update or remove it (see [The marketplace](#the-marketplace)) |
 | `/verbose` | Print tool output in full as it comes, or shortened (also `--verbose`); Ctrl+O opens it in full at any time |
 | `/help`, `/exit` | Short help; quit |
+
+### Your own commands
+
+A Markdown file in `.codico/commands/` is one of the project's commands. Typing its name sends its text: `review.md` is
+`/review`. A file in a folder has the folder in its name, so `git/commit.md` is `/git:commit`. Commands for every
+project go in `~/.codico/commands/`.
+
+Codico also reads Claude Code's folders, `.claude/commands/` and `~/.claude/commands/`, so commands you already have
+there work here too. When two files have the same name, the project's wins over yours, and Codico's folder wins over
+Claude Code's. A file cannot take the name of one of Codico's own commands or of a project skill. `/skills` lists your
+commands, and the files that are not commands, with the reason.
+
+```markdown
+---
+description: Fix a GitHub issue
+argument-hint: [number] [priority]
+model: ollama/qwen2.5-coder
+allowed-tools: Read, Grep, Edit, Bash(git diff:*), Bash(npm test)
+---
+Fix issue #$1 (priority $2) in this repository.
+
+The issue: !`gh issue view $1`
+What changed lately: !`git log --oneline -10`
+Our conventions: @CONTRIBUTING.md
+```
+
+In the text:
+
+- `$ARGUMENTS` is what you type after the name, and `$1`, `$2`… are its words (`"quoted words"` count as one). If the
+  file uses neither, what you typed is added after its text.
+- `` !`command` `` runs the command before the request, and its output takes its place. It runs the way the model's
+  commands do: it shows in the transcript, and it asks first if your mode would ask. In Ask mode, or without
+  `--allow-commands`, it does not run, and the model is told so. Inside a fenced code block, it is only an example and
+  does not run.
+- `@path` attaches the file, as when you type it.
+
+In the header, all fields are optional:
+
+- `description` is what the `/` menu shows. Without it, the menu shows the first line of the text.
+- `argument-hint` is what the menu shows to type after the name.
+- `model` answers this one request. It is a model ID, as `/model` takes. If the model cannot be used here, Codico says
+  so and the conversation's model answers.
+- `allowed-tools` lists the only tools the request may use, by Codico's names or Claude Code's (`Read`, `Grep`, `Glob`,
+  `Edit`, `Write`, `WebFetch`, `Bash`…). `Bash(git diff:*)` allows only `git diff` with any arguments, and
+  `Bash(npm test)` only that exact command. It never lets a request do more than your mode already allows.
+
+Only you run your commands: the model is not told they exist. They also work in a one-shot run
+(`codico agent "/review src/parser.ts"`) and in an editor connected through ACP.
 
 ### Undo, rewind and diffs
 

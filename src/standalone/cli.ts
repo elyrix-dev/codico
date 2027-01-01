@@ -20,6 +20,7 @@ import { getNativeToolDefinitions } from '../nativeTools';
 import { RequestMark, SavedSession, SessionStore, carryConversation, recentFolders, restoredMarks } from './sessions';
 import { isHomeFolder, isSystemFolder, namedFolder, sameFolder, typedFolder } from './folders';
 import { TaskBoard, boardFile, copyBoard } from './taskBoard';
+import { CommandFile, CommandFiles, invokedCommand, loadCommands } from './commandFiles';
 import { TeamStore } from './teamStore';
 import { PIPELINE_HELP, Pipeline, PipelineResult, describePipeline, listPipelines, loadPipeline, parseInputPairs, pipelineInputs, pipelineSummary, runPipeline } from './pipelines';
 import type { ChatCommandTool } from '../toolParser';
@@ -565,7 +566,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/compact',description:'Summarise this conversation to free up context'},
     {name:'/status',description:'Show model, mode, session and token use'},
     {name:'/cost',description:'Show tokens used in this session'},
-    {name:'/skills',description:'List this project\'s agents and skills'},
+    {name:'/skills',description:'List this project\'s agents and skills, and your commands'},
     {name:'/mcp',description:'MCP servers: status, tools, log, restart, sign in, on or off'},
     {name:'/overview',description:'Tasks, changed files, context and tokens at a glance'},
     {name:'/layout',description:'Tasks, changes and context beside the conversation, or not'},
@@ -579,6 +580,13 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
 ];
 /** Names that run a command of the list under another name. */
 const COMMAND_ALIASES:Record<string,string>={'/checkpoints':'/rewind','/quit':'/exit','/clear':'/new','/panel':'/overview','/fork':'/duplicate','/thinking':'/reasoning'};
+/** The chat's own commands, their aliases and /sessions: a command file cannot have their names. */
+const OWN_COMMANDS=[...COMMAND_INFO.map(c=>c.name),...Object.keys(COMMAND_ALIASES),'/sessions'];
+
+/** A command file as the / menu lists it: what to type after it, then what it is for. It waits for that, when it takes some. */
+function commandSource(own:CommandFile):{name:string;description:string;arg?:string}{
+    return {name:'/'+own.name,description:(own.hint?own.hint+' · ':'')+own.description,...(own.takesArguments||own.hint?{arg:own.hint??'arguments'}:{})};
+}
 
 /** A request as the /rewind list names it: what was typed, or what Codico's own prompt was for. */
 export function requestLabel(prompt:string,typed?:string):string{
@@ -636,7 +644,7 @@ Request: ${request}
 Conversation (most recent last):
 ${conversation||'(none yet)'}`;
 
-function chatHelp(p:Paint,keymap:Keymap):string{
+function chatHelp(p:Paint,keymap:Keymap,yours:readonly CommandFile[]=[]):string{
     const width=Math.max(...COMMAND_INFO.map(c=>c.name.length))+2;
     const row=(key:string,what:string):string=>`  ${p.accent(key.padEnd(14))}${what}`;
     const own=(id:Action):string=>keymap.keys(id).join(', ')||'(no key: /keys)';
@@ -673,6 +681,10 @@ function chatHelp(p:Paint,keymap:Keymap):string{
         '',
         p.bold('Commands'),
         ...COMMAND_INFO.map(c=>`  ${p.accent(c.name.padEnd(width))}${c.description}`),
+        '',
+        p.bold('Your commands')+p.gray('  (Markdown files in .codico/commands or ~/.codico/commands, and Claude Code\'s)'),
+        ...(yours.length?yours.map(c=>`  ${p.accent(('/'+c.name).padEnd(width))}${c.hint?p.gray(c.hint)+'  ':''}${c.description}`)
+            :[p.gray('  None yet. The text of .codico/commands/review.md is sent when you type /review; $ARGUMENTS in it is what you type after.')]),
         '',
         p.gray('  Command-line options: codico --help · check your setup: codico doctor'),
     ].join('\n');
@@ -1596,6 +1608,10 @@ export async function main(argv:string[]):Promise<number> {
         else if(e.type==='toolResult'&&e.items){warn(sanitize(e.text??''));}
         else if(e.type==='toolResult'&&!e.ok){warn('  ! '+e.tool+': '+(e.text??'').slice(0,300));}
         else if(e.type==='review'){warn('  > review: '+(e.ok===false?e.text??'':e.findings?.length?[`${e.findings.length} problem${e.findings.length===1?'':'s'}${e.final?' left':''}`,...e.findings.map(item=>'    - '+item)].join('\n'):'no problems found'));}
+        else if(e.type==='command'){
+            warn(`  > command ${e.text??''} (${e.argument??''})${e.tool?`, answered by ${e.tool}`:''}${e.attached?.length?`, attached ${e.attached.join(', ')}`:''}`);
+            for(const note of e.notes??[]){warn(`  ! ${note}`);}
+        }
     };
     // The agent's own step-limit note is replaced by the friendly failure line.
     const event=(e:StandaloneEvent):void=>{
@@ -1952,10 +1968,20 @@ export async function main(argv:string[]):Promise<number> {
             return `[chat_command] Approved: ${line} runs when your reply ends${tool.goOn===false?'':`, then you are asked to go on with the task${name==='/cd'?' in the new folder':''}`}. `
                 +'End your reply now, in a sentence: do nothing more here.';
         };
+        /** The command files of the project and yours (see commandFiles), read again at most every 2 seconds. */
+        let commandFilesRead:{at:number;files:CommandFiles}|undefined;
+        const commandFiles=():CommandFiles=>{
+            if(!commandFilesRead||Date.now()-commandFilesRead.at>2000){
+                const reserved=new Map<string,string>([...OWN_COMMANDS.map((name):[string,string]=>[name.slice(1),'one of Codico\'s own commands']),
+                    ...(project?.extensions.skills??[]).map((skill):[string,string]=>[skill.name,`the name of the project skill ${skill.path}`])]);
+                commandFilesRead={at:Date.now(),files:loadCommands(opts.cwd,reserved)};
+            }
+            return commandFilesRead.files;
+        };
         const makeAgent=(history:ChatMessage[]):StandaloneAgent=>{
             const instance=new StandaloneAgent({
                 cwd:opts.cwd,model:currentModel(),plugins,lifecycle,permissions:opts.permissions,approve,review,requestOptimizer:requestOptimizer(),holdEdits,
-                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,mcp,browser,web,desktop,apps,debugging,onEvent:event,
+                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,commandFiles:true,reservedCommands:OWN_COMMANDS,mcp,browser,web,desktop,apps,debugging,onEvent:event,
                 extraInstructions:opts.system,outputSchema,compaction:opts.compaction,canAsk:interactive,chatCommand:interactive?chatCommand:undefined,movedFrom:session?.movedFrom,
                 commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,
@@ -2064,6 +2090,8 @@ export async function main(argv:string[]):Promise<number> {
             try{
                 let task=prompt;
                 let images:string[]=[];
+                /** What happened in the chat since the last request (an undo, a command you ran): the agent puts it before the message. */
+                let context:string|undefined;
                 if(interactive&&opts.permissions!=='read'){
                     // A checkpoint before a request that may change files: /undo and /rewind put them back. Esc does not wait for it.
                     renderer.spinner.setLabel('Saving a checkpoint');
@@ -2079,7 +2107,9 @@ export async function main(argv:string[]):Promise<number> {
                     renderer.spinner.setLabel('Thinking');
                 }
                 if(interactive){
-                    const attached=await attachMentions(prompt,agent!.workspace,controller.signal);
+                    // A command file's message (/name …) is sent as its file says: the agent attaches what the file and what was typed name
+                    const attached=invokedCommand(prompt,commandFiles().commands)?{prompt,attached:[] as string[],failed:[] as string[],images:[] as string[],notes:[] as string[]}
+                        :await attachMentions(prompt,agent!.workspace,controller.signal);
                     const pasted=imagesIn(prompt);
                     for(const [chip,number] of prompt.matchAll(/\[Image #(\d+)\]/g)){if(!pastedImages.has(Number(number))){attached.notes.push(`${chip} is no longer here: paste it again to send it`);}}
                     images=[...attached.images,...pasted.map(n=>pastedImages.get(n)!.url)];
@@ -2097,12 +2127,12 @@ export async function main(argv:string[]):Promise<number> {
                         renderer.spinner.start('Thinking');
                     }
                     task=attached.prompt;
-                    if(shellContext){task=shellContext+'\n\n'+task;shellContext='';}
+                    if(shellContext){context=shellContext;shellContext='';}
                 }
                 agent!.budget={tokens:config.tokenBudget,costUsd:config.costBudget===undefined?undefined:config.costBudget+costAllowance-usage.costUsd};
                 // A review of the change, unless turned off: by the reviewer model if one is set.
                 agent!.autoReview=config.autoReview!=='off'?{model:config.reviewerModel}:undefined;
-                const answer=await agent!.run(task,controller.signal,images);
+                const answer=await agent!.run(task,controller.signal,images,context);
                 if(interactive){question=lastQuestion(answer);}
                 lastAnswer=outputSchema?answer:questionsAsText(answer);
                 if(controller.signal.aborted){throw new Error('Agent stopped');}
@@ -3244,7 +3274,7 @@ export async function main(argv:string[]):Promise<number> {
 
         // Suggestions for the token at the cursor: slash commands, project skills, @agents and @files.
         const suggestionSources=():SuggestionSources=>({
-            commands:[...COMMAND_INFO,...plugins.commands,...(project?.extensions.skills??[]).map(s=>({name:'/'+s.name,description:'project skill'}))],
+            commands:[...COMMAND_INFO,...plugins.commands,...(project?.extensions.skills??[]).map(s=>({name:'/'+s.name,description:'project skill'})),...commandFiles().commands.map(commandSource)],
             agents:(project?.extensions.agents??[]).map(a=>a.name),
             files:(fragment,limit)=>files.current?.match(fragment,limit)??[],
         });
@@ -3762,6 +3792,7 @@ export async function main(argv:string[]):Promise<number> {
             const entries:Choice<Entry>[]=[
                 ...COMMAND_INFO.filter(c=>c.name!=='/palette').map(c=>({value:c.arg?{fill:c.name+' '}:{command:c.name},label:c.name,hint:c.description,tag:'command'})),
                 ...(project?.extensions.skills??[]).map(skill=>({value:{fill:`/${skill.name} `},label:'/'+skill.name,hint:'',tag:'skill'})),
+                ...commandFiles().commands.map(own=>({value:own.takesArguments||own.hint?{fill:`/${own.name} `}:{command:`/${own.name}`},label:'/'+own.name,hint:own.description,tag:'yours'})),
                 ...ACTIONS.filter(action=>action.id!=='palette'&&(action.id!=='shell'||process.platform!=='win32')).map(action=>({value:{action:action.id},label:action.what[0].toUpperCase()+action.what.slice(1),hint:keymap.keys(action.id).join(', '),tag:'shortcut'})),
                 ...SETTINGS.map(name=>({value:{command:'/settings '+name},label:`Setting: ${name}`,hint:truncate(settingNow(name),40),tag:'setting'})),
                 ...(['compact','standard','advanced','auto'] as const).map(name=>({value:{command:'/layout '+name},label:`Layout: ${name}`,hint:'',tag:'setting'})),
@@ -4124,7 +4155,7 @@ export async function main(argv:string[]):Promise<number> {
             if(!prompt){continue;}
             if(prompt==='/'){
                 const picked=await pick({title:'Command',maxVisible:12,
-                    choices:[...COMMAND_INFO,...plugins.commands.map(c=>({...c,arg:'arguments'}))].map(c=>({value:c,label:c.name,hint:c.description}))});
+                    choices:[...COMMAND_INFO,...plugins.commands.map(c=>({...c,arg:'arguments'})),...commandFiles().commands.map(commandSource)].map(c=>({value:c,label:c.name,hint:c.description}))});
                 if(!picked){continue;}
                 prompt=picked.name;
                 if(picked.arg){
@@ -4150,7 +4181,7 @@ export async function main(argv:string[]):Promise<number> {
                 continue;
             }
             if(command==='/exit'||/^(exit|quit|bye|:q)$/i.test(prompt)){break;}
-            if(command==='/help'){openPager(styledText(`${p.accent('●')} ${p.bold('Help')}`,chatHelp(p,keymap)));await viewClosed;continue;}
+            if(command==='/help'){openPager(styledText(`${p.accent('●')} ${p.bold('Help')}`,chatHelp(p,keymap,commandFiles().commands)));await viewClosed;continue;}
             if(command==='/find'){openConversation(rest?{query:rest}:{end:true,query:''});await viewClosed;continue;}
             if(command==='/palette'){void palette();continue;}
             if(command==='/copy'){
@@ -4559,6 +4590,9 @@ export async function main(argv:string[]):Promise<number> {
             if(command==='/skills'){
                 say('  Project agents: '+(project.extensions.agents.map(x=>'@'+x.name).join(', ')||p.gray('(none)')));
                 say('  Project skills: '+(project.extensions.skills.map(x=>'/'+x.name).join(', ')||p.gray('(none)')));
+                const own=commandFiles();
+                say('  Your commands: '+(own.commands.map(x=>'/'+x.name).join(', ')||p.gray('(none: /help says how to make one)')));
+                for(const problem of own.problems){say(p.yellow(`  ${problem.path}: ${problem.problem}`));}
                 continue;
             }
             if(command==='/mcp'){
@@ -4898,8 +4932,12 @@ export async function main(argv:string[]):Promise<number> {
                 }
                 continue;
             }
-            if(command.startsWith('/')&&!project.extensions.skills.some(s=>command==='/'+s.name)&&!startsWithPath(prompt)){
-                const meant=closestCommand(command,[...COMMAND_INFO.map(c=>c.name),...project.extensions.skills.map(s=>'/'+s.name)]);
+            const own=commandFiles();
+            if(command.startsWith('/')&&!project.extensions.skills.some(s=>command==='/'+s.name)&&!invokedCommand(prompt,own.commands)&&!startsWithPath(prompt)){
+                // A command file that is none: what is wrong with it
+                const problem=own.problems.find(item=>item.name!==undefined&&'/'+item.name===command.toLowerCase());
+                if(problem){warn(pe.yellow(`  ${truncate(command,40)} is not a command: ${problem.path}: ${problem.problem}.`));continue;}
+                const meant=closestCommand(command,[...COMMAND_INFO.map(c=>c.name),...project.extensions.skills.map(s=>'/'+s.name),...own.commands.map(c=>'/'+c.name)]);
                 warn(pe.yellow(`  Unknown command ${truncate(command,40)}.`)+(meant?` Did you mean ${pe.accent(meant)}?`:pe.gray(' Type /help for the list.')));
                 continue;
             }

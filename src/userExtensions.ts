@@ -54,12 +54,20 @@ export function parseFrontmatter(text: string): { fields: Record<string, string>
     const match = /^---\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(normalized);
     if (!match) { return { fields: {}, body: normalized.trim() }; }
     const fields: Record<string, string> = {};
+    const unquote = (value: string): string => /^(["'])(.*)\1$/.exec(value)?.[2] ?? value;
+    let last: string | undefined;
     for (const line of match[1].split('\n')) {
+        // A list under a field (`allowed-tools:`, then `  - Read` lines): its items, with commas between them
+        const item = /^\s*-\s+(.*)$/.exec(line);
+        if (item && last !== undefined) {
+            const value = unquote(item[1].trim());
+            fields[last] = fields[last] ? `${fields[last]}, ${value}` : value;
+            continue;
+        }
         const field = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line);
         if (!field) { continue; }
-        const value = field[2].trim();
-        const quoted = /^(["'])(.*)\1$/.exec(value);
-        fields[field[1].toLowerCase()] = quoted ? quoted[2] : value;
+        last = field[1].toLowerCase();
+        fields[last] = unquote(field[2].trim());
     }
     return { fields, body: normalized.slice(match[0].length).trim() };
 }

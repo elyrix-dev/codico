@@ -112,6 +112,7 @@ export { isSystemFolder, isHomeFolder, typedFolder, sameFolder } from './folders
 export { recentFolders, carryConversation, sessionsRoot } from './sessions';
 export { movedArgs } from './cli';
 export { TaskBoard, boardFile, copyBoard, TASK_STATUSES } from './taskBoard';
+export { loadCommands, parseCommandFile, invokedCommand, argumentWords, withArguments, fillCommand, commandOutput, withOutputs, toolList, toolLimit, commandFolders } from './commandFiles';
 export { TeamStore, KEEP_DAYS, keptTeams, sweepTeams, teamKept } from './teamStore';
 export { teamToolFromArgs, parseTeamFence } from '../teamTools';
 export { readPipeline, loadPipeline, listPipelines, pipelineInputs, parseInputPairs, runPipeline, describePipeline, pipelineSummary, PIPELINE_HELP } from './pipelines';

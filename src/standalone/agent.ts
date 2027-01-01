@@ -30,8 +30,10 @@ import { StableHistoryProjector, stableSlackBudget, toolResultBudget } from '../
 import { ToolBatch } from './toolBatch';
 import type { CheckReport } from './turnChecks';
 import { computeLineDiff } from '../lineDiff';
-import { findMentions } from './tui/input';
-import { failoverReason } from './models';
+import { attachMentions, findMentions } from './tui/input';
+import { failoverReason, modelProblem } from './models';
+import { ToolLimit, commandOutput, fillCommand, invokedCommand, loadCommands, toolLimit, withOutputs } from './commandFiles';
+import { ruleAllows } from '../commandApprovals';
 import { SandboxChoice, commandBox } from './sandbox';
 import { CliDebugger } from './debugger';
 import { debugLabel } from '../debugTools';
@@ -328,7 +330,14 @@ export interface StandaloneEvent {
     /** `rule`: a rule for some files started to apply (`text` names it, `argument` the file that made it apply). */
     /** `toolOutput`: a piece of what a running command prints, as it prints it. */
     /** `model`: another model goes on with the request (`text`), because the one before (`argument`) failed for the reason in `tool`. */
-    type: 'text' | 'delta' | 'toolStart' | 'toolOutput' | 'toolResult' | 'usage' | 'thinking' | 'compacted' | 'verification' | 'steered' | 'rule' | 'model' | 'review';
+    /**
+     * `command`: the request is a command file's (`text`: /its-name, `argument`: its file, `tool`: the model that answers
+     * it, when the file names one), which `attached` these files and says these `notes` (a model it cannot use, a file it
+     * cannot attach…). Its !`commands` follow, as tool calls.
+     */
+    type: 'text' | 'delta' | 'toolStart' | 'toolOutput' | 'toolResult' | 'usage' | 'thinking' | 'compacted' | 'verification' | 'steered' | 'rule' | 'model' | 'review' | 'command';
+    attached?: string[];
+    notes?: string[];
     items?: UpdateTodoTool['items'];
     callId?: string;
     argument?: string;
@@ -376,7 +385,15 @@ export interface StandaloneConfig {
     effort?: 'low' | 'medium' | 'high';
     ollamaUrl?: string;
     onEvent?: (event: StandaloneEvent) => void;
+    /** The project's instructions, skills and agents; with it, a message can call a command file (/name, see commandFiles). */
     project?: ProjectContext;
+    /**
+     * Whether a request may call a command file (/name …): one a person typed, in the chat, a one-shot run or an editor;
+     * never an agent's task, which a model wrote.
+     */
+    commandFiles?: boolean;
+    /** Names the chat keeps for its own commands (/diff, /undo…): a command file cannot have them. */
+    reservedCommands?: readonly string[];
     mcp?: StdioMcp;
     plugins?: PluginHost;
     browser?: CliBrowser;
@@ -648,13 +665,15 @@ export class StandaloneAgent {
         for (const name of this.config.hostTools?.names ?? []) {
             if (permission === 'all' || isReadOnlyTool(name) || (permission === 'edits' && HOST_EDIT_TOOLS.has(name))) { tools.add(name); }
         }
+        // A command file's request: only the tools it names (allowed-tools), and its task list
+        if (this.limit) { for (const name of [...tools]) { if (name !== 'update_todo' && !this.limit.tools.has(name)) { tools.delete(name); } } }
         return tools;
     }
 
     private definitions(): NativeToolDefinition[] {
         const available = this.available();
         const plugin = this.config.plugins?.toolDefinition;
-        return [...(plugin ? [plugin] : []), ...getNativeToolDefinitions().filter(tool => available.has(tool.name)).map(cliDefinition), ...(this.config.team ? [this.config.team.definition] : []), ...(available.has('lsp') ? [lspDefinition(this.config.languageServers!.languages())] : []), ...(available.has('desktop') ? [DESKTOP_DEFINITION] : []), ...(available.has('chat_command') ? [CHAT_COMMAND_DEFINITION] : [])];
+        return [...(plugin && available.has('plugin_call') ? [plugin] : []), ...getNativeToolDefinitions().filter(tool => available.has(tool.name)).map(cliDefinition), ...(this.config.team && available.has('team') ? [this.config.team.definition] : []), ...(available.has('lsp') ? [lspDefinition(this.config.languageServers!.languages())] : []), ...(available.has('desktop') ? [DESKTOP_DEFINITION] : []), ...(available.has('chat_command') ? [CHAT_COMMAND_DEFINITION] : [])];
     }
 
     private systemPrompt(): string {
@@ -885,8 +904,12 @@ export class StandaloneAgent {
         }
     }
 
-    /** Run one user request; preserve history when the same agent handles another prompt. */
-    async run(prompt: string, signal: AbortSignal = new AbortController().signal, images: string[] = []): Promise<string> {
+    /**
+     * Run one user request; preserve history when the same agent handles another prompt. A request that calls a command
+     * file (/name …) sends the file's text instead (prepareCommand). `context`: what happened in the chat since the last
+     * request (an undo, a command the person ran), put before the message.
+     */
+    async run(prompt: string, signal: AbortSignal = new AbortController().signal, images: string[] = [], context?: string): Promise<string> {
         // Another model may take over for this request (onModelFailure); the next one starts with this one again.
         this.lastStructuredOutput = undefined;
         if (!prompt.trim()) {
@@ -902,7 +925,14 @@ export class StandaloneAgent {
         let status: HookStatus = 'error';
         try {
             await this.fire({ event: 'beforePrompt', subject: 'prompt', prompt }, signal);
-            const answer = await this.request(prompt, signal, images);
+            // A command file's request: its model and its tools are for this request only (the finally puts them back)
+            const command = await this.prepareCommand(prompt, signal);
+            signal.throwIfAborted();
+            if (command) {
+                this.limit = command.limit;
+                if (command.model) { this.config.model = command.model; }
+            }
+            const answer = await this.request(command?.text ?? prompt, signal, command ? [...images, ...command.images] : images, context);
             signal.throwIfAborted();
             await this.fire({ event: 'afterPrompt', subject: 'prompt', output: answer.slice(-8000) }, signal);
             if (answer && this.config.permissions === 'all') {
@@ -920,17 +950,70 @@ export class StandaloneAgent {
             try {
                 await this.fire({ event: 'stop', subject: status, status, changes: this.changes, tokens: this.spent.tokens },
                     signal.aborted ? AbortSignal.timeout(2000) : signal);
-            } finally { this.turn = undefined; this.config.model = chosen; }
+            } finally { this.turn = undefined; this.config.model = chosen; this.limit = undefined; }
         }
     }
 
-    private async request(prompt: string, signal: AbortSignal, images: string[]): Promise<string> {
+    /** The tools a command file's request may use (its allowed-tools), while it runs. */
+    private limit: ToolLimit | undefined;
+
+    /** Every tool's name, whether this agent has it or not: what a command file's allowed-tools may name. */
+    private knownTools(): Set<string> {
+        return new Set([...CORE_TOOLS, 'app', 'debug', 'team', 'lsp', 'fetch_url', 'web_search', 'plugin_call', 'mcp_call', 'desktop', 'chat_command',
+            ...BROWSER_TOOLS, ...(this.config.hostTools?.names ?? [])]);
+    }
+
+    /**
+     * A message that calls one of the command files (see commandFiles): the message it sends, with what was typed in it,
+     * the files it names attached and the output of its !`commands`, each run as the model's commands are (shown, and
+     * asked as the mode says); its model, when that can be used here; the tools it may use. Undefined: it calls none.
+     */
+    private async prepareCommand(message: string, signal: AbortSignal): Promise<{ text: string; images: string[]; model?: string; limit?: ToolLimit } | undefined> {
+        const project = this.config.project;
+        if (!project || !this.config.commandFiles || !message.trimStart().startsWith('/')) { return undefined; }
+        const reserved = new Map<string, string>([
+            ...(this.config.reservedCommands ?? []).map((name): [string, string] => [name.replace(/^\//, ''), 'one of Codico\'s own commands']),
+            ...project.extensions.skills.map((skill): [string, string] => [skill.name, `the name of the project skill ${skill.path}`]),
+        ]);
+        const invoked = invokedCommand(message, loadCommands(this.workspace.cwd, reserved).commands);
+        if (!invoked) { return undefined; }
+        const { command, args } = invoked;
+        const notes: string[] = [];
+        let model: string | undefined;
+        if (command.model && command.model !== this.config.model) {
+            const problem = await modelProblem(command.model, this.config.ollamaUrl ?? 'http://localhost:11434');
+            if (problem) { notes.push(`its model ${command.model} cannot be used here (${problem.replace(/\.$/, '')}): ${this.config.model} answers it`); }
+            else { model = command.model; }
+        }
+        const limit = command.tools ? toolLimit(command.tools, this.knownTools()) : undefined;
+        if (limit?.unknown.length) { notes.push(`allowed-tools: ${limit.unknown.join(', ')} ${limit.unknown.length === 1 ? 'is no tool' : 'are no tools'} Codico has, left out`); }
+        if (limit?.partial.length) { notes.push(`allowed-tools: ${limit.partial.join(', ')}: the tool is kept, without what it is limited to`); }
+        const filled = fillCommand(command, args);
+        const attached = await attachMentions(filled.text, this.workspace, signal);
+        notes.push(...attached.failed.map(name => `could not attach ${name} (missing, ignored or protected)`), ...attached.notes);
+        // As in the chat: a login's model takes no images
+        if (attached.images.length && /^(?:claude-code|chatgpt)\//.test(model ?? this.config.model)) {
+            attached.images.length = 0;
+            notes.push('images cannot be sent through this login: use a model with an API key, or a local one that sees images');
+        }
+        this.emit({ type: 'command', text: `/${command.name}`, argument: command.path, attached: attached.attached, notes, ...(model ? { tool: model } : {}) });
+        const outputs: string[] = [];
+        for (const line of filled.commands) {
+            signal.throwIfAborted();
+            outputs.push(commandOutput(await this.executeTool({ type: 'run_terminal', command: line }, signal)));
+        }
+        return { text: withOutputs(attached.prompt, outputs), images: attached.images, model, limit };
+    }
+
+    private async request(prompt: string, signal: AbortSignal, images: string[], context?: string): Promise<string> {
         this.changedFrom.clear();
         let reviews = 0;
         let reviewedAt = -1;
         let remaining: string[] = [];
         this.activePlan = '';
-        const prepared = this.config.project?.expand(prompt.trim()) ?? prompt.trim();
+        const expanded = this.config.project?.expand(prompt.trim()) ?? prompt.trim();
+        // What happened since the last request goes before the message: a skill the message calls is still found
+        const prepared = context?.trim() ? `${context.trim()}\n\n${expanded}` : expanded;
         for (const mention of findMentions(prompt, this.workspace).found) { if (!mention.folder) { this.touched.add(mention.name); } }
         // Attached images (data: URLs) go with the request as image parts, for models that see images.
         this.history.push(images.length
@@ -1376,9 +1459,13 @@ export class StandaloneAgent {
         };
         let items: StandaloneEvent['items'];
         const data = { subject: tool.type, tool, callId };
+        // A command file that lets its request run only some commands (allowed-tools: Bash(git add:*)…)
+        const rules = tool.type === 'run_terminal' ? this.limit?.commands : undefined;
         try {
             await this.fire({ event: 'beforeTool', ...data }, signal);
-            if (tool.type === 'update_todo') {
+            if (rules && tool.type === 'run_terminal' && !rules.some(rule => ruleAllows(rule, tool.command))) {
+                result = `Denied: this request may run only ${rules.join(', ')} (the allowed-tools of its command file).`;
+            } else if (tool.type === 'update_todo') {
                 items = tool.items.slice(0, 20).map(item => ({ status: item.status, text: item.text.slice(0, 200) }));
                 const symbols = { done: 'x', active: '~', pending: ' ', failed: '!' };
                 result = items.map(item => `- [${symbols[item.status]}] ${item.text}`).join('\n');
@@ -1404,7 +1491,7 @@ export class StandaloneAgent {
                     : await rememberInWorkspace(this.workspace.cwd, tool, this.config.approve ?? (async () => false));
             } else if (tool.type === 'delegate' && this.config.allowDelegation !== false) {
                 const watch = this.config.onHelper?.(tool.task);
-                const helper = new StandaloneAgent({ ...this.config, ...(watch ? { model: watch.model } : {}), permissions: 'read', approve: async () => false, review: undefined, hostTools: undefined, chatCommand: undefined, pause: undefined,
+                const helper = new StandaloneAgent({ ...this.config, ...(watch ? { model: watch.model } : {}), permissions: 'read', approve: async () => false, review: undefined, hostTools: undefined, chatCommand: undefined, pause: undefined, commandFiles: false,
                     outputSchema: undefined, schemaRetries: undefined, allowDelegation: false, team: undefined, onHelper: undefined, plugins: undefined, hooks: undefined, lifecycle: undefined, mcp: undefined, browser: undefined, web: undefined, onEvent: watch?.event, canAsk: false,
                     maxSteps: Math.min(8, this.config.maxSteps ?? 8) });
                 const child = { subject: 'delegate', callId, model: watch?.model ?? this.config.model };

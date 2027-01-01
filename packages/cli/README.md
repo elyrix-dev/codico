@@ -156,6 +156,7 @@ In CI, give the key as an environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API
 - **Instructions and rules:** write `AGENTS.md`, or add files to `.codico/rules/` that can apply to some paths only.
 - **MCP servers:** add local or remote ones with `codico mcp add`, then manage and sign in from `/mcp`.
 - **Skills and agents:** install skills with `codico skill add owner/repo`, or write your own in `.codico/skills` and `.codico/agents`.
+- **Your own commands:** a Markdown file in `.codico/commands` (or `~/.codico/commands`) is a slash command: `/review` sends the text of `review.md`, with what you type after it in `$ARGUMENTS`. Its `` !`git diff` `` lines run first and their output goes in. Claude Code's `.claude/commands` work too.
 - **Plugin SDK.** Run `codico plugin --help` to install workspace plugins and grant individual tools, providers, commands, hooks and integrations. [Build your first package](https://github.com/elyrix-dev/codico/blob/main/PLUGIN-SDK.md).
 - **Marketplace:** `codico marketplace` (or `/marketplace` in the chat) installs community skills, agents, MCP servers and hooks into the project, each after a review of what it adds and a security scan. `codico package check` gets your own package ready for the registry.
 - **Web and browser.** `--allow-web` enables web search. `--allow-browser` enables Chromium, Firefox or WebKit for page interactions, assertions and visual checks.
