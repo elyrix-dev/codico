@@ -556,6 +556,47 @@ Tab selects a row and Enter opens it (a job's last answer, a team's agents and h
 stop its turn, `c` stops a job, and `y` or `n` answers a question (one that changed since it was shown is not answered
 blindly). `/` searches, `q` closes. `codico dashboard --once` prints it as text, and `--json` gives it as data.
 
+#### Browser and phone access
+
+```sh
+codico daemon start                       # also starts your saved schedules
+codico dashboard --web --cwd ./shop --project ./api
+```
+
+Open the private link printed in the terminal. The foreground server listens on 127.0.0.1 with a free port by default.
+It shares the current directory (or `--cwd`) and each additional `--project` folder. Omit `--project` to share just one.
+Use one server per Codico home. Each paired tab can read task content, results and changes, start jobs and approve
+commands in all shared projects. Only pair your own trusted devices. An approved command runs with the host's
+permissions and can affect files outside the project.
+
+To connect from a phone, choose a hostname or specific IPv4 address on a private network or VPN. Use a PEM
+certificate chain trusted by the phone, valid for that address, and its matching private key. Keep the key
+outside shared projects. For example, on a machine named `devbox.example.com` on your private network:
+
+```sh
+codico dashboard --web --host devbox.example.com --port 8443 --cert ~/tls/chain.pem --key ~/tls/key.pem
+```
+
+Open the full HTTPS link on the phone. The server requires TLS away from loopback. It does not create a tunnel.
+The pairing secret is in the URL fragment. The page removes it before exchanging it for an eight-hour tab session.
+A link works once and expires in two minutes. Enter prints a replacement in an interactive terminal. Keep links
+and `--json` startup output private. **Disconnect** revokes the tab. Ctrl+C ends all web access while the
+daemon and its jobs keep running.
+
+- **New task** starts read-only. Choose a saved conversation to resume it, or start a fresh task in a worktree
+  from HEAD. Select edit or command access to request changes under the existing workspace policy. Team runs
+  require edit or command access. Select **Save draft** to plan work in advance. Drafts persist in
+  `~/.codico/web/drafts.json`. Edit, delete or start them, or drag a draft to **Running**.
+- The board refreshes every two seconds while visible. It shows active agents, pending questions and up to 50
+  finished jobs. Jobs move automatically. Interrupt an agent's current turn or stop a running job. Review the
+  pending request before approving or denying it. Codico rejects an answer if the question changed.
+- **View changes** compares tracked files with a worktree's starting commit or with HEAD in a shared checkout.
+  The latter includes other local edits. New untracked files are listed by name. Large previews are truncated.
+  You can continue eligible worktree jobs with their existing permissions. Jobs with unattended or custom flags
+  must be continued from the terminal.
+- Use the board selector to follow recent team boards, including dependencies and owners. These views are
+  read-only because the running team owns its task state.
+
 ### One-shot runs and scripts
 
 ```sh
