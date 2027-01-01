@@ -112,9 +112,11 @@ test('packaged web dashboard pairs once, scopes projects and manages real daemon
   try {
     let api = await open();
     const snapshot = await api('snapshot');
-    assert.deepEqual(snapshot.projects,[cwd,other]);
+    // Windows temp directories can arrive through an 8.3 alias. The server shares canonical paths.
+    assert.deepEqual(snapshot.projects,[cwd,other].map(folder => fs.realpathSync.native(folder)));
     assert.deepEqual(snapshot.boards.map(b => b.id),['included']);
-    assert.ok(!JSON.stringify(snapshot).includes(hidden));
+    assert.ok(!JSON.stringify(snapshot).includes(path.basename(hidden)));
+    assert.ok(!JSON.stringify(snapshot).includes('secret task'));
     await api('changes',{id:'private'},409);
     await api('submit',{task:'hi',project:2},409);
     await api('submit',{task:'hi',access:'auto'},409);
