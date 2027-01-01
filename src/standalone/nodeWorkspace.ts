@@ -17,6 +17,7 @@ import type { SemanticEvidence } from './semanticIndex';
 import { computeLineDiff } from '../lineDiff';
 import { CompiledRule, compileIgnoreRules, ignoredByRules } from '../ignorePattern';
 import type { ConfinedCommand } from './sandbox';
+import { MAX_IMAGE_BYTES, Picture, imageType, picture } from './pictures';
 
 export type CliPermission = 'read' | 'edits' | 'all';
 /** `always`: asked even when that kind of action is allowed without asking (Auto mode, --yes, "a"). */
@@ -442,6 +443,10 @@ export class NodeWorkspace {
         return found.join('\n') || 'No files found';
     }
 
+    /** Images read, and not yet given to the model. */
+    private taken: Picture[] = [];
+    pictures(): Picture[] { return this.taken.splice(0); }
+
     /** `onOutput`: what a command prints, as it prints it. */
     async execute(tool: ToolCall, signal: AbortSignal, onOutput?: (text: string) => void): Promise<string> {
         if (signal.aborted) { return 'Stopped'; }
@@ -452,6 +457,12 @@ export class NodeWorkspace {
                 const absolute = this.resolve(tool.filepath);
                 const stat = await fs.promises.stat(absolute);
                 if (!stat.isFile()) { return 'Not a file'; }
+                if (imageType(absolute)) {
+                    const shown = stat.size > MAX_IMAGE_BYTES ? { problem: `it is ${(stat.size / 1024 / 1024).toFixed(1)} MB, and an image can be 5 MB at most` } : picture(await fs.promises.readFile(absolute, { signal }), tool.filepath);
+                    if ('problem' in shown) { return `Binary file: ${tool.filepath} cannot be looked at: ${shown.problem}`; }
+                    this.taken.push({ url: shown.url, what: shown.what });
+                    return `[read_file: ${tool.filepath}] The image follows, ${shown.size}.`;
+                }
                 if (stat.size > FILE_LIMIT) { return 'File too large to read (2 MB limit)'; }
                 // Edits mode: a held change is what the file is, for the agent
                 const content = this.held?.get(absolute)?.proposed ?? this.unsaved?.(absolute) ?? await fs.promises.readFile(absolute, { encoding: 'utf8', signal });

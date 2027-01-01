@@ -14,6 +14,7 @@ import { clipboardText, copyText } from './clipboard';
 import { findProgram } from './lsp';
 import { LINUX_BRIDGE, MAC_BRIDGE, WINDOWS_BRIDGE, WINDOWS_STOP_WATCHER } from './desktopBridges';
 import type { CliApproval } from './nodeWorkspace';
+import type { Picture } from './pictures';
 import { filledFields, riskyControl, riskyKeys } from './desktopSafety';
 
 export interface DesktopWindow { id: string; app: string; title: string; pid: number; role?: string }
@@ -368,9 +369,9 @@ export class CliDesktop {
     /** The size of the last picture of each window, and of the window then: points are of that picture. */
     private readonly pictured = new Map<string, { width: number; height: number; of: number[] }>();
     /** Pictures taken and not yet given to the model. */
-    private taken: string[] = [];
-    /** The pictures the last steps took, for the host to show the model (data: URLs). */
-    pictures(): string[] { return this.taken.splice(0); }
+    private taken: Picture[] = [];
+    /** The pictures the last steps took, for the host to show the model. */
+    pictures(): Picture[] { return this.taken.splice(0); }
     /** Called before each step: the host watches for the stop key from then on. */
     using?: () => void;
 
@@ -526,7 +527,7 @@ export class CliDesktop {
         if (isError(done)) { this.pictured.delete(window.id); return explain(done, this.platform); }
         this.pictured.set(window.id, { width: done.width, height: done.height, of: done.of });
         // One picture a reply is enough: the last
-        this.taken = [`data:${done.type};base64,${done.data}`];
+        this.taken = [{ url: `data:${done.type};base64,${done.data}`, what: `the window "${window.title || window.app}" (${done.width}x${done.height})` }];
         return done;
     }
 
