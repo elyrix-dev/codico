@@ -100,7 +100,9 @@ test('the stop keys are seen whatever window is in front: all of them together, 
   const [F23, F24] = [0x86, 0x87];
   let stops = 0;
   const watch = m.watchStopKey(() => { stops++; }, [F23, F24]);
-  t.after(() => watch.close());
+  // The watcher keeps no program running: the test does, while it waits for it
+  const alive = setInterval(() => undefined, 1000);
+  t.after(() => { clearInterval(alive); watch.close(); });
   assert.equal(await watch.ready, true);
   await press([F23]);
   await pause(200);
