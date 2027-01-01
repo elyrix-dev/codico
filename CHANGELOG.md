@@ -2,7 +2,7 @@
 
 All notable changes to Codico will be documented in this file.
 
-## Unreleased
+## 0.22.0 - 2027-01-01
 
 ### Added
 
@@ -11,6 +11,9 @@ All notable changes to Codico will be documented in this file.
 - **Standalone CLI: more of the desktop.** Codico can open context menus (`right_click`), double-click, scroll a window or a list (and see what that loads), arrange windows (front, minimize, maximize, halves of the screen, a size, close), and use the clipboard. Closing a window and reading the clipboard ask every time. On Windows, an element without an action of its own can now be clicked, with the mouse.
 - **Standalone CLI: desktop steps are checked.** Each click, typed text or key press says what it changed in the window, so the model sees whether it worked without reading the window again. `desktop wait` holds until a text shows or goes away, or a window opens or closes, and fails when it does not come in time. `desktop read` with a `text` gives only what shows it and what is beside it, such as one row of a long table.
 - **Standalone CLI: desktop control does not act on a guessed path.** A path such as `[1/0]` is taken only when the model was shown that element there. One it made up, or that leads to another element since a dialog opened, is refused, as it could click anything. A read also names the other windows of the same program.
+- **Standalone CLI: a live task board in the browser.** `codico dashboard --web` opens one for the project, and for others you name with `--project`, while the daemon runs. Pair a browser or a phone with a link that works once, for two minutes. From there you see the agents and the team boards, start jobs, answer what they ask, stop them, continue conversations and review what changed. It listens on this computer only, unless you give it a host and a TLS certificate.
+- **Standalone CLI and SDK: answers that follow a JSON Schema.** `codico agent --json-schema` (or `--json-schema-file`) prints one value that was checked against your schema, and fails with a nonzero exit code when the model cannot give one. With `--json`, it is in `run_result.structured_output`. In the SDK: `outputSchema` and `runStructured()`.
+- **Standalone CLI and SDK: Firefox and WebKit, besides Chromium.** `--browser-engine firefox` or `webkit` with `--allow-browser`, or the `browserEngine` setting. `codico browser install firefox webkit` gets them. Each engine has its own screenshot baselines.
 - **A desktop benchmark** (`node scripts/eval/desktop.js --model <id>`, on Windows): sixteen tasks in programs of its own, each judged on what the program saved and on the answer, with the steps, failures, tokens and time of each. The model sees only those programs. `--check` does the tasks without a model.
 - **Standalone CLI: desktop control asks before a step that looks as if it sends, pays, deletes or confirms something**, in Auto mode and after "allow all" too. A click is told by the control's name, in seven languages, and a key by what has the focus (Ctrl+Enter, Enter outside a search field, Delete outside a text field). The card says why, and shows the fields filled in, such as the recipient and the subject.
 - **Standalone CLI: Ctrl+Alt+Esc stops desktop control from any window, on Windows.** Codico works in other windows, where Esc does not reach it. A line says so at the first step of a request.
