@@ -35,6 +35,24 @@ jobs:
         run: node bin/codico.js chat --help
 
 
+  browser-engines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run compile
+      - name: Install Playwright engines and Linux dependencies
+        run: node node_modules/playwright-core/cli.js install --with-deps chromium firefox webkit
+      - name: Test browser tools in Chromium, Firefox and WebKit
+        env:
+          CODICO_TEST_BROWSER_ENGINES: '1'
+        run: node --test --test-timeout=120000 tests/standalone-browser-engines.test.js
+
   extension-host:
     needs: test
     timeout-minutes: 15

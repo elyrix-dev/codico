@@ -633,7 +633,10 @@ skips it (for a CI runner that leaves standard input open).
 | `--team` | With `codico agent`: lead other agents, each in a copy of the project |
 | `--cwd <directory>` | Work in this folder instead of the current one |
 | `--mcp-config <file>` | Read the MCP servers from this file instead of `.mcp.json` (with `--allow-mcp`) |
-| `--browser-path <file>` | The Chrome or Chromium program that `--allow-browser` uses |
+| `--allow-browser` | Enable Playwright tools for this session |
+| `--browser-engine <engine>` | Use `chromium` (default), `firefox` or `webkit` with `--allow-browser` |
+| `--browser-path <file>` | Override the executable for the selected engine |
+| `--browser-local` | Permit private network addresses for trusted development servers |
 | `--allow-desktop` | Let Codico read and use other applications' windows; each step asks (see Desktop control) |
 | `--allow-web` | Let Codico search the web and read pages; each request asks (`/web` does the same in the chat) |
 
@@ -1396,7 +1399,33 @@ All potentially mutating actions require an explicit opt-in and approval, with `
 ([Language servers](#language-servers)); without one, `lsp_symbol` falls back to a lexical search. Therefore, this is
 not complete VS Code feature parity.
 
-For browser automation, private-network and localhost navigation are disabled by default. Pass `--allow-browser --browser-local` only for trusted local development servers; browser interactions still require approval.
+### Browser engines
+
+Codico uses one headless Playwright engine per session. Chromium is the default. Install the engines you need
+once, then choose one when starting a chat or a one-shot task.
+
+```sh
+codico browser install firefox webkit
+codico chat --allow-browser --browser-engine firefox
+codico agent "Check the sign-in form at https://example.com" --allow-browser --browser-engine webkit
+```
+
+`codico browser install` uses the installer from Codico's own Playwright version. Add `--dry-run` to preview
+downloads. Repeat the install after upgrading if Playwright asks for a different build. Linux hosts may also
+need the system libraries listed by Playwright. Browser downloads only run when you request them.
+
+- `codico config set browserEngine firefox` sets the default for later sessions. You can also use
+  `/settings browserEngine`. The command-line flag overrides this preference. `/status` shows the active engine.
+- `--allow-browser` is still required. Navigation, clicking, typing and baseline writes follow the same approvals
+  in each engine. Private networks and localhost are disabled by default, except for origins of apps Codico starts.
+  Use `--browser-local` only with trusted development servers. Domain rules still apply.
+- `--browser-path` takes priority over `CODICO_CHROME_PATH`, `CODICO_FIREFOX_PATH` or `CODICO_WEBKIT_PATH` for
+  the chosen engine. Otherwise Codico uses the Playwright-managed build. Use Playwright's Firefox and WebKit
+  builds. Stock Firefox and the Safari app cannot substitute for them. If launch fails, Codico reports the error
+  without switching engines.
+- In the Node SDK, pass `new CliBrowser(approve, { engine: 'webkit' })` as the agent's `browser` and call
+  `await browser.close()` when finished. An optional `executablePath` overrides the managed build.
+  Passing an executable path as a string still selects Chromium.
 
 **Web search.** `codico --allow-web`, or `/web` in the chat (`/web off` takes it back), gives the agent `web_search`
 and `fetch_url`, to read official docs and package pages instead of relying on memory. Each request asks first; `a` on one
@@ -1460,8 +1489,9 @@ starts. Electron apps need `--force-renderer-accessibility`. `codico doctor` say
 
 **Visual regressions.** With the browser, the agent can save the look of a page and compare later versions with it.
 `browser_screenshot` with a `baseline` name saves the whole page (or one element, with `selector`) as
-`.codico/visual/<name>.png` the first time, after you approve. Later it compares the page with that baseline: Chromium
-compares the pixels, and the agent is told what share of the page differs, in which areas, and around which elements
+`.codico/visual/<name>.png` for Chromium after you approve. Firefox and WebKit save their own baselines in
+`.codico/visual/firefox/` and `.codico/visual/webkit/`. The selected engine compares the pixels, and the agent
+is told what share of the page differs, in which areas, and around which elements
 (`x 0–191, y 128–191, around <button#go> "Create an account"`). An image of the page with the differences in red is kept
 in the temporary folder. Once a change is intended, `update` makes the page as it is now the baseline. Commit
 `.codico/visual` to share the baselines.

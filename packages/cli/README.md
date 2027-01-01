@@ -158,7 +158,7 @@ In CI, give the key as an environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API
 - **Skills and agents:** install skills with `codico skill add owner/repo`, or write your own in `.codico/skills` and `.codico/agents`.
 - **Plugin SDK.** Run `codico plugin --help` to install workspace plugins and grant individual tools, providers, commands, hooks and integrations. [Build your first package](https://github.com/elyrix-dev/codico/blob/main/PLUGIN-SDK.md).
 - **Marketplace:** `codico marketplace` (or `/marketplace` in the chat) installs community skills, agents, MCP servers and hooks into the project, each after a review of what it adds and a security scan. `codico package check` gets your own package ready for the registry.
-- **Web and browser:** turn them on with `--allow-web` and `--allow-browser` (which needs Chrome or Chromium).
+- **Web and browser.** `--allow-web` enables web search. `--allow-browser` enables Chromium, Firefox or WebKit for page interactions, assertions and visual checks.
 - **Debugger:** with commands allowed, Codico runs your program or `npm test` under the debugger and stops where it fails, with the call stack and the variables. Node needs nothing more; Python needs `debugpy`.
 - **Search by meaning:** `codico index` (or `/index`) embeds the project with a model on your computer (`ollama pull nomic-embed-text`) or a provider's. Codico's code search then also finds code by what it does, not only by its words.
 - **Smaller requests:** with [ACCO](https://github.com/elyrix-dev/ai-coding-context-optimizer) 1.24 running (`acco sdk-serve .`), `codico config set acco true` sends each request to OpenRouter or to your own key's provider through it first. It shortens large tool results and tool definitions, and `/status` shows the tokens saved. If ACCO does not answer, requests go out as they are.
@@ -175,6 +175,18 @@ The CLI prints a single validated value. Add `--json` for JSONL events with a pa
 An invalid answer gets one correction without tools by default. Use `--schema-retries 0` to fail immediately.
 See [JSON Schema output](https://github.com/elyrix-dev/codico/blob/main/STANDALONE-CLI.md#json-schema-output-for-ci-and-the-sdk)
 for supported schemas and exit codes.
+
+### Check a web app in Firefox or WebKit
+
+```sh
+codico browser install firefox webkit
+codico chat --allow-browser --browser-engine firefox
+codico chat --allow-browser --browser-engine webkit
+```
+
+Chromium remains the default. Use `codico config set browserEngine firefox` to change it for future sessions.
+Browser access always requires `--allow-browser`. Use the matching Playwright builds for Firefox and WebKit.
+Each engine has its own screenshot baselines. See [browser setup and SDK options](https://github.com/elyrix-dev/codico/blob/main/STANDALONE-CLI.md#browser-engines).
 
 ## Node.js SDK
 

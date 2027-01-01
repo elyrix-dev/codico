@@ -3,6 +3,7 @@
  * be able to redirect your model, endpoint or permissions (a cloned project could otherwise send its code
  * to a server of its choosing).
  */
+import { browserEngine, type BrowserEngine } from './browserEngine';
 import { searxngBase } from '../webSearch';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -12,6 +13,7 @@ import { isLoopbackUrl } from './acco';
 
 export interface UserConfig {
     model?: string;
+    browserEngine?: BrowserEngine;
     /** The model that writes plans (Plan mode and /plan); the default model does the rest. */
     planModel?: string;
     /** Models for kinds of work (/models); the default model does what has none. */
@@ -113,6 +115,7 @@ export const CONFIG_KEYS: Record<keyof UserConfig, string> = {
     sandboxWritable: 'More folders sandboxed commands may write to, with commas between them',
     languageServers: 'Language servers that check each change and find definitions: ask (once a session for each language, the default), auto (start them alone, in the sandbox) or off',
     panelWidth: 'The side panel\'s share of the terminal\'s width, in percent from 15 to 60 (or drag its edge with the mouse)',
+    browserEngine: 'Browser engine when --allow-browser is enabled: chromium (default), firefox or webkit',
     webSearch: 'Where web searches go: auto (your SearXNG if set, else Brave with BRAVE_SEARCH_API_KEY, else DuckDuckGo), duckduckgo, brave or searxng',
     searxngUrl: 'The address of your SearXNG instance, a free search engine you run (e.g. http://localhost:8888); its JSON format must be on',
     autoReview: 'After a request that changed code, the reviewer model (reviewerModel, or the main one) reads the whole change and Codico fixes the problems it finds: on (the default) or off',
@@ -140,6 +143,7 @@ function validate(key: string, value: unknown): unknown {
         case 'links':
             if (value === 'vscode' || value === 'file' || value === 'off') { return value; }
             throw new Error('links must be vscode, file or off');
+        case 'browserEngine': return browserEngine(value);
         case 'webSearch':
             if (value === 'auto' || value === 'duckduckgo' || value === 'brave' || value === 'searxng') { return value; }
             throw new Error('webSearch must be auto, duckduckgo, brave or searxng');

@@ -152,8 +152,20 @@ export declare class SessionStore {
 }
 export declare class ProjectContext { constructor(workspace:string); readonly preamble:string; expand(request:string):string; }
 export declare class StdioMcp { constructor(workspace:string,approve:(kind:'write'|'command',description:string)=>Promise<boolean>); readonly tools:Array<{server:string;name:string;description:string}>; connect(configs:Array<{name:string;command:string;args:string[];env:Record<string,string>}>):Promise<string[]>; close():Promise<void>; }
+export type BrowserEngine = 'chromium' | 'firefox' | 'webkit';
+export interface BrowserOptions { engine?: BrowserEngine; executablePath?: string }
+export type CliBrowserTool =
+  | { type:'browser_navigate'; url:string; dialog?:boolean|string }
+  | { type:'browser_click'; selector:string; dialog?:boolean|string }
+  | { type:'browser_type'; selector:string; text:string; submit?:boolean; dialog?:boolean|string }
+  | { type:'browser_get_text'; selector?:string }
+  | { type:'browser_screenshot'; baseline?:string; update?:boolean; selector?:string }
+  | { type:'browser_expect'; selector?:string; text?:string; state?:'visible'|'hidden'|'exists'|'absent'; timeoutMs?:number }
+  | { type:'browser_close' };
 export declare class CliBrowser {
-  constructor(approve:(kind:'write'|'command',description:string)=>Promise<boolean>, executablePath?:string, allowPrivateNetwork?:boolean, folder?:string);
+  readonly engine: BrowserEngine;
+  execute(tool:CliBrowserTool, signal:AbortSignal):Promise<string>;
+  constructor(approve:(kind:'write'|'command',description:string)=>Promise<boolean>, options?:string|BrowserOptions, allowPrivateNetwork?:boolean, folder?:string);
   /** The browser may open this local origin (an app Codico started). */
   allowOrigin(origin:string):void;
   close():Promise<void>;

@@ -7,6 +7,8 @@ export { AppRunner } from '../appRunner';
 export { SessionStore } from './sessions';
 export { ProjectContext } from './projectContext';
 export { StdioMcp, loadMcpConfig } from './mcp';
+export type { BrowserEngine } from './browserEngine';
+export type { BrowserOptions } from './browser';
 export { CliBrowser, pngSize } from './browser';
 export { CliDesktop, matchWindow, matchElement, elementLine, bridgeRunner } from './desktop';
 export { LINUX_BRIDGE, MAC_BRIDGE, WINDOWS_BRIDGE } from './desktopBridges';

@@ -681,11 +681,12 @@ export class StandaloneAgent {
             : permission === 'edits' ? "You may edit files (each change needs the user's approval) but cannot run commands. If a command is needed, tell the user they can allow commands with Shift+Tab or /mode." : '';
         const extra = this.config.extraInstructions?.trim() ? '[Additional instructions from the user]\n' + this.config.extraInstructions.trim() : '';
         const questions = this.config.canAsk === undefined ? '' : this.config.canAsk ? QUESTION_PROMPT : NO_QUESTIONS_PROMPT;
+        const browser = this.config.browser?.engine ? 'Browser tools run in '+this.config.browser.engine+'. Visual baselines are specific to this engine.' : '';
         const servers = available.has('lsp') ? LSP_PROMPT : '';
         const desktop = available.has('desktop') ? DESKTOP_PROMPT : '';
         const held = this.config.holdEdits && this.config.permissions !== 'read' ? EDITS_HELD_PROMPT : '';
         const folder = folderSection(this.workspace.cwd, !!this.config.chatCommand, this.config.movedFrom);
-        return [instructions, environmentSection(this.workspace.cwd), folder, 'Enabled tools for this session: ' + enabled, mode, held, this.config.team?.prompt ?? '', servers, desktop, questions, project, mcp, this.config.plugins?.prompt ?? '', extra, this.schema?.instructions]
+        return [instructions, environmentSection(this.workspace.cwd), folder, 'Enabled tools for this session: ' + enabled, mode, held, this.config.team?.prompt ?? '', servers, desktop, browser, questions, project, mcp, this.config.plugins?.prompt ?? '', extra, this.schema?.instructions]
             .filter(Boolean).join('\n\n');
     }
 
