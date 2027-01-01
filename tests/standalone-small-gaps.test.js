@@ -118,6 +118,7 @@ test('in the chat: /duplicate goes on in a copy of the conversation; the origina
 // ── The MCP catalog ─────────────────────────────────────────────────────────────
 
 test('the MCP catalog: listed, a server of it added by its name alone, and marked as added', async t => {
+  isolatedHome(t);   // whoever runs this may be signed in to one of them
   const dir = tempDir(t, 'codico-catalog-');
   assert.deepEqual(m.MCP_CATALOG.map(entry => entry.id), ['playwright', 'chrome-devtools', 'context7', 'memory', 'sequential-thinking']);
   const listed = context(dir);
@@ -130,7 +131,62 @@ test('the MCP catalog: listed, a server of it added by its name alone, and marke
   const rows = context(dir, { json: true });
   await m.mcpCommand(['catalog'], rows.ctx);
   assert.deepEqual(JSON.parse(rows.out.text()).filter(row => row.added).map(row => row.id), ['context7']);
-  await assert.rejects(m.mcpCommand(['add', 'nothing-like-it'], context(dir).ctx), /or the name of one of the catalog \(playwright, chrome-devtools, context7, memory, sequential-thinking\)/);
+  await assert.rejects(m.mcpCommand(['add', 'nothing-like-it'], context(dir).ctx), /or the name of one of the catalog \(playwright, chrome-devtools, context7, memory, sequential-thinking, gmail\)/);
+  assert.match(listed.out.text(), /^gmail {2}Gmail, by Google\n.+\n {2}https:\/\/gmailmcp\.googleapis\.com\/mcp\/v1 · 30 tools/m);
+  const mail = context(dir);
+  await m.mcpCommand(['add', 'gmail'], mail.ctx);
+  assert.match(mail.out.text(), /Sign in first: codico mcp login gmail/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8')).mcpServers.gmail, { url: 'https://gmailmcp.googleapis.com/mcp/v1' });
+});
+
+test('in the chat: a reading tool can stop asking, and what a server asks during a call is the person\'s to answer', async t => {
+  const { start, KEYS, tempDir: sessionDir } = require('./helpers/terminalSession.js');
+  const calls = [];
+  const mail = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      const msg = JSON.parse(body);
+      const answer = result => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { resultType: 'complete', ...result } })); };
+      if (msg.method === 'server/discover') { return answer({ supportedVersions: ['2026-07-28'] }); }
+      if (msg.method === 'tools/list') { return answer({ tools: [{ name: 'find', annotations: { readOnlyHint: true }, inputSchema: { type: 'object' } }, { name: 'send', inputSchema: { type: 'object' } }] }); }
+      calls.push(msg.params);
+      if (msg.params.name === 'send' && !msg.params.inputResponses) {
+        return answer({ resultType: 'input_required', requestState: 's', inputRequests: { ok: { method: 'elicitation/create', params: { message: 'This goes to bob@example.com.\u001b[2J', requestedSchema: { type: 'object', required: ['choice'],
+          properties: { choice: { type: 'string', title: 'Allow this email?', enum: ['YES', 'NO'], enumNames: ['Allow once', 'Do not allow'] } } } } } } });
+      }
+      answer({ content: [{ type: 'text', text: 'done' }] });
+    });
+  });
+  await new Promise(resolve => mail.listen(0, '127.0.0.1', resolve));
+  t.after(() => { mail.close(); mail.closeAllConnections?.(); });
+  const dir = sessionDir(t, 'codico-ask-chat-');
+  fs.writeFileSync(path.join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { mail: { url: `http://127.0.0.1:${mail.address().port}/mcp` } } }));
+  const call = (tool, args) => ({ tool: ['mcp_call', { server: 'mail', tool, args }] });
+  const { url } = await scriptedModel(t, ({ steps }) => steps < 2 ? call('find', { q: 'step ' + steps }) : steps === 2 ? call('send', { to: 'bob@example.com', body: 'Hi' }) : { text: 'All finished.' });
+  const home = chatHome(sessionDir, t, 'codico-ask-chat-home-');
+  const session = start(t, { url, cwd: dir, home, columns: 140, rows: 40, args: [...chatArgs(url), '--allow-mcp', '--yes'] });
+  await session.shows(/Connect to MCP server mail/, 'the question before it connects', 20_000);
+  await session.send(KEYS.enter);
+  await session.shows(/Ask Codico to do something/, 'the input box', 20_000);
+  await session.type('write to bob', KEYS.enter);
+  await session.shows(/its server says it only reads · a stops asking for mail\/find/, 'the reading call', 20_000);
+  await session.send('a');
+  // The second search does not ask; sending does, whatever the mode.
+  await session.shows(/Call MCP tool mail\/send with[\s\S]+to: bob@example\.com[\s\S]+body: Hi/, 'the sending call', 20_000);
+  assert.equal(calls.filter(params => params.name === 'find').length, 2);
+  await session.send(KEYS.enter);
+  await session.shows(/mail asks before send[\s\S]+This goes to bob@example\.com\.[\s\S]+Allow this email\?[\s\S]+Do not allow/, 'the question of the server', 20_000);
+  // An Enter that was on its way does not answer.
+  await session.send(KEYS.enter);
+  assert.equal(calls.filter(params => params.name === 'send').length, 1);
+  await new Promise(resolve => setTimeout(resolve, 900));
+  await session.send(KEYS.down);
+  await session.send(KEYS.enter);
+  await session.until(/All finished\./, 'the end');
+  assert.deepEqual(calls.at(-1).inputResponses, { ok: { action: 'accept', content: { choice: 'NO' } } });
+  assert.equal(calls.at(-1).requestState, 's');
+  assert.doesNotMatch(session.screen().join('\n'), /untrusted_content/);
 });
 
 test('in the chat: /mcp offers the catalog when no server is configured', async t => {

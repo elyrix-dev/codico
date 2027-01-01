@@ -6,13 +6,16 @@
  *   codico mcp add <name>                                               one of the catalog (codico mcp catalog)
  *   codico mcp catalog                                                  known servers, each pinned to a version
  *   codico mcp remove <name>
- *   codico mcp login <name> / logout <name>                             sign in to a remote server (OAuth)
+ *   codico mcp login <name> [--new-client] / logout <name>              sign in to a remote server (OAuth)
  * Servers still start only with --allow-mcp (or from /mcp in the chat), and each start and tool call asks first.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { CommandContext } from './context';
-import { forgetToken, openInBrowser, probeChallenge, signIn, storedToken } from '../mcpAuth';
+import * as readline from 'node:readline/promises';
+import { CommandContext, takeOption } from './context';
+import { readHidden } from './auth';
+import { forgetToken, McpClientNeeded, openInBrowser, OwnClient, probeChallenge, signIn, storedClient, storedToken } from '../mcpAuth';
+import { KNOWN_REMOTES, knownRemote } from '../mcpKnown';
 import { commandLine, McpCatalogEntry, parseCatalog } from '../../mcpCatalog';
 
 type ServerEntry = { command?: string; args?: string[]; env?: Record<string, string>; url?: string; headers?: Record<string, string> };
@@ -53,7 +56,38 @@ function pairs(args: string[], flag: string, separator: RegExp): [Record<string,
     return [found, rest];
 }
 
-export async function mcpCommand(args: string[], ctx: CommandContext): Promise<number> {
+/** How `codico mcp login` talks to the person: questions, answers typed without being shown, and the browser. */
+export interface LoginUi { line(label: string): Promise<string>; hidden(label: string): Promise<string>; open(url: string): void }
+
+const terminalUi = (ctx: CommandContext): LoginUi => ({
+    line: async label => {
+        const reader = readline.createInterface({ input: process.stdin, output: ctx.out });
+        try { return await reader.question(label); } finally { reader.close(); }
+    },
+    hidden: label => readHidden(label, ctx.out),
+    open: openInBrowser,
+});
+
+/** What a client ID typed for this server must look like; what is wrong with it, or undefined. */
+export function clientProblem(url: string, clientId: string): string | undefined {
+    const client = knownRemote(url)?.signIn?.client;
+    return client && !client.idPattern.test(clientId) ? `That does not look like a client ID of this service: it looks like ${client.idLooksLike}` : undefined;
+}
+
+/** The person's own client ID and secret, for a server that lets no application register. */
+async function askClient(url: string, ctx: CommandContext, ui: LoginUi): Promise<OwnClient> {
+    const client = knownRemote(url)?.signIn?.client;
+    for (const line of client?.steps ?? ['This server lets no application register itself. Create an OAuth client (desktop application) with the service, and give it here.']) { ctx.out.write(line + '\n'); }
+    if (client) { ctx.out.write(`\n  ${ctx.p.cyan(client.page)}\n\n`); }
+    const clientId = (await ui.line('Client ID: ')).trim();
+    if (!clientId) { throw new Error('No client ID given: not signed in'); }
+    const problem = clientProblem(url, clientId);
+    if (problem) { throw new Error(problem); }
+    const clientSecret = (await ui.hidden('Client secret (not shown; enter when there is none): ')).trim();
+    return { clientId, ...(clientSecret ? { clientSecret } : {}) };
+}
+
+export async function mcpCommand(args: string[], ctx: CommandContext, ui?: LoginUi): Promise<number> {
     const { p, out } = ctx;
     const file = configPath(ctx.cwd);
     const [action = 'list', name, ...rest] = args;
@@ -70,7 +104,9 @@ export async function mcpCommand(args: string[], ctx: CommandContext): Promise<n
     }
     if (action === 'catalog') {
         const configured = readConfig(file).mcpServers;
-        const rows = MCP_CATALOG.map(entry => ({ ...entry, commandLine: commandLine(entry.command, entry.args), added: !!configured[entry.id] }));
+        const remotes = KNOWN_REMOTES.map(({ id, name: title, publisher, description, url, requires, tools, homepage }) =>
+            ({ id, name: title, publisher, description, url, requires, tools, homepage, commandLine: url, added: !!configured[id] }));
+        const rows = [...MCP_CATALOG.map(entry => ({ ...entry, commandLine: commandLine(entry.command, entry.args), added: !!configured[entry.id] })), ...remotes];
         if (ctx.json) { out.write(JSON.stringify(rows, null, 2) + '\n'); return 0; }
         for (const row of rows) {
             out.write(`${p.bold(row.id)}  ${row.name}, by ${row.publisher}${row.added ? p.green(' · added here') : ''}\n`);
@@ -89,12 +125,25 @@ export async function mcpCommand(args: string[], ctx: CommandContext): Promise<n
             out.write(forgetToken(url) ? `${p.green('✓')} Signed out of ${name}\n` : p.gray(`Not signed in to ${name}.`) + '\n');
             return 0;
         }
-        const challenge = await probeChallenge(url);
+        const known = knownRemote(url);
+        // A known server may list its tools to anyone, and ask only when one is called.
+        const challenge = await probeChallenge(url) ?? (known?.signIn ? '' : undefined);
         if (challenge === undefined) { out.write(p.gray(`${name} answered without asking for a sign-in: nothing to do.`) + '\n'); return 0; }
-        await signIn(url, challenge, {
-            open: openInBrowser,
+        const [again] = takeOption(rest, '--new-client', false);
+        const talk = ui ?? terminalUi(ctx);
+        const login = (client?: OwnClient): Promise<void> => signIn(url, challenge, {
+            open: talk.open, client,
             onUrl: link => out.write(`Opening the sign-in page in your browser. If it does not open, visit:\n  ${link}\n`),
         });
+        const give = async (): Promise<void> => {
+            if (!ctx.interactive) { throw new Error(`Signing in to ${name} needs a client ID of your own: run codico mcp login ${name} in a terminal`); }
+            await login(await askClient(url, ctx, talk));
+        };
+        if (again || (known?.signIn?.client && !storedClient(url))) { await give(); }
+        else {
+            try { await login(); }
+            catch (error) { if (!(error instanceof McpClientNeeded)) { throw error; } await give(); }
+        }
         out.write(`${p.green('✓')} Signed in to ${name}\n`);
         return 0;
     }
@@ -119,16 +168,21 @@ export async function mcpCommand(args: string[], ctx: CommandContext): Promise<n
             const known = MCP_CATALOG.find(entry => entry.id === name)!;
             entry = { command: known.command, args: known.args };
             out.write(p.gray(`${known.name} by ${known.publisher}: ${commandLine(known.command, known.args)} (needs ${known.requires})`) + '\n');
+        } else if (rest.length === 0 && KNOWN_REMOTES.some(known => known.id === name)) {
+            const known = KNOWN_REMOTES.find(one => one.id === name)!;
+            entry = { url: known.url };
+            out.write(p.gray(`${known.name} by ${known.publisher}: ${known.url} (needs ${known.requires})`) + '\n');
         } else {
             const [headers, remaining] = pairs(rest, '--header', /:/);
             const url = remaining[0];
-            if (!url || !/^https?:\/\//i.test(url)) { throw new Error(`Give a command after -- for a local server, an http(s) URL for a remote one, or the name of one of the catalog (${MCP_CATALOG.map(known => known.id).join(', ')})`); }
+            if (!url || !/^https?:\/\//i.test(url)) { throw new Error(`Give a command after -- for a local server, an http(s) URL for a remote one, or the name of one of the catalog (${[...MCP_CATALOG, ...KNOWN_REMOTES].map(known => known.id).join(', ')})`); }
             entry = { url, ...(Object.keys(headers).length ? { headers } : {}) };
         }
         const replaced = !!config.mcpServers[name];
         config.mcpServers[name] = entry;
         writeConfig(file, config);
         out.write(`${p.green('✓')} ${replaced ? 'Updated' : 'Added'} ${name} in ${path.basename(file)}. Start Codico with --allow-mcp to use it.\n`);
+        if (knownRemote(entry.url)?.signIn && !storedToken(entry.url!)) { out.write(`Sign in first: ${p.bold(`codico mcp login ${name}`)}\n`); }
         return 0;
     }
     throw new Error(`Unknown mcp action "${action}" (list, catalog, add, remove, login, logout)`);

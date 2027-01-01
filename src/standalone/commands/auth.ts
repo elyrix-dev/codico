@@ -76,7 +76,7 @@ const fromEnvironment = (variable: string): string | undefined =>
 const masked = (key: string): string => key.length > 8 ? `${key.slice(0, 3)}…${key.slice(-4)}` : '…';
 
 /** Read a line from the terminal without showing it. */
-function readHidden(prompt: string, out: NodeJS.WriteStream): Promise<string> {
+export function readHidden(prompt: string, out: NodeJS.WriteStream): Promise<string> {
     return new Promise((resolve, reject) => {
         const input = process.stdin;
         out.write(prompt);

@@ -123,6 +123,7 @@ test('an MCP server over streamable HTTP: tools are listed and called, with the 
       const msg = JSON.parse(body);
       seen.push({ method: msg.method, session: req.headers['mcp-session-id'], auth: req.headers.authorization });
       if (msg.id === undefined) { res.writeHead(202).end(); return; }
+      if (msg.method === 'server/discover') { res.writeHead(400).end(); return; }   // it only knows the protocol with a session
       const result = msg.method === 'initialize' ? { protocolVersion: '2025-03-26', capabilities: {} }
         : msg.method === 'tools/list' ? { tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object' } }] }
         : { content: [{ type: 'text', text: 'echo: ' + msg.params.arguments.text }] };

@@ -9,8 +9,11 @@ import * as readline from 'node:readline';
 import { loadPolicy } from './risk';
 import { buildMcpEnvironment } from '../mcpEnvironment';
 import { wrapUntrusted } from '../untrustedContent';
+import { mcpArguments } from '../toolParser';
 import type { CliApproval } from './nodeWorkspace';
 import { McpAuthRequired, accessToken, refreshAccess, signIn, SignInOptions } from './mcpAuth';
+import { knownRemote } from './mcpKnown';
+import { AskForm, McpFormAnswer, inputSignature, parseForm } from './mcpForm';
 
 /** How a configured server is doing, for /mcp. */
 export type McpServerState = 'connected' | 'failed' | 'denied' | 'off' | 'sign-in';
@@ -37,7 +40,25 @@ export interface StdioMcpTool {
     name: string;
     description: string;
     inputSchema: Record<string,unknown>;
+    /** The server says it changes nothing (its readOnlyHint): a hint, used only to offer the person fewer questions. */
+    readOnly?: boolean;
 }
+
+/** The protocol without a session: each request carries who asks and what it can do. Older servers get `initialize`. */
+const STATELESS='2026-07-28';
+/** How many times one call may come back with a question for the person. */
+const MAX_QUESTIONS=5;
+/** An approval shows the whole call, up to this many characters. */
+const MAX_SHOWN=20_000;
+
+/** A call as the person reads it: one line for each argument, the lines of a long text set in. */
+function shownCall(args:Record<string,unknown>):string {
+    const entries=Object.entries(args);
+    if (!entries.length) {return '{}';}
+    const shown=entries.map(([name,value])=>'\n'+name.replace(/\s+/g,' ')+': '+(typeof value==='string'?value.replace(/\r?\n/g,'\n    '):JSON.stringify(value))).join('');
+    return shown.length>MAX_SHOWN?shown.slice(0,MAX_SHOWN)+`\n… ${shown.length-MAX_SHOWN} more characters, not shown`:shown;
+}
+
 type Pending = { resolve: (v: unknown) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout>; cleanup: () => void };
 
 function decodeConfigs(filename: string): StdioServerConfig[] {
@@ -88,7 +109,8 @@ class Connection {
     private readonly pending = new Map<number,Pending>();
     tools: StdioMcpTool[] = [];
 
-    constructor(readonly cfg: StdioServerConfig, private readonly cwd: string, private readonly log: (line: string) => void = () => undefined, private readonly restricted = false) {}
+    constructor(readonly cfg: StdioServerConfig, private readonly cwd: string, private readonly log: (line: string) => void = () => undefined, private readonly restricted = false,
+        private readonly ask?: AskForm) {}
 
     private clear(error: Error): void {
         for (const [id, p] of this.pending) {
@@ -112,18 +134,29 @@ class Connection {
     }
     /** Session id a streamable-HTTP server gave at initialization. */
     private session: string | undefined;
+    /** The server speaks the protocol without a session. */
+    private stateless = false;
 
     /** One JSON-RPC exchange over HTTP: the answer comes as JSON or as an event stream. */
     private async post(method: string, params: unknown, signal?: AbortSignal, notification = false, retried = false): Promise<unknown> {
         const id = notification ? undefined : ++this.id;
         const timeout = AbortSignal.timeout(method === 'tools/call' ? 120_000 : 15_000);
         // A token from signing in (codico mcp login, or /mcp), unless the configuration sends its own.
-        const own = Object.keys(this.cfg.headers ?? {}).some(name => name.toLowerCase() === 'authorization');
+        const own = this.ownAuthorization;
         const token = own ? undefined : await accessToken(this.cfg.url!);
+        const named = (params as { name?: unknown } | undefined)?.name;
+        if (this.stateless) {
+            params = { ...params as Record<string, unknown>, _meta: {
+                'io.modelcontextprotocol/protocolVersion': STATELESS,
+                'io.modelcontextprotocol/clientInfo': { name: 'codico-cli', version: '1.0.0' },
+                'io.modelcontextprotocol/clientCapabilities': this.ask ? { elicitation: { form: {} } } : {},
+            } };
+        }
         const response = await fetch(this.cfg.url!, {
             method: 'POST', redirect: this.restricted ? 'error' : 'follow',
             headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
-                ...(this.session ? { 'mcp-session-id': this.session } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...(this.cfg.headers ?? {}) },
+                ...(this.session ? { 'mcp-session-id': this.session } : {}),
+                ...(this.stateless ? { 'mcp-protocol-version': STATELESS, 'mcp-method': method, ...(typeof named === 'string' ? { 'mcp-name': named } : {}) } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...(this.cfg.headers ?? {}) },
             body: JSON.stringify(notification ? { jsonrpc: '2.0', method, params } : { jsonrpc: '2.0', id, method, params }),
             signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
@@ -136,7 +169,12 @@ class Connection {
             throw new McpAuthRequired(this.cfg.name, response.headers.get('www-authenticate') ?? '');
         }
         if (notification) { await response.body?.cancel().catch(() => undefined); return undefined; }
-        if (!response.ok) { this.log(`HTTP ${response.status} for ${method}`); throw new Error(`MCP server answered HTTP ${response.status}`); }
+        if (!response.ok) {
+            // Its own words, when it has some: "this needs a confirmation", "no such method".
+            const said = await response.text().then(body => (JSON.parse(body) as { error?: { message?: unknown } }).error?.message).catch(() => undefined);
+            if (method !== 'server/discover') { this.log(`HTTP ${response.status} for ${method}`); }
+            throw new Error(`MCP server answered HTTP ${response.status}${typeof said === 'string' && said ? ': ' + said.slice(0, 600) : ''}`);
+        }
         const text = (await response.text()).slice(0, 4_000_000);
         const messages = (response.headers.get('content-type') ?? '').includes('text/event-stream')
             ? text.split(/\r?\n\r?\n/).map(event => event.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')).filter(Boolean)
@@ -149,6 +187,25 @@ class Connection {
             return message.result;
         }
         throw new Error('MCP server sent no answer to ' + method);
+    }
+
+    /** The configuration sends its own Authorization header. */
+    private get ownAuthorization(): boolean { return Object.keys(this.cfg.headers ?? {}).some(name => name.toLowerCase() === 'authorization'); }
+
+    /** Whether the server speaks the protocol without a session. An older one refuses the question, and is then initialized. */
+    private async discover(signal?: AbortSignal): Promise<boolean> {
+        this.stateless = true;
+        try {
+            const limit = AbortSignal.timeout(8_000);
+            const found = await this.post('server/discover', {}, signal ? AbortSignal.any([signal, limit]) : limit) as { supportedVersions?: unknown } | undefined;
+            if (Array.isArray(found?.supportedVersions) && found.supportedVersions.includes(STATELESS)) { return true; }
+        } catch (error) {
+            if (error instanceof McpAuthRequired) { throw error; }
+            signal?.throwIfAborted();
+        }
+        this.stateless = false;
+        this.session = undefined;
+        return false;
     }
 
     private request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
@@ -178,6 +235,9 @@ class Connection {
     async connect(signal?: AbortSignal): Promise<void> {
         signal?.throwIfAborted();
         if (this.cfg.url) {
+            // Some list their tools to anyone, and would only refuse the first call.
+            if (knownRemote(this.cfg.url)?.signIn&&!this.ownAuthorization&&!await accessToken(this.cfg.url)) { throw new McpAuthRequired(this.cfg.name,''); }
+            if (await this.discover(signal)) { await this.listTools(signal); return; }
             const init=await this.request('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'codico-cli',version:'1.0.0'}},signal);
             if (!init || typeof init !== 'object') { throw new Error('Invalid MCP initialization'); }
             await this.post('notifications/initialized',{},signal,true);
@@ -217,15 +277,35 @@ class Connection {
     private async listTools(signal?: AbortSignal): Promise<void> {
         const listed=await this.request('tools/list',{},signal) as {tools?:unknown};
         if (!Array.isArray(listed?.tools)) { throw new Error('MCP tools/list response missing tools'); }
-        this.tools=listed.tools.slice(0,100).filter((t):t is {name:string;description?:string;inputSchema?:Record<string,unknown>}=>
+        this.tools=listed.tools.slice(0,100).filter((t):t is {name:string;description?:string;inputSchema?:Record<string,unknown>;annotations?:{readOnlyHint?:unknown}}=>
             !!t && typeof t==='object' && typeof t.name==='string').map(t=>({
-            server:this.cfg.name,name:t.name,description:t.description??'',inputSchema:t.inputSchema??{type:'object',properties:{}}
+            server:this.cfg.name,name:t.name,description:t.description??'',inputSchema:t.inputSchema??{type:'object',properties:{}},
+            ...(t.annotations?.readOnlyHint===true?{readOnly:true}:{}),
         }));
     }
     async call(name:string,args:Record<string,unknown>,signal?:AbortSignal):Promise<string> {
-        const value=await this.request('tools/call',{name,arguments:args},signal) as {content?:Array<{type?:string;text?:string}>;isError?:boolean};
-        const data=(value.content??[]).filter(x=>x.type==='text').map(x=>x.text??'').join('\n').slice(0,12000);
+        type Answer={content?:Array<{type?:string;text?:string}>;structuredContent?:unknown;isError?:boolean;resultType?:string;inputRequests?:Record<string,unknown>;requestState?:unknown};
+        let value=await this.request('tools/call',{name,arguments:args},signal) as Answer;
+        // The server asks the person something first: the same call goes again, with their answers.
+        for (let round=0;value.resultType==='input_required';round++) {
+            if (round>=MAX_QUESTIONS) { throw new Error('The MCP server keeps asking for an answer: the call was given up'); }
+            const inputResponses:Record<string,McpFormAnswer>={};
+            for (const [key,asked] of Object.entries(value.inputRequests??{})) { inputResponses[key]=await this.answer(name,asked,signal); }
+            signal?.throwIfAborted();
+            value=await this.request('tools/call',{name,arguments:args,...(value.inputRequests?{inputResponses}:{}),
+                ...(value.requestState!==undefined?{requestState:value.requestState}:{})},signal) as Answer;
+        }
+        const said=(value.content??[]).filter(x=>x.type==='text').map(x=>x.text??'').join('\n')||(value.structuredContent===undefined?'':JSON.stringify(value.structuredContent));
+        const data=said.length>12_000?said.slice(0,12_000)+`\n[cut: ${said.length-12_000} more characters. Ask for less at a time.]`:said;
         return (value.isError ? '[MCP tool error]\n' : '')+wrapUntrusted('MCP '+this.cfg.name+'/'+name,data);
+    }
+    /** One question of the server, put to the person. */
+    private async answer(tool:string,asked:unknown,signal?:AbortSignal):Promise<McpFormAnswer> {
+        const request=asked as {method?:unknown;params?:unknown}|undefined;
+        if (request?.method!=='elicitation/create'||!this.ask) { throw new Error('The MCP server asked for something Codico does not offer: '+String(request?.method).slice(0,60)); }
+        const answer=await this.ask(this.cfg.name,tool,parseForm(request.params),signal);
+        this.log(`asked about ${tool}: ${answer.action}`);
+        return answer;
     }
     async close():Promise<void> {
         const proc=this.proc;
@@ -248,9 +328,12 @@ export class StdioMcp {
     /** Every configured server, connected or not, with what happened to it. */
     private readonly servers=new Map<string,{cfg:StdioServerConfig;status:McpServerStatus;log:string[];challenge?:string}>();
 
-    /** `disabled`: servers turned off for this folder (/mcp); they are listed but not started. */
+    /**
+     * `disabled`: servers turned off for this folder (/mcp); they are listed but not started.
+     * `ask`: shows the person what a server asks during a call; without it, servers are told nobody can answer.
+     */
     constructor(private readonly workspace:string,private readonly approve:CliApproval,private readonly disabled:ReadonlySet<string>=new Set(),
-        private readonly policy=loadPolicy(workspace), private readonly acceptRules=false) {}
+        private readonly policy=loadPolicy(workspace), private readonly acceptRules=false,private readonly ask?:AskForm) {}
 
     private entry(cfg:StdioServerConfig){
         let entry=this.servers.get(cfg.name);
@@ -284,7 +367,7 @@ export class StdioMcp {
             const accepted=trusted||await this.approve('command',cfg.url?'Connect to MCP server '+cfg.name+' at '+cfg.url:'Start MCP server '+cfg.name+': '+cfg.command+' '+cfg.args.join(' '),true);
             if (!accepted){entry.status={...entry.status,state:'denied',tools:0,error:'not approved'};issues.push('MCP server '+cfg.name+' not approved');continue;}
             const log=(line:string):void=>{entry.log.push(`${new Date().toISOString().slice(11,19)} ${line}`);if(entry.log.length>LOG_LINES){entry.log.shift();}};
-            const c=new Connection(cfg,this.workspace,log,this.policy.restricted);
+            const c=new Connection(cfg,this.workspace,log,this.policy.restricted,this.ask);
             try {
                 await c.connect(signal);
                 this.connections.set(cfg.name,c);this.tools.push(...c.tools);
@@ -346,17 +429,28 @@ export class StdioMcp {
     get prompt():string {
         if (!this.tools.length) {return '';}
         return 'Connected MCP tools (call with mcp_call using server, tool, args JSON object):\n'+
-            this.tools.map(t=>'- '+t.server+'/'+t.name+': '+t.description.slice(0,160)+' '+JSON.stringify(t.inputSchema).slice(0,900)).join('\n');
+            this.tools.map(t=>'- '+t.server+'/'+t.name+': '+t.description.replace(/\s+/g,' ').slice(0,160)+' '+inputSignature(t.inputSchema)).join('\n')+
+            [...this.connections.values()].map(c=>({name:c.cfg.name,note:knownRemote(c.cfg.url)?.note})).filter(x=>x.note).map(x=>'\nAbout '+x.name+': '+x.note).join('');
     }
     async call(server:string,tool:string,args:Record<string,unknown>,signal:AbortSignal):Promise<string> {
         const conn=this.connections.get(server);
-        if (!conn || !this.tools.some(t=>t.server===server && t.name===tool)){return 'MCP tool not connected: '+server+'/'+tool;}
+        const known=this.tools.find(t=>t.server===server && t.name===tool);
+        if (!conn || !known){return 'MCP tool not connected: '+server+'/'+tool;}
+        const given=mcpArguments(args,known.inputSchema);
+        if (given.problem){return '[MCP tool error]\n'+given.problem;}
+        args=given.args;
         const result=this.policy.check('mcp',server+'/'+tool);
         if(result.decision==='deny'){return 'Denied: '+result.reason;}
-        if (!(this.acceptRules&&result.decision==='allow')&&!await this.approve('command','Call MCP tool '+server+'/'+tool+' with '+JSON.stringify(args).slice(0,1500),true)) {
+        if (!(this.acceptRules&&result.decision==='allow')&&!await this.approve('command','Call MCP tool '+server+'/'+tool+' with '+shownCall(args),true)) {
             return 'Denied: MCP tool request not approved';
         }
-        return conn.call(tool,args,signal);
+        try { return await conn.call(tool,args,signal); }
+        catch(error){
+            if(!(error instanceof McpAuthRequired)){throw error;}
+            const entry=this.servers.get(server);
+            if(entry){entry.challenge=error.challenge;entry.status={...entry.status,state:'sign-in',error:'sign-in needed'};}
+            return '[MCP tool error]\n'+server+' needs the person to sign in (again): they type /mcp. Calling it before that fails the same way.';
+        }
     }
     async close():Promise<void> {
         await Promise.all([...this.connections.values()].map(c=>c.close()));
