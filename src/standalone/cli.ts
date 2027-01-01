@@ -13,7 +13,9 @@ import type { CliPermission, ReviewAnswer, ReviewRequest } from './nodeWorkspace
 import { COMMAND_TIMEOUT_SECONDS } from './nodeWorkspace';
 import { APPROVAL_KINDS, ApprovalKind, allowedBy, approvalKind, isApprovalKind } from './permissions';
 import { showNotification } from './notify';
-import { openInBrowser, storedToken, forgetToken } from './mcpAuth';
+import { McpClientNeeded, openInBrowser, storedClient, storedToken, forgetToken, type OwnClient } from './mcpAuth';
+import { KNOWN_REMOTES, knownRemote, type KnownRemote } from './mcpKnown';
+import { readField, type AskForm } from './mcpForm';
 import { readableTurns } from './commands/history';
 import type { ChatMessage } from '../openRouterClient';
 import { getNativeToolDefinitions } from '../nativeTools';
@@ -51,7 +53,7 @@ import { Footer } from './tui/footer';
 import { CommandContext } from './commands/context';
 import { nativeFolder, repositoryRoot, withinRepository } from '../backgroundGit';
 import { historyCommand } from './commands/history';
-import { configPath as mcpConfigPath, mcpCommand, MCP_CATALOG } from './commands/mcpCommand';
+import { clientProblem, configPath as mcpConfigPath, mcpCommand, MCP_CATALOG } from './commands/mcpCommand';
 import { authCommand, applyCredentials, PROVIDER_KEYS, SERVICE_KEYS } from './commands/auth';
 import { localCommand } from './commands/local';
 import { skillCommand } from './commands/skills';
@@ -1438,8 +1440,19 @@ export async function main(argv:string[]):Promise<number> {
         if(!always&&(opts.yes||opts.auto||allowedBy(approvals,category))){return true;}
         if(jobAsks){return askThroughJob(jobId!,{kind,description},running?.signal);}
         if(!stdin.isTTY){return false;}
-        const note=always&&/^(?:Call MCP tool|Start MCP server|Connect to MCP server)/.test(description)?'High risk · external server or tool':undefined;
-        const answer=await card(kind,description,category,{why:false,edit:false,note});
+        // A tool that its server says only reads: this exact one can stop asking, until Codico closes.
+        const tool=/^Call MCP tool (\S+)/.exec(description)?.[1];
+        if(tool&&readingTools.has(tool)){return true;}
+        const reads=!!tool&&!!mcp?.tools.some(t=>`${t.server}/${t.name}`===tool&&t.readOnly);
+        const note=always&&/^(?:Call MCP tool|Start MCP server|Connect to MCP server)/.test(description)
+            ?reads?`External tool · its server says it only reads · a stops asking for ${tool}`:'High risk · external server or tool':undefined;
+        const answer=await card(kind,description,category,{why:false,edit:false,note,always:reads});
+        if(answer==='always'){
+            readingTools.add(tool!);
+            warn(pe.green(`  ${SYMBOLS.check} approved`)+pe.gray(` · ${tool} no longer asks until Codico closes`));
+            if(running&&!running.signal.aborted){renderer.spinner.start('Running');}
+            return true;
+        }
         return answer==='y'||answer==='a';
     };
 
@@ -1572,6 +1585,56 @@ export async function main(argv:string[]):Promise<number> {
     const debugging=new CliDebugger(opts.cwd);
     let web:CliWeb|undefined;
     let mcp:StdioMcp|undefined;
+    /** MCP tools that only read and no longer ask ("a" on their approval), by server/tool. */
+    const readingTools=new Set<string>();
+    /** What an MCP server asks in the middle of a call (Gmail, before an email goes to someone): the person answers, in every mode. */
+    const askForm:AskForm=async(server,tool,form)=>{
+        const signal=running?.signal;
+        const spinning=renderer.spinner.active;
+        renderer.spinner.stop();
+        notify(`${server} asks you something`,sanitize(form.message).split('\n')[0]);
+        const text=sanitize(form.message).trim();
+        warn(['',`${pe.yellow('?')} ${pe.bold(`${server} asks before ${tool}`)}`,...(text.length>4000?text.slice(0,4000)+'…':text).split('\n').map(line=>'  '+line)].join('\n'));
+        // Keys typed for the box when the question came up must not answer it.
+        const from=Date.now()+800;
+        const onKey=():boolean=>Date.now()<from;
+        const label=(value:string):string=>sanitize(value).replace(/\s+/g,' ');
+        const content:Record<string,unknown>={};
+        try{
+            if(!form.fields.length){
+                const agreed=await pick<boolean>({title:'Your answer',signal,onKey,choices:[{value:true,label:'Accept'},{value:false,label:'Decline'}]});
+                return agreed===undefined?{action:'cancel'}:agreed?{action:'accept',content}:{action:'decline'};
+            }
+            for(const field of form.fields){
+                const title=label(field.title);
+                const hint=field.description?label(field.description):undefined;
+                if(field.kind==='choice'||field.kind==='yesno'){
+                    const choices:{value:unknown;label:string}[]=field.kind==='yesno'?[{value:true,label:'Yes'},{value:false,label:'No'}]
+                        :field.options.map(option=>({value:option.value,label:label(option.label)}));
+                    const chosen=await pick<unknown>({title,choices,signal,onKey,initial:Math.max(0,choices.findIndex(choice=>choice.value===field.default)),
+                        footer:`${hint?hint+' · ':''}enter to choose · esc to refuse`});
+                    if(chosen===undefined){return {action:'cancel'};}
+                    content[field.name]=chosen;
+                }else if(field.kind==='choices'){
+                    const chosen=await pickMany<string>({title,choices:field.options.map(option=>({value:option.value,label:label(option.label)})),signal});
+                    if(!chosen){return {action:'cancel'};}
+                    content[field.name]=chosen;
+                }else{
+                    for(;;){
+                        const typed=await readLine(pe.yellow(`${title}: `),`${hint?hint+' · ':''}goes to ${server} · ${field.required?'':'enter skips it · '}esc refuses`,
+                            field.default===undefined?'':label(String(field.default)));
+                        if(typed===undefined||signal?.aborted){return {action:'cancel'};}
+                        const read=readField(field,typed);
+                        if(read.problem){warn(pe.yellow('  '+read.problem));continue;}
+                        if(read.value!==undefined){content[field.name]=read.value;}
+                        break;
+                    }
+                }
+            }
+            return {action:'accept',content};
+        }finally{if(spinning&&running&&!running.signal.aborted){renderer.spinner.start('Running');}}
+    };
+    const canAnswer=!!stdin.isTTY&&!jobAsks;
     let session:SavedSession|undefined;
     let agent:StandaloneAgent|undefined;
     // Shown in the status line: the model's context window, and the git branch of the folder.
@@ -1740,7 +1803,7 @@ export async function main(argv:string[]):Promise<number> {
         if(interactive){void checkpoints.prune();}
         if(opts.allowMcp){
             // Servers turned off for this folder (/mcp) are listed but not started.
-            mcp=new StdioMcp(opts.cwd,approve,new Set(workspaceSettings(opts.cwd).disabledMcp??[]),policy,true);
+            mcp=new StdioMcp(opts.cwd,approve,new Set(workspaceSettings(opts.cwd).disabledMcp??[]),policy,true,canAnswer?askForm:undefined);
             const issues=await mcp.connect(loadMcpConfig(opts.cwd,opts.mcpConfig));
             for(const issue of issues){warn(pe.yellow('codico: '+issue));}
         }
@@ -2950,10 +3013,10 @@ export async function main(argv:string[]):Promise<number> {
             try{text=fs.readFileSync(file,'utf8');}catch{/* none yet */}
             let configured:Record<string,unknown>={};
             try{configured=(JSON.parse(text??'{}') as {mcpServers?:Record<string,unknown>}).mcpServers??{};}catch{/* reported when it is written */}
-            const choices=MCP_CATALOG.filter(entry=>!configured[entry.id]).map(entry=>({value:entry,label:`${entry.name} (${entry.publisher})`,
-                hint:`${entry.description} · ${entry.tools} tools · ${commandLine(entry.command,entry.args)}`}));
+            const choices=[...MCP_CATALOG,...KNOWN_REMOTES].filter(entry=>!configured[entry.id]).map(entry=>({value:entry,label:`${entry.name} (${entry.publisher})`,
+                hint:`${entry.description} · ${entry.tools} tools · ${'url' in entry?entry.url:commandLine(entry.command,entry.args)}`}));
             if(!choices.length){say(p.gray('  Every server of the catalog is configured here already.'));return undefined;}
-            const chosen=await pick<McpCatalogEntry>({title:'Add an MCP server (each is pinned to a version, and asks before it starts)',choices,maxVisible:8});
+            const chosen=await pick<McpCatalogEntry|KnownRemote>({title:'Add an MCP server (each is pinned to a version, and asks before it starts)',choices,maxVisible:8});
             if(!chosen){return undefined;}
             try{fs.writeFileSync(file,addToMcpJson(text,chosen));}
             catch(error){warn(pe.red(`  ${path.basename(file)} was not changed: ${(error as Error).message}`));return undefined;}
@@ -3143,7 +3206,7 @@ export async function main(argv:string[]):Promise<number> {
                 const start=await pick({title:`${configs.length} MCP server${configs.length===1?' is':'s are'} configured here but not started. Start ${configs.length===1?'it':'them'}?`,
                     choices:[{value:true,label:'Yes, start them',hint:'each one asks first; those turned off here stay off'},{value:false,label:'No'}]});
                 if(!start){return;}
-                mcp=new StdioMcp(opts.cwd,approve,new Set(workspaceSettings(opts.cwd).disabledMcp??[]),policy,true);
+                mcp=new StdioMcp(opts.cwd,approve,new Set(workspaceSettings(opts.cwd).disabledMcp??[]),policy,true,canAnswer?askForm:undefined);
                 say(p.gray('  Starting MCP servers…'));
                 for(const issue of await mcp.connect(configs)){warn(pe.yellow('  '+issue));}
                 refreshTools();
@@ -3194,13 +3257,40 @@ export async function main(argv:string[]):Promise<number> {
                     continue;
                 }
                 if(action==='signin'){
+                    // Where applications cannot register (Google), the person gives a client ID of their own, once.
+                    const target=status!.target;
+                    const askClient=async():Promise<OwnClient|undefined>=>{
+                        const setup=knownRemote(target)?.signIn?.client;
+                        say((setup?.steps??['This server lets no application register itself. Create an OAuth client (desktop application) with the service, and give it here.']).map(line=>'  '+line).join('\n'));
+                        if(setup){say('\n  '+p.cyan(setup.page)+'\n');}
+                        for(;;){
+                            const clientId=(await readLine(pe.yellow('client ID: '),'enter when done · esc stops'))?.trim();
+                            if(!clientId){return undefined;}
+                            const problem=clientProblem(target,clientId);
+                            if(problem){warn(pe.yellow('  '+problem));continue;}
+                            const clientSecret=await secret('Client secret (enter when there is none): ');
+                            return {clientId,...(clientSecret?{clientSecret}:{})};
+                        }
+                    };
+                    let client:OwnClient|undefined;
+                    if(knownRemote(target)?.signIn?.client&&!storedClient(target)){client=await askClient();if(!client){continue;}}
                     // The browser does the sign-in; esc (or ctrl+c) stops waiting for it.
-                    const controller=new AbortController();
-                    running=controller;
-                    say(p.gray('  Opening the sign-in page in your browser… (esc stops waiting)'));
+                    const signInWith=async(client?:OwnClient):Promise<string|undefined>=>{
+                        controller=new AbortController();
+                        running=controller;
+                        say(p.gray('  Opening the sign-in page in your browser… (esc stops waiting)'));
+                        try{return await server.signIn(name,{open:openInBrowser,signal:controller.signal,client,
+                            onUrl:url=>say(p.gray('  If no browser opened, go to: ')+url)});}
+                        finally{running=undefined;}
+                    };
+                    let controller=new AbortController();
                     try{
-                        const issue=await server.signIn(name,{open:openInBrowser,signal:controller.signal,
-                            onUrl:url=>say(p.gray('  If no browser opened, go to: ')+url)});
+                        const issue=await signInWith(client).catch(async error=>{
+                            if(!(error instanceof McpClientNeeded)){throw error;}
+                            const given=await askClient();
+                            if(!given){controller.abort();throw new Error('no client ID');}
+                            return signInWith(given);
+                        });
                         if(issue){warn(pe.yellow('  '+issue));}
                         else{say(`${p.green(SYMBOLS.check)} Signed in to ${name}`+p.gray(` · ${server.statuses.find(s=>s.name===name)?.tools??0} tools`));}
                     }catch(error){warn((controller.signal.aborted?pe.yellow('  Sign-in stopped'):pe.red(`  Sign-in failed: ${(error as Error).message}`)));}

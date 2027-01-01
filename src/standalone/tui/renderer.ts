@@ -186,7 +186,8 @@ export function summarizeResult(tool: string, text: string, ok: boolean): { summ
         }
         case 'team': return { summary: truncate((lines[0] ?? '').replace(/^\[team \w+\] /, '').replace(/ (?:Start the other|Wait for it to|When the other)[\s\S]*$/, ''), 160) || 'Done', preview: [] };
         default:
-            return { summary: truncate(lines.find(l => l.trim()) ?? 'Done', 160), preview: [] };
+            // What came from outside (an MCP answer) is in a block: its first words, not the line that opens it.
+            return { summary: truncate(lines.find(l => l.trim() && !/^<\/?untrusted_content\b|^\[Note\] The block above/.test(l.trim())) ?? 'Done', 160), preview: [] };
     }
 }
 

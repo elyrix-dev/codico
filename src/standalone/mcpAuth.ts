@@ -3,7 +3,8 @@
  * resource metadata names its authorization server; Codico registers itself there (dynamic client
  * registration), opens the sign-in page in the browser with PKCE, receives the code on a loopback
  * address and exchanges it for tokens. Tokens are kept in ~/.codico/mcp-auth.json, readable by the user
- * only, and refreshed when they expire.
+ * only, and refreshed when they expire. Where applications cannot register themselves (Google), it signs in
+ * with a client ID of the person's own, kept the same way in ~/.codico/mcp-clients.json.
  */
 import * as fs from 'node:fs';
 import * as http from 'node:http';
@@ -12,6 +13,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { AddressInfo } from 'node:net';
 import { codicoHome } from './projectContext';
+import { knownRemote } from './mcpKnown';
 
 /** Raised when a server answers 401: it needs a sign-in (or a new one). */
 export class McpAuthRequired extends Error {
@@ -19,6 +21,17 @@ export class McpAuthRequired extends Error {
         super(`MCP server ${server} needs you to sign in`);
     }
 }
+
+/** Raised when the server lets no application register itself: a client ID of the person's own is needed. */
+export class McpClientNeeded extends Error {
+    constructor() {
+        super('This server does not let applications register themselves: sign in with a client ID of your own (codico mcp login <name> asks for it), ' +
+            'or add its token as a header: codico mcp add <name> <url> --header "Authorization: Bearer <token>"');
+    }
+}
+
+/** An OAuth client the person created with the service. */
+export interface OwnClient { clientId: string; clientSecret?: string }
 
 export interface StoredToken {
     accessToken: string;
@@ -34,6 +47,7 @@ export interface StoredToken {
 type Fetch = typeof fetch;
 
 function tokenFile(): string { return path.join(codicoHome(), 'mcp-auth.json'); }
+function clientFile(): string { return path.join(codicoHome(), 'mcp-clients.json'); }
 
 /** The server's URL as tokens are filed under it (no fragment, no trailing slash). */
 export function canonicalResource(url: string): string {
@@ -42,20 +56,28 @@ export function canonicalResource(url: string): string {
     return parsed.href.replace(/\/$/, '');
 }
 
-function readTokens(): Record<string, StoredToken> {
+function readPrivate<T>(file: string): Record<string, T> {
     try {
-        const parsed = JSON.parse(fs.readFileSync(tokenFile(), 'utf8')) as Record<string, StoredToken>;
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, T>;
         return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     } catch { return {}; }
 }
 
-function writeTokens(all: Record<string, StoredToken>): void {
-    const file = tokenFile();
+function writePrivate(file: string, all: Record<string, unknown>): void {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const temp = file + '.' + process.pid + '.tmp';
     fs.writeFileSync(temp, JSON.stringify(all, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(temp, file);
     try { fs.chmodSync(file, 0o600); } catch { /* a file system without permissions */ }
+}
+
+const readTokens = (): Record<string, StoredToken> => readPrivate<StoredToken>(tokenFile());
+const writeTokens = (all: Record<string, StoredToken>): void => writePrivate(tokenFile(), all);
+
+/** The person's own client for a server, from an earlier sign-in. Signing out keeps it. */
+export function storedClient(url: string): OwnClient | undefined {
+    const client = readPrivate<OwnClient>(clientFile())[canonicalResource(url)];
+    return typeof client?.clientId === 'string' ? client : undefined;
 }
 
 export function storedToken(url: string): StoredToken | undefined {
@@ -78,7 +100,9 @@ function saveToken(url: string, token: StoredToken): void {
     writeTokens(all);
 }
 
-async function tokenRequest(endpoint: string, form: Record<string, string>, fetchImpl: Fetch): Promise<{ access_token: string; refresh_token?: string; expires_in?: number }> {
+interface TokenAnswer { access_token: string; refresh_token?: string; expires_in?: number; scope?: string }
+
+async function tokenRequest(endpoint: string, form: Record<string, string>, fetchImpl: Fetch): Promise<TokenAnswer> {
     const response = await fetchImpl(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -92,7 +116,7 @@ async function tokenRequest(endpoint: string, form: Record<string, string>, fetc
         const reason = typeof body.error_description === 'string' ? body.error_description : typeof body.error === 'string' ? body.error : `HTTP ${response.status}`;
         throw new Error('The sign-in was refused: ' + reason.slice(0, 300));
     }
-    return body as { access_token: string; refresh_token?: string; expires_in?: number };
+    return body as unknown as TokenAnswer;
 }
 
 /** A fresh access token from the refresh token; undefined when there is none or it no longer works. */
@@ -181,6 +205,8 @@ export interface SignInOptions {
     signal?: AbortSignal;
     /** How long to wait for the browser (default 5 minutes). */
     timeoutMs?: number;
+    /** The person's own client ID, for a server that lets no application register; kept once it has worked. */
+    client?: OwnClient;
     fetch?: Fetch;
 }
 
@@ -189,10 +215,28 @@ const base64url = (data: Buffer): string => data.toString('base64').replace(/\+/
 const PAGE = (message: string): string => `<!doctype html><meta charset="utf-8"><title>Codico</title>
 <body style="font:16px system-ui,sans-serif;max-width:32rem;margin:4rem auto;color:#1f2328"><h1 style="font-size:1.3rem">Codico</h1><p>${message}</p></body>`;
 
+/** Register Codico with the authorization server (dynamic client registration). */
+async function register(endpoint: string, redirectUri: string, fetchImpl: Fetch): Promise<OwnClient> {
+    const registered = await fetchImpl(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ client_name: 'Codico CLI', redirect_uris: [redirectUri], grant_types: ['authorization_code', 'refresh_token'],
+            response_types: ['code'], token_endpoint_auth_method: 'none' }),
+        signal: AbortSignal.timeout(30_000),
+    });
+    const client = await registered.json().catch(() => ({})) as Record<string, unknown>;
+    if (!registered.ok || typeof client.client_id !== 'string') { throw new Error(`The server refused to register Codico (HTTP ${registered.status})`); }
+    return { clientId: client.client_id, clientSecret: typeof client.client_secret === 'string' ? client.client_secret : undefined };
+}
+
 /** Sign in to an MCP server: browser, loopback redirect, tokens saved. Resolves when signed in. */
 export async function signIn(serverUrl: string, challenge: string, options: SignInOptions): Promise<void> {
     const fetchImpl = options.fetch ?? fetch;
     const endpoints = await discover(serverUrl, challenge, fetchImpl);
+    const known = knownRemote(serverUrl)?.signIn;
+    const scope = known?.scopes.join(' ') ?? endpoints.scope;
+    const own = options.client ?? storedClient(serverUrl);
+    if (!own && !endpoints.registration) { throw new McpClientNeeded(); }
     const verifier = base64url(randomBytes(48));
     const state = base64url(randomBytes(24));
     let finish: (result: { code?: string; error?: string }) => void = () => undefined;
@@ -210,28 +254,12 @@ export async function signIn(serverUrl: string, challenge: string, options: Sign
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     const redirectUri = `http://127.0.0.1:${(server.address() as AddressInfo).port}/callback`;
     try {
-        let clientId: string;
-        let clientSecret: string | undefined;
-        if (!endpoints.registration) {
-            throw new Error('This server does not let applications register themselves, so Codico cannot sign in to it. ' +
-                'Add its token as a header instead: codico mcp add <name> <url> --header "Authorization: Bearer <token>"');
-        }
-        const registered = await fetchImpl(endpoints.registration, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', accept: 'application/json' },
-            body: JSON.stringify({ client_name: 'Codico CLI', redirect_uris: [redirectUri], grant_types: ['authorization_code', 'refresh_token'],
-                response_types: ['code'], token_endpoint_auth_method: 'none' }),
-            signal: AbortSignal.timeout(30_000),
-        });
-        const client = await registered.json().catch(() => ({})) as Record<string, unknown>;
-        if (!registered.ok || typeof client.client_id !== 'string') { throw new Error(`The server refused to register Codico (HTTP ${registered.status})`); }
-        clientId = client.client_id;
-        clientSecret = typeof client.client_secret === 'string' ? client.client_secret : undefined;
+        const { clientId, clientSecret } = own ?? await register(endpoints.registration!, redirectUri, fetchImpl);
         const authorize = new URL(endpoints.authorization);
         authorize.search = new URLSearchParams({
             response_type: 'code', client_id: clientId, redirect_uri: redirectUri, state,
             code_challenge: base64url(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256',
-            resource: endpoints.resource, ...(endpoints.scope ? { scope: endpoints.scope } : {}),
+            resource: endpoints.resource, ...(scope ? { scope } : {}), ...known?.authorize,
         }).toString();
         options.onUrl?.(authorize.href);
         options.open(authorize.href);
@@ -248,6 +276,12 @@ export async function signIn(serverUrl: string, challenge: string, options: Sign
             grant_type: 'authorization_code', code: answer.code, redirect_uri: redirectUri, client_id: clientId,
             code_verifier: verifier, resource: endpoints.resource, ...(clientSecret ? { client_secret: clientSecret } : {}),
         }, fetchImpl);
+        // A consent page where each access is ticked: signed in without it, every call would be refused.
+        const granted = token.scope?.split(/\s+/);
+        if (known && granted && !known.scopes.every(one => granted.includes(one))) {
+            throw new Error('You signed in, but without giving the access Codico asked for. Sign in again, and tick it on the page.');
+        }
+        if (options.client) { writePrivate(clientFile(), { ...readPrivate<OwnClient>(clientFile()), [canonicalResource(serverUrl)]: options.client }); }
         saveToken(serverUrl, {
             accessToken: token.access_token, refreshToken: token.refresh_token,
             expiresAt: token.expires_in ? Date.now() + token.expires_in * 1000 : undefined,

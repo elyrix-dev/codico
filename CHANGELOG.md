@@ -6,6 +6,10 @@ All notable changes to Codico will be documented in this file.
 
 ### Added
 
+- **Standalone CLI: Gmail.** `codico mcp add gmail`, then `codico mcp login gmail`, connects Codico to Google's own server for Gmail: search and read mail, write drafts, send, reply, forward and sort with labels. Google needs a client ID of your own, made once on a page Codico points to. Codico shows the whole email before it is sent, and Google asks its own confirmation when it goes to others.
+- **Standalone CLI: MCP servers can ask you something during a call**, such as a confirmation or a choice. Only you answer, in Auto mode too. It works with remote servers that speak the protocol of 2026-07-28, which Codico now uses where the server does.
+- **Standalone CLI: sign in to MCP servers that let no application register**, with a client ID of your own. Codico refused them before.
+- **Standalone CLI: a tool that only reads can stop asking.** On the approval of an MCP tool that its server says only reads, `a` stops asking for that exact tool until Codico closes.
 - **Standalone CLI: Codico looks at images by itself.** With a model that sees them, it opens an image of the project (png, jpg, gif, webp) as it reads a file, and looks at the page in the browser with `browser_screenshot`, where it was only told that a file was saved. Comparing a page with its saved look shows the model the picture with the differences in red. A model that sees no images is told so, with what to do instead.
 
 ## 0.22.0 - 2027-01-01

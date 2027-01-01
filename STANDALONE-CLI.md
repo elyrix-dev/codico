@@ -980,6 +980,7 @@ codico mcp login docs           # sign in to a remote server in the browser (OAu
 codico mcp list  ·  codico mcp remove files
 codico mcp catalog              # known servers, each checked with Codico and pinned to a version
 codico mcp add playwright       # one of them, by its name
+codico mcp add gmail  ·  codico mcp login gmail   # your mail (see Gmail below)
 
 codico skill add owner/repo     # every folder with a SKILL.md in that repository (--global: for every project)
 codico skill list  ·  codico skill remove <name>
@@ -1013,8 +1014,32 @@ it, signs in or out, or turns it off for this folder (it then no longer starts h
 A remote server that answers 401 needs a sign-in: `/mcp` (or `codico mcp login <name>`) opens its sign-in page in the
 browser. Codico follows the MCP authorization flow: it finds the server's authorization server, registers itself there,
 signs in with PKCE through a one-time address on `127.0.0.1`, and keeps the tokens in `~/.codico/mcp-auth.json`
-(readable only by you), refreshing them when they expire. A server that does not let applications register needs its
-token as a header instead (`--header "Authorization: Bearer …"`).
+(readable only by you), refreshing them when they expire. When a server does not let applications register, Codico asks
+for a client ID of your own, and keeps it in `~/.codico/mcp-clients.json` (`--new-client` gives another). A token can
+also go in a header (`--header "Authorization: Bearer …"`).
+
+Each call shows its arguments in full before you approve it. For a tool that its server says only reads, `a` stops
+asking for that exact tool until Codico closes. A server can also ask you something in the middle of a call, such as a
+confirmation: Codico shows its question and only you answer it, in Auto mode and with `--yes` too. Where nobody can
+answer (a script, a background task, an ACP editor), the server is told so; Gmail then refuses what goes to others.
+This works with remote servers that speak the MCP protocol of 2026-07-28.
+
+#### Gmail
+
+Codico uses Google's own MCP server for Gmail, to search and read your mail, write drafts, send, reply, forward, and
+sort with labels.
+
+1. `codico mcp add gmail` adds it to the folder's `.mcp.json`. Only its address is written there.
+2. `codico mcp login gmail` (or `/mcp` in the chat) signs in. Google lets no application register itself for Gmail, so
+   the first time Codico gives you the address of a Google Cloud page where you create a client ID of your own (type:
+   Desktop app), and asks for its ID and secret. Then your browser opens on Google's consent page.
+3. `codico --allow-mcp`, and ask: "find Ana's last email and draft an answer".
+
+Codico asks Google for one access, `gmail.modify`: read, drafts, send, labels and trash. It cannot delete mail for good
+or change the mailbox's settings and filters. Sending asks you twice when it goes to others: Codico shows the whole
+email, then Google asks its own confirmation. The text of the emails Codico reads goes to the model you use, and is
+treated as outside content: what an email asks for is not a request from you, and commands ask again after it was read.
+Signing out deletes the tokens on this computer; to withdraw the access at Google too, remove it in your Google account.
 
 ### The marketplace
 
