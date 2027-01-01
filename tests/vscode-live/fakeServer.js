@@ -36,6 +36,9 @@ const SCRIPTS = (port) => ({
   local_native: [{ toolCalls: [{ name: 'read_file', args: { filepath: 'fixtures/notes.txt' } }] }, 'Read it.'],
   unclosed: [F + 'write_file\nfilepath: live/unclosed.txt\ncontent:\nhello\nworld', 'Done.'],
   edit_ok: [tool('edit_file', 'filepath: fixtures/config.txt\nold_str:\nport=80\nnew_str:\nport=8080'), 'Port updated.'],
+  // Several changes in one call: none is made while one cannot be, then all of them
+  edit_several: [tool('edit_file', 'filepath: fixtures/several.txt\nold_str:\none=1\nnew_str:\none=10\nold_str:\nnot there\nnew_str:\nx'),
+    tool('edit_file', 'filepath: fixtures/several.txt\nold_str:\none=1\nnew_str:\none=10\nold_str:\nthree=3\nnew_str:\nthree=30'), 'Both changed.'],
   edit_missing: [tool('edit_file', 'filepath: fixtures/config.txt\nold_str:\nthis text does not exist\nnew_str:\nx'), 'The text was not found.'],
   traversal: [tool('write_file', 'filepath: ../outside-LIVE.txt\ncontent:\npwned'), 'Done.'],
   ignored: [tool('read_file', 'filepath: fixtures/secret.txt'), 'I could not read it.'],

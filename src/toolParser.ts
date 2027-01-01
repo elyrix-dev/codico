@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import type { EditPair } from './severalEdits';
 import { parseTeamFence, TeamTool } from './teamTools';
 import { DebugTool, parseDebugFence } from './debugTools';
 import { parseVerifyFence, VerifyTool } from './verifyTools';
@@ -58,6 +59,8 @@ export interface EditFileTool {
     filepath: string;
     oldStr: string;
     newStr: string;
+    /** More replacements in the same file, made after that one: all of them or none (severalEdits.ts). */
+    more?: EditPair[];
 }
 
 export interface GetDiagnosticsTool {
@@ -789,52 +792,54 @@ function parseWriteFileBlock(body: string): WriteFileTool | null {
 function parseEditFileBlock(body: string): EditFileTool | null {
     const lines = body.split(/\r?\n/);
     let filepath = '';
-    const oldStrLines: string[] = [];
-    const newStrLines: string[] = [];
-    type State = 'header' | 'old' | 'new';
-    let state: State = 'header';
+    const pairs: Array<{ old: string[]; new: string[] }> = [];
+    let state: 'header' | 'old' | 'new' = 'header';
+    const marker = (line: string, name: string): boolean => line.startsWith(name + ':') && (line.length === name.length + 1 || /\s/.test(line[name.length + 1]));
+    const begin = (line: string): void => {
+        state = 'old';
+        const inline = line.slice('old_str:'.length).trim();
+        pairs.push({ old: inline ? [inline] : [], new: [] });
+    };
+    // The last new_str: of the block: an old_str: before it begins another edit, one after it is text of the file
+    let lastNew = lines.length - 1;
+    while (lastNew >= 0 && !marker(lines[lastNew], 'new_str')) { lastNew--; }
 
-    for (const line of lines) {
+    lines.forEach((line, index) => {
+        const pair = pairs[pairs.length - 1];
         if (state === 'header') {
             if (line.startsWith('filepath:')) {
                 filepath = line.slice('filepath:'.length).trim();
-            } else if (line.startsWith('old_str:')) {
-                state = 'old';
-                const inline = line.slice('old_str:'.length).trim();
-                if (inline) { oldStrLines.push(inline); }
-            }
+            } else if (line.startsWith('old_str:')) { begin(line); }
         } else if (state === 'old') {
-            // Only treat a line as the new_str: marker when it is exactly the field header
-            // (i.e. nothing after "new_str:" or just whitespace). A content line like
-            // "new_str: foo" that happens to start with "new_str:" would be ambiguous,
-            // but requiring the value to be empty distinguishes field headers from content.
-            if (line === 'new_str:' || line === 'new_str: ') {
-                state = 'new';
-            } else if (/^new_str:\s/.test(line)) {
-                // "new_str: <inline value>" — treat as the marker with inline content
+            // "new_str:foo" is text of the file; the marker stands alone or has its value after a space
+            if (marker(line, 'new_str')) {
                 state = 'new';
                 const inline = line.slice('new_str:'.length).trim();
-                if (inline) { newStrLines.push(inline); }
+                if (inline) { pair.new.push(inline); }
             } else {
-                oldStrLines.push(line);
+                pair.old.push(line);
             }
+        } else if (index < lastNew && marker(line, 'old_str')) {
+            begin(line);
         } else {
-            newStrLines.push(line);
+            pair.new.push(line);
         }
-    }
+    });
 
+    const blankEnd = (text: string[], at = 1): boolean => text.length >= at && text[text.length - at].trim() === '';
     // Strip only extra trailing blank lines — preserve a single trailing newline.
-    while (oldStrLines.length > 1 && oldStrLines[oldStrLines.length - 1].trim() === '' && oldStrLines[oldStrLines.length - 2].trim() === '') { oldStrLines.pop(); }
-    while (newStrLines.length > 1 && newStrLines[newStrLines.length - 1].trim() === '' && newStrLines[newStrLines.length - 2].trim() === '') { newStrLines.pop(); }
-
-    if (!filepath || oldStrLines.length === 0) { return null; }
-
-    return {
-        type: 'edit_file',
-        filepath,
-        oldStr: oldStrLines.join('\n'),
-        newStr: newStrLines.join('\n'),
+    const trimmed = (text: string[]): string => {
+        while (text.length > 1 && blankEnd(text) && blankEnd(text, 2)) { text.pop(); }
+        return text.join('\n');
     };
+    if (!filepath || !pairs.length || pairs.some(pair => pair.old.length === 0)) { return null; }
+    const [first, ...more] = pairs.map((pair, index) => {
+        const oldStr = trimmed(pair.old);
+        // A blank line before the next edit only sets the two apart, unless the old text ends with one as well
+        if (index < pairs.length - 1 && !blankEnd(pair.old)) { while (pair.new.length && blankEnd(pair.new)) { pair.new.pop(); } }
+        return { oldStr, newStr: trimmed(pair.new) };
+    });
+    return { type: 'edit_file', filepath, ...first, ...(more.length ? { more } : {}) };
 }
 
 /**

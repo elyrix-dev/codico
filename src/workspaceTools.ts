@@ -14,7 +14,8 @@ import { editResultSnippet } from './fileReadWindow';
 import { buildLocalInvariantAudit } from './localInvariantAudit';
 import { CRITERIA_NOW } from './verifyTools';
 import { changesBetween, COMMAND_CHANGED_FILES, treeState, withoutOutputFiles } from './commandChanges';
-import { applyEditMatch, editFailureContext, resolveEditMatch, withoutCopiedLineNumbers } from './editMatcher';
+import { prepareEdit } from './severalEdits';
+import { applyEditMatch, resolveEditMatch } from './editMatcher';
 import { filterAllowedWorkspaceUris, resolveWorkspaceToolPath } from './workspaceSecurity';
 import { isDocumentationFile, isTestFile, looksLikeIntendedRegex } from './agentEfficiency';
 import { computeLineDiff } from './lineDiff';
@@ -341,19 +342,14 @@ export class WorkspaceTools {
             let hasCRLF = rawContent.includes('\r\n');
             let content = hasCRLF ? rawContent.replace(/\r\n/g, '\n') : rawContent;
 
-            // Line numbers copied along from a numbered read are not part of the file
-            const bare = withoutCopiedLineNumbers(content, tool.oldStr, tool.newStr);
-            tool = { ...tool, oldStr: bare.oldText, newStr: bare.newText };
-            const resolved = resolveEditMatch(content, tool.oldStr);
-            if (!resolved.match) {
-                const err = resolved.error === 'ambiguous'
-                    ? `old_str matches ${resolved.candidates}+ locations after safe normalization — provide more context`
-                    : 'old_str not found, including safe whitespace-tolerant matching';
-                this._host.post({ type: 'toolResult', id: msgId, tool: 'edit_file', label: tool.filepath, success: false, error: err });
-                const fresh = editFailureContext(content, tool.oldStr);
-                return `[edit_file: ${tool.filepath}] ERROR: ${err}${fresh ? `\nCurrent source near the closest requested anchor:\n\`\`\`\n${fresh}\n\`\`\`` : ''}`;
+            // Where it goes in the file; several edits are shown, approved and written as the one they come to
+            const prepared = prepareEdit(content, tool);
+            if ('problem' in prepared) {
+                this._host.post({ type: 'toolResult', id: msgId, tool: 'edit_file', label: tool.filepath, success: false, error: prepared.problem });
+                return `[edit_file: ${tool.filepath}] ERROR: ${prepared.problem}${prepared.source}`;
             }
-            let editMatch = resolved.match;
+            tool = { type: 'edit_file', filepath: tool.filepath, ...prepared.edit };
+            let editMatch = prepared.match;
 
             const applyEdit = (replacement: string): string => {
                 const replaced = applyEditMatch(content, editMatch, replacement, tool.oldStr);
@@ -417,7 +413,9 @@ export class WorkspaceTools {
             const linesBefore = newContentLF.slice(0, editMatch.start).split('\n').length - 1;
             // Enough around the edit for the next nearby edit without reading the file again
             const snippet = editResultSnippet(newContentLF.split('\n'), linesBefore, effectiveNewStr.split('\n').length);
-            const invariantAudit = buildLocalInvariantAudit(newContentLF, effectiveNewStr, tool.filepath, content);
+            const invariantAudit = buildLocalInvariantAudit(newContentLF, prepared.written ?? effectiveNewStr, tool.filepath, content);
+            const places = prepared.places?.(newContentLF);
+            if (places) { return `[edit_file: ${tool.filepath}] Edit applied successfully ${places}${invariantAudit}${this._criteriaNote(tool.filepath)}`; }
             const matchNote = editMatch.mode === 'exact' ? '' : ` (${editMatch.mode} unique match)`;
             return `[edit_file: ${tool.filepath}] Edit applied successfully${matchNote}.\nResult (lines ${snippet.from}–${snippet.to}, numbered like read_file):\n\`\`\`\n${snippet.text}\n\`\`\`${invariantAudit}${this._criteriaNote(tool.filepath)}`;
         } catch (err: unknown) {

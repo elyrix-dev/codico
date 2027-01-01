@@ -11,6 +11,8 @@ import { TEAM_ACTIONS, TEAM_TOOL_DESCRIPTION, teamToolFromArgs } from './teamToo
 import { DEBUG_ACTIONS, DEBUG_DESCRIPTION, debugToolFromArgs } from './debugTools';
 import { ACCEPTANCE_DESCRIPTION, APP_TOOL_DESCRIPTION, BROWSER_EXPECT_DESCRIPTION, verifyToolFromArgs } from './verifyTools';
 
+import type { EditPair } from './severalEdits';
+
 export type JsonSchema = Record<string, unknown>;
 
 export interface NativeToolDefinition {
@@ -73,15 +75,25 @@ const ALL_TOOLS: NativeToolDefinition[] = [
     },
     {
         name: 'edit_file',
-        description: 'Replace one uniquely identifiable string occurrence. Exact matching is preferred; a unique whitespace-only variation is accepted safely.',
+        description: 'Replace one uniquely identifiable string occurrence, or several in one call with edits. Exact matching is preferred; a unique whitespace-only variation is accepted safely.',
         inputSchema: {
             type: 'object',
             properties: {
                 filepath: { type: 'string' },
                 old_str: { type: 'string', description: 'Exact existing text to replace.' },
                 new_str: { type: 'string', description: 'Replacement text.' },
+                edits: {
+                    type: 'array',
+                    description: 'Several changes to this file, instead of old_str and new_str: made in order, each in the text the ones before it left, all of them or none.',
+                    items: {
+                        type: 'object',
+                        properties: { old_str: { type: 'string' }, new_str: { type: 'string' } },
+                        required: ['old_str', 'new_str'],
+                        additionalProperties: false,
+                    },
+                },
             },
-            required: ['filepath', 'old_str', 'new_str'],
+            required: ['filepath'],
             additionalProperties: false,
         },
     },
@@ -625,6 +637,19 @@ function stringArg(args: Record<string, unknown>, key: string, allowEmpty = fals
     return value;
 }
 
+/** The edits of edit_file, a list or its JSON; undefined when one of them is not an edit: then none is made. */
+function editPairs(value: unknown): EditPair[] | undefined {
+    let list = value ?? [];
+    if (typeof list === 'string') { try { list = list.trim() ? JSON.parse(list) : []; } catch { return undefined; } }
+    if (!Array.isArray(list)) { return undefined; }
+    const pairs = list.map(item => {
+        const one = (item ?? {}) as Record<string, unknown>;
+        const oldStr = one.old_str ?? one.old_string, newStr = one.new_str ?? one.new_string;
+        return typeof oldStr === 'string' && typeof newStr === 'string' ? { oldStr, newStr } : undefined;
+    });
+    return pairs.every((pair): pair is EditPair => !!pair) ? pairs : undefined;
+}
+
 /** The answer to a dialog a browser step opens (the CLI): text for a prompt, true to accept, false to dismiss. */
 function dialogArg(args: Record<string, unknown>): { dialog?: string | boolean } {
     return typeof args.dialog === 'boolean' || typeof args.dialog === 'string' ? { dialog: args.dialog } : {};
@@ -655,9 +680,10 @@ export function nativeToolCallToToolCall(call: NativeToolCall): ToolCall | null 
             const filepath = stringArg(args, 'filepath');
             const oldStr = stringArg(args, 'old_str', true);
             const newStr = stringArg(args, 'new_str', true);
-            return filepath !== undefined && oldStr !== undefined && newStr !== undefined
-                ? { type: 'edit_file', filepath, oldStr, newStr }
-                : null;
+            const given = editPairs(args.edits);
+            if (filepath === undefined || !given) { return null; }
+            const [first, ...more] = [...(oldStr !== undefined && newStr !== undefined ? [{ oldStr, newStr }] : []), ...given];
+            return first ? { type: 'edit_file', filepath, ...first, ...(more.length ? { more } : {}) } : null;
         }
         case 'run_terminal': {
             const command = stringArg(args, 'command');

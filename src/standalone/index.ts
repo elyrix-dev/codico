@@ -4,6 +4,7 @@ export { NodeWorkspace } from './nodeWorkspace';
 export { TurnChecks } from './turnChecks';
 export { classifyCheck } from '../patchPassport';
 export { AppRunner } from '../appRunner';
+export { makeEdits, asOneEdit, editedLines, matchedPlace } from '../severalEdits';
 export { BackgroundCommands } from './backgroundCommands';
 export { SessionStore } from './sessions';
 export { ProjectContext } from './projectContext';
