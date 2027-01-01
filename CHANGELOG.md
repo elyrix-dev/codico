@@ -6,6 +6,8 @@ All notable changes to Codico will be documented in this file.
 
 ### Added
 
+- **Standalone CLI: desktop control asks before a step that looks as if it sends, pays, deletes or confirms something**, in Auto mode and after "allow all" too. A click is told by the control's name, in seven languages, and a key by what has the focus (Ctrl+Enter, Enter outside a search field, Delete outside a text field). The card says why, and shows the fields filled in, such as the recipient and the subject.
+- **Standalone CLI: Ctrl+Alt+Esc stops desktop control from any window, on Windows.** Codico works in other windows, where Esc does not reach it. A line says so at the first step of a request.
 - **Standalone CLI: your own slash commands, as files.** A Markdown file in `.codico/commands/` is a command: `/review` sends the text of `review.md`, and `git/commit.md` is `/git:commit`. Commands for every project go in `~/.codico/commands/`, and Claude Code's `.claude/commands/` folders are read too. In the text, `$ARGUMENTS`, `$1`, `$2`… take what you type after the name. `` !`git status` `` runs before the request and its output takes its place; it shows, and asks first when your mode would. `@file` attaches the file. The header can set what the `/` menu shows, a model for that request, and the only tools the request may use (`allowed-tools`, with Claude Code's names and `Bash(git add:*)`). Only you run them: the model is not told they exist.
 - **Standalone CLI: desktop control presses keys.** `desktop key` presses a key or a combination in a window (Enter, Escape, Tab, Ctrl+Enter…), on one of its elements when one is named. The window is brought to the front first; if it cannot be, nothing is pressed, so keys never go to another window.
 

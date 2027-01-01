@@ -1525,7 +1525,20 @@ system's accessibility interface, which is how screen readers see them:
 
 It works by what the controls are and what they are called, not by pixels, so it also works with models that read only
 text, and under Wayland. Each step is asked first, because what a window shows goes to the model; `a` allows desktop
-actions for the session. In Auto mode, the other steps run without asking.
+actions for the session. In Auto mode, they run without asking.
+
+**Steps that are always asked.** A step that looks as if it sends, pays, deletes or confirms something asks every time, in
+Auto mode and after `a` too. The card says why, and shows what is filled in around it (the recipient, the subject).
+- A click is told by the control's name: Send, Envoyer, Löschen, Comprar, OK… in English, French, German, Spanish,
+  Italian, Portuguese and Dutch. A button without a name asks too.
+- A key is told by what has the focus. Moving, selecting, copying and typing in a field do not ask. Enter does, except in a
+  search or address field; so do Ctrl+Enter, Delete outside a field, and shortcuts Codico does not know.
+
+This is a safety net, not a guarantee: a control can have a misleading name, or one in another language.
+
+**Stopping it.** On Windows, **Ctrl+Alt+Esc** stops the request from any window. Every Codico using the desktop stops. A
+line says so at the first step. The keys are not seen while a window running as administrator is in front, unless Codico
+runs as administrator too. On macOS and Linux, press Esc in Codico's terminal.
 
 Starting a program (`desktop open`) asks every time, in Auto mode too, because it runs as you, outside the sandbox, until
 Codico ends. A browser opening a web address asks too: text in a window could ask for an address that carries away what was
