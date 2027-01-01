@@ -343,6 +343,11 @@ changed files are reverted. Requests that changed no file are passed over. `/und
 and `/redo` takes the last undo back. Codico is told what was undone, so it does not rely on changes that are gone.
 Checkpoints older than a week are removed.
 
+A folder that is not a project has no checkpoints: your home folder, and a folder with more than 50,000 new files or
+1 GB to copy at once (downloads, videos, a disk image). Codico does not copy it. It says so once, at the first request,
+and names what holds the most. List that in a `.gitignore`, and the folder has checkpoints the next time Codico starts
+there. The checkpoint store is never copied into itself.
+
 **`/rewind`** (or Esc twice in the empty box) lists the requests of the conversation, newest first (type to filter),
 and goes back to before the one you choose:
 
@@ -735,6 +740,11 @@ A terminal opened as administrator starts in `C:\Windows\System32`, and some sta
 starts in a folder of the system, the chat first asks where to work: a folder it worked in before, another one, or
 there, in Ask mode, where it changes nothing. A one-shot `codico agent` allowed to change files refuses to start in such
 a folder unless `--cwd` names it, and `/cd` does not move there.
+
+Most terminals open in your home folder, and the chat asks there too. You can stay in the home folder, but it has no
+checkpoints, so `/undo` cannot put files back (see Undo, rewind and diffs). When the task is about a project, Codico
+moves there with `/cd`. It does not ask when it continues a conversation (`--continue`, `--resume`), or when the home
+folder is a git repository.
 
 ### Pull requests and GitHub
 

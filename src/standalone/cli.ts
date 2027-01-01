@@ -17,7 +17,7 @@ import { readableTurns } from './commands/history';
 import type { ChatMessage } from '../openRouterClient';
 import { getNativeToolDefinitions } from '../nativeTools';
 import { RequestMark, SavedSession, SessionStore, carryConversation, recentFolders, restoredMarks } from './sessions';
-import { isSystemFolder, namedFolder, sameFolder, typedFolder } from './folders';
+import { isHomeFolder, isSystemFolder, namedFolder, sameFolder, typedFolder } from './folders';
 import { TaskBoard, boardFile, copyBoard } from './taskBoard';
 import { TeamStore } from './teamStore';
 import { PIPELINE_HELP, Pipeline, PipelineResult, describePipeline, listPipelines, loadPipeline, parseInputPairs, pipelineInputs, pipelineSummary, runPipeline } from './pipelines';
@@ -797,18 +797,29 @@ async function askLine(question:string):Promise<string|undefined>{
     finally{line.close();}
 }
 
+/** What `work` comes to, or undefined as soon as `signal` stops the request: the work goes on, no one waits for it. */
+function untilStopped<T>(work:Promise<T>,signal:AbortSignal):Promise<T|undefined>{
+    return new Promise((resolve,reject)=>{
+        const stop=()=>resolve(undefined);
+        if(signal.aborted){stop();}else{signal.addEventListener('abort',stop,{once:true});}
+        work.then(value=>{signal.removeEventListener('abort',stop);resolve(value);},error=>{signal.removeEventListener('abort',stop);reject(error);});
+    });
+}
+
 /**
  * Where Codico should work, asked when it started in a folder of the system (as a terminal opened as administrator
- * does, in C:\Windows\System32): a folder it worked in before, another one, or here. Undefined: it stays here.
+ * does, in C:\Windows\System32) or in the home folder (where a terminal opens): a folder it worked in before, another
+ * one, or here. Undefined: it stays here.
  */
-async function chooseStartFolder(current:string,p:Paint):Promise<string|undefined>{
-    const recent=recentFolders(8).filter(entry=>!isSystemFolder(nativeFolder(entry.folder)));
+async function chooseStartFolder(current:string,p:Paint,kind:'system'|'home'):Promise<string|undefined>{
+    const recent=recentFolders(8).filter(entry=>!isSystemFolder(nativeFolder(entry.folder))&&!isHomeFolder(entry.folder));
+    const what=kind==='system'?'a folder of the system':sameFolder(current,os.homedir())?'your home folder':'a folder that holds your home folder';
     for(;;){
         const chosen=await choose<string>({
-            title:`Codico started in ${current}, a folder of the system, not a project. Where should it work?`,
+            title:`Codico started in ${current}, ${what}, not a project. Where should it work?`,
             choices:[...recent.map(entry=>({value:entry.folder,label:tildify(entry.folder),hint:`last used ${timeAgo(entry.at)}`})),
                 {value:'\0other',label:'Another folder…',hint:'type its path'},
-                {value:'\0here',label:'Stay here',hint:'Ask mode: Codico reads, and changes nothing'}],
+                {value:'\0here',label:'Stay here',hint:kind==='system'?'Ask mode: Codico reads, and changes nothing':'no checkpoints here: /undo cannot put files back'}],
             maxVisible:12,
             footer:'↑↓ to move · enter to choose · /cd <folder> moves Codico later',
         },p);
@@ -818,7 +829,7 @@ async function chooseStartFolder(current:string,p:Paint):Promise<string|undefine
         if(!typed){continue;}
         const found=typedFolder(typed,os.homedir());
         if('error' in found){stdout.write(p.yellow(`  ${found.error}`)+'\n');continue;}
-        if(isSystemFolder(nativeFolder(found.folder))){stdout.write(p.yellow(`  ${found.folder} is a folder of the system too.`)+'\n');continue;}
+        if(isSystemFolder(nativeFolder(found.folder))){stdout.write(p.yellow(`  ${found.folder} is a folder of the system${kind==='system'?' too':''}.`)+'\n');continue;}
         return found.folder;
     }
 }
@@ -975,13 +986,18 @@ export async function main(argv:string[]):Promise<number> {
                 return 64;
             }
         }else{
-            const chosen=stdin.isTTY&&stdout.isTTY?await chooseStartFolder(opts.cwd,p):undefined;
+            const chosen=stdin.isTTY&&stdout.isTTY?await chooseStartFolder(opts.cwd,p,'system'):undefined;
             if(chosen){opts.cwd=chosen;}
             else{
                 opts.permissions='read';opts.auto=false;opts.plan=false;opts.permissionsExplicit=true;
                 stdout.write(p.gray(`  Codico reads ${opts.cwd} and changes nothing there. /cd <folder> moves it to your project.`)+'\n');
             }
         }
+    }else if(!opts.cwdExplicit&&opts.mode==='chat'&&!opts.setup&&!opts.resume&&stdin.isTTY&&stdout.isTTY&&isHomeFolder(opts.cwd)){
+        // Started in the home folder, where a terminal opens: the chat asks where to work. It may stay, with no checkpoints
+        // (the home folder is far too big to copy before each request). A conversation continued here is worked on here.
+        const chosen=await chooseStartFolder(opts.cwd,p,'home');
+        if(chosen){opts.cwd=chosen;}
     }
 
     // A background job runs this same command line, detached, and this process returns at once.
@@ -1964,6 +1980,8 @@ export async function main(argv:string[]):Promise<number> {
         let pendingTyped:string|undefined;
         /** The checkpoint before the first request of the conversation that could change files: /diff compares with it. */
         let sessionSnapshot:string|undefined;
+        /** That this folder has no checkpoints is said once, at the first request that would have had one. */
+        let noCheckpointsSaid=false;
         /** What changed in the files since the session's first checkpoint, for the status line. */
         let sessionStats:{files:number;added:number;removed:number;list:{path:string;added:number;removed:number}[]}|undefined;
         const run=async(prompt:string):Promise<boolean>=>{
@@ -2000,10 +2018,17 @@ export async function main(argv:string[]):Promise<number> {
                 let task=prompt;
                 let images:string[]=[];
                 if(interactive&&opts.permissions!=='read'){
-                    // A checkpoint before a request that may change files: /undo and /rewind put them back.
+                    // A checkpoint before a request that may change files: /undo and /rewind put them back. Esc does not wait for it.
                     renderer.spinner.setLabel('Saving a checkpoint');
-                    mark.snapshot=await checkpoints.snapshot(label);
+                    mark.snapshot=await untilStopped(checkpoints.snapshot(label),controller.signal);
+                    if(controller.signal.aborted){throw new Error('Agent stopped');}
                     if(mark.snapshot){sessionSnapshot??=mark.snapshot;}
+                    else if(checkpoints.off&&!noCheckpointsSaid){
+                        noCheckpointsSaid=true;
+                        renderer.spinner.stop();
+                        warn(pe.yellow(`  No checkpoints here: ${checkpoints.off.reason}. /undo and /rewind cannot put files back. ${checkpoints.off.hint}`));
+                        renderer.spinner.start('Thinking');
+                    }
                     renderer.spinner.setLabel('Thinking');
                 }
                 if(interactive){
@@ -4182,10 +4207,14 @@ export async function main(argv:string[]):Promise<number> {
                     renderer.spinner.start('Redoing');
                     result=await checkpoints.redo().finally(()=>renderer.spinner.stop());
                 }else{
-                    if(!checkpoints.list.length){say(p.gray('  No checkpoint yet: one is saved before each request that may change files (Agent and Auto modes).'));continue;}
+                    if(!checkpoints.list.length){
+                        say(p.gray(checkpoints.off?`  No checkpoints here: ${checkpoints.off.reason}. ${checkpoints.off.hint}`
+                            :'  No checkpoint yet: one is saved before each request that may change files (Agent and Auto modes).'));
+                        continue;
+                    }
                     renderer.spinner.start('Comparing with the checkpoint');
                     const latest=await checkpoints.latestDifference().finally(()=>renderer.spinner.stop());
-                    if(!latest){warn(pe.red(CHECKPOINT_GONE));continue;}
+                    if(!latest){warn(pe.red(checkpoints.off?`  The files cannot be compared with the checkpoint: ${checkpoints.off.reason}.`:CHECKPOINT_GONE));continue;}
                     const {index,changes}=latest;
                     const target=checkpoints.list[index];
                     if(!changes.length){say(p.gray(`  No file has changed since before "${target.label}".`));continue;}
@@ -4227,10 +4256,11 @@ export async function main(argv:string[]):Promise<number> {
                 const choices:{value:'both'|'conversation'|'files'|'cancel';label:string;hint?:string}[]=[];
                 const filesHint=`put back ${fileCount} file${fileCount===1?'':'s'}`;
                 if(canConversation&&fileCount){choices.push({value:'both',label:'Files and conversation',hint:`${filesHint}, forget the messages from there on`});}
-                if(canConversation){choices.push({value:'conversation',label:'Conversation only',hint:fileCount?'the files stay as they are now':'no file has changed since'});}
+                if(canConversation){choices.push({value:'conversation',label:'Conversation only',hint:fileCount?'the files stay as they are now':!fileMark&&checkpoints.off?'the files stay as they are: no checkpoints here':'no file has changed since'});}
                 if(fileCount){choices.push({value:'files',label:'Files only',hint:`${filesHint}, the conversation stays`});}
                 if(!choices.length){
-                    say(p.gray(fileMark&&!changes?CHECKPOINT_GONE:'  No file has changed since then, and the conversation was summarised since (/compact), so it has nothing to go back to.'));
+                    say(p.gray(fileMark&&!changes?CHECKPOINT_GONE:!fileMark&&checkpoints.off?`  No checkpoints here (${checkpoints.off.reason}), and the conversation was summarised since (/compact), so it has nothing to go back to.`
+                        :'  No file has changed since then, and the conversation was summarised since (/compact), so it has nothing to go back to.'));
                     continue;
                 }
                 choices.push({value:'cancel',label:'Cancel'});
@@ -4315,8 +4345,10 @@ export async function main(argv:string[]):Promise<number> {
                 const lastMark=[...marks].reverse().find(m=>m.snapshot);
                 const base=which==='last'?lastMark?.snapshot:sessionSnapshot;
                 if(!base){
-                    say(p.gray(`  Codico has not changed files in this conversation${opts.permissions==='read'?' (it does not in Ask and Plan modes)':''}. `)
-                        +p.accent('/diff git')+p.gray(' shows all uncommitted changes.'));
+                    say(checkpoints.off&&opts.permissions!=='read'
+                        ?p.gray(`  No checkpoints here: ${checkpoints.off.reason}. What Codico changed cannot be shown.`)
+                        :p.gray(`  Codico has not changed files in this conversation${opts.permissions==='read'?' (it does not in Ask and Plan modes)':''}. `)
+                            +p.accent('/diff git')+p.gray(' shows all uncommitted changes.'));
                     continue;
                 }
                 renderer.spinner.start('Comparing');

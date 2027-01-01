@@ -290,3 +290,91 @@ test('the model runs the chat\'s commands when asked, /mode and /model too, and 
   await session.until(/Going on with the new setting\./, 'the task going on with the other model');
   assert.equal(requests.at(-1).model, 'other-model');
 });
+
+const hasGit = cp.spawnSync('git', ['--version']).status === 0;
+const write = (folder, files) => { for (const [name, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(folder, name)), { recursive: true }); fs.writeFileSync(path.join(folder, name), text); } };
+
+test('the home folder, or one that holds it, is no project, unless it is a git repository', t => {
+  const home = tempDir(t, 'codico-folders-home-');
+  const other = tempDir(t, 'codico-folders-other-');
+  fs.mkdirSync(path.join(home, 'project'));
+  assert.equal(m.isHomeFolder(home, home), true);
+  assert.equal(m.isHomeFolder(path.dirname(home), home), true, 'it holds the home folder');
+  assert.equal(m.isHomeFolder(path.join(home, 'project'), home), false);
+  assert.equal(m.isHomeFolder(other, home), false);
+  fs.mkdirSync(path.join(home, '.git'));
+  assert.equal(m.isHomeFolder(home, home), false, 'a home folder kept in git is a project (a container\'s, dotfiles)');
+});
+
+test('why a folder has no checkpoints: too many files, too many bytes, too slow; a git that failed may work next time', () => {
+  assert.equal(m.checkpointsOff({ failed: 'big', files: 64333, most: ['AppData/', '.vscode/', 'Downloads/'] }).reason,
+    'this folder has 64,333 files to copy, more than the 50,000 a checkpoint takes (the most in AppData/, .vscode/, Downloads/)');
+  assert.equal(m.checkpointsOff({ failed: 'big', files: 2000, bytes: 16.4 * 1024 ** 3, most: ['AppData/'] }).reason,
+    'this folder has 16.4 GB of files to copy, more than the 1 GB a checkpoint takes (the most in AppData/)');
+  assert.equal(m.checkpointsOff({ failed: 'big', most: [] }).reason, 'this folder has more files to copy than the 50,000 a checkpoint takes');
+  assert.deepEqual(m.checkpointsOff({ failed: 'slow' }), { reason: 'copying this folder took git more than 2 minutes', hint: 'List what is not the project\'s in a .gitignore, and they work the next time Codico starts here.' });
+  assert.equal(m.checkpointsOff({ failed: 'git' }), undefined);
+});
+
+test('a folder with more to copy than a checkpoint takes has none, and is not tried again; an agent\'s copy of it says why', { skip: !hasGit && 'git is not installed' }, async t => {
+  const project = tempDir(t, 'codico-folders-big-');
+  const store = tempDir(t, 'codico-folders-store-');
+  write(project, { 'a.txt': 'a', 'src/c.js': 'c', 'src/d.js': 'd' });
+  const checkpoints = new m.Checkpoints(project, store, { files: 2, bytes: 1e9 });
+  assert.equal(checkpoints.off, undefined, 'not known before it is tried');
+  assert.equal(await checkpoints.snapshot('first'), undefined);
+  assert.equal(checkpoints.off.reason, 'this folder has 3 files to copy, more than the 2 a checkpoint takes (the most in src/, a.txt)');
+  fs.rmSync(path.join(project, 'src'), { recursive: true });
+  assert.equal(await checkpoints.snapshot('second'), undefined, 'not tried again, though it would fit now');
+  assert.equal(await checkpoints.now(), undefined);
+  assert.deepEqual(await m.ProjectCopy.create(checkpoints, path.join(store, 'copy')), { error: `a copy of the project could not be made: ${checkpoints.off.reason}` });
+  assert.equal(fs.existsSync(checkpoints.store), false, 'nothing was copied');
+
+  const fits = new m.Checkpoints(project, store, { files: 2, bytes: 1e9 });
+  assert.ok(await fits.snapshot('small'), 'the next time Codico starts here, it is tried again');
+  assert.equal(fits.off, undefined);
+});
+
+test('in the home folder: no checkpoints, nothing tried, and the store an older Codico left there with none is removed', { skip: (!hasGit || fs.existsSync(path.join(os.homedir(), '.git'))) && 'git is not installed, or the home folder is a git repository' }, async t => {
+  const store = tempDir(t, 'codico-folders-store-');
+  const inHome = new m.Checkpoints(os.homedir(), store);
+  assert.deepEqual(inHome.off, { reason: 'this is your home folder, not a project', hint: '/cd <folder> moves Codico to a project, where they work.' });
+  assert.equal(await inHome.snapshot('first'), undefined);
+  assert.equal(fs.existsSync(inHome.store), false, 'nothing was recorded');
+  assert.deepEqual(await inHome.undo(), { error: 'There is no checkpoint to go back to yet.' });
+  // What was left of copies that never finished
+  cp.execFileSync('git', ['init', '-q', '--bare', inHome.store]);
+  fs.writeFileSync(path.join(inHome.store, 'objects', 'leftover'), 'x'.repeat(1000));
+  await inHome.prune();
+  assert.equal(fs.existsSync(inHome.store), false);
+  assert.equal(new m.Checkpoints(path.dirname(os.homedir()), store).off.reason, 'this folder holds your home folder');
+});
+
+test('the chat started in the home folder asks where to work; staying there, it has no checkpoints and says so once, and a conversation continued there is not asked about', async t => {
+  const { url, requests } = await fakeModel(t, ({ said }) => ({ text: `The answer to ${said}.` }));
+  const home = tempDir(t, 'codico-folders-home-');
+  const session = start(t, { url, cwd: home, home, columns: 200, rows: 40 });
+  await session.until(/Codico started in .*, your home folder, not a project\. Where should it work\?/, 'the question');
+  await session.shows(/Another folder…[\s\S]*Stay here +no checkpoints here: \/undo cannot put files back/, 'the choices');
+  await session.send(KEYS.down);
+  await session.send(KEYS.enter);
+  await session.until(READY, 'the chat');
+  await session.type('first', KEYS.enter);
+  await session.until(/No checkpoints here: this is your home folder, not a project\. \/undo and \/rewind cannot put files back\. \/cd <folder> moves Codico to a project, where they work\./, 'why');
+  await session.until(/The answer to first\./, 'the answer');
+  await session.type('second', KEYS.enter);
+  await session.until(/The answer to second\./, 'the next answer');
+  assert.equal(session.text().match(/No checkpoints here: this is your home folder/g).length, 1, 'said once');
+  await session.type('/undo', KEYS.enter);
+  await session.until(/No checkpoints here: this is your home folder, not a project\. \/cd <folder> moves Codico to a project, where they work\./, 'what /undo says');
+  assert.match(systemPrompt(requests.at(-1)), /The workspace is the user's home folder .*no checkpoints here.*move to its folder with chat_command \/cd <folder>/);
+  assert.equal(fs.existsSync(new m.Checkpoints(home, path.join(home, '.codico', 'checkpoints')).store), false, 'nothing was copied');
+  await session.type('/exit', KEYS.enter);
+  assert.equal(await session.exited, 0);
+
+  const again = start(t, { url, cwd: home, home, columns: 200, rows: 40, args: ['--model', 'ollama/test-model', '--ollama-url', url, '--allow-edits', '--allow-commands', '--continue'] });
+  await again.until(READY, 'the chat');
+  assert.doesNotMatch(again.text(), /Where should it work\?/);
+  await again.type('third', KEYS.enter);
+  await again.until(/The answer to third\./, 'the answer there');
+});

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { ChangedFile, changesBetween, deleteSnapshots, keepSnapshot, pruneSnapshots, restoreSnapshot, snapshotExists, takeSnapshot } from './checkpointGit';
+import { ChangedFile, changesBetween, deleteSnapshots, keepSnapshot, pruneSnapshots, recordSnapshot, restoreSnapshot, snapshotExists, takeSnapshot } from './checkpointGit';
 
 /** A checkpoint: for each workspace folder, the snapshot of it taken when a message was sent. */
 export type Checkpoint = Record<string, string>;
@@ -31,6 +31,8 @@ export class CheckpointService {
     constructor(private readonly _storageRoot: string, private readonly _folders: () => string[], private readonly _enabled: () => boolean = () => true, private readonly _retentionDays: () => number = () => 0) {}
     /** Folders whose old checkpoints were already dropped in this session. */
     private readonly _pruned = new Set<string>();
+    /** Folders with more to copy than a snapshot takes, or too slow to copy: not tried again in this session. */
+    private readonly _skipped = new Set<string>();
 
     private _next<T>(work: () => Promise<T>): Promise<T> {
         const result = this._queue.then(work, work);
@@ -44,10 +46,11 @@ export class CheckpointService {
             if (!this._enabled()) { return undefined; }
             const checkpoint: Checkpoint = {};
             for (const folder of this._folders()) {
+                if (this._skipped.has(folder)) { continue; }
                 // Once per session: what is past its keep-until date goes before more is added
                 if (!this._pruned.has(folder)) { this._pruned.add(folder); await pruneSnapshots(this._storageRoot, folder, this._retentionDays()); }
-                const snapshot = await takeSnapshot(this._storageRoot, folder, label);
-                if (snapshot) { checkpoint[folder] = snapshot; }
+                const taken = await recordSnapshot(this._storageRoot, folder, label);
+                if ('id' in taken) { checkpoint[folder] = taken.id; } else if (taken.failed !== 'git') { this._skipped.add(folder); }
             }
             return Object.keys(checkpoint).length > 0 ? checkpoint : undefined;
         });

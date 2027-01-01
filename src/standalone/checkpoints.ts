@@ -3,13 +3,15 @@
  * repository of Codico's own under ~/.codico/checkpoints (the project's .git is never read or written).
  * /undo puts the files back as they were before the last request (again: the one before), /redo takes
  * the undo back, /rewind goes back to before any request. Snapshots older than a week are dropped.
+ * A folder that is no project has none: the home folder, and one with more to copy than a snapshot takes at once.
  */
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-    ChangedFile, FileStat, changesBetween, diffBetween, fileInSnapshot, keepSnapshot, pruneSnapshots, restoreSnapshot,
-    shadowDir, statsBetween, takeSnapshot,
+    ChangedFile, FileStat, Snapshot, SnapshotLimits, SNAPSHOT_LIMITS, changesBetween, diffBetween, dropEmptyStore, fileInSnapshot, keepSnapshot,
+    pruneSnapshots, recordSnapshot, restoreSnapshot, shadowDir, statsBetween,
 } from '../checkpointGit';
+import { isHomeFolder, sameFolder } from './folders';
 
 export interface Checkpoint { id: string; label: string; at: number }
 
@@ -18,14 +20,43 @@ export type UndoResult = { restored: ChangedFile[]; label: string } | { error: s
 /** What changed since a checkpoint: the files, and the lines added and removed in all of them. */
 export interface ChangeStats { files: FileStat[]; added: number; removed: number }
 
+/** Why a folder has no checkpoints, and what gives it some: said once in the chat, and to an agent that needs a copy. */
+export interface CheckpointsOff { reason: string; hint: string }
+
 const MAX_CHECKPOINTS = 50;
+const TO_A_PROJECT = '/cd <folder> moves Codico to a project, where they work.';
+const LEAVE_OUT = 'List what is not the project\'s in a .gitignore, and they work the next time Codico starts here.';
+
+const size = (bytes: number) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1).replace(/\.0$/, '')} GB` : `${Math.ceil(bytes / 1024 ** 2)} MB`;
+
+/** Why a folder that could not be recorded has no checkpoints; undefined when it may work next time (git failed). */
+export function checkpointsOff(failure: Snapshot, limits: SnapshotLimits = SNAPSHOT_LIMITS): CheckpointsOff | undefined {
+    if ('id' in failure || failure.failed === 'git') { return undefined; }
+    if (failure.failed === 'slow') { return { reason: 'copying this folder took git more than 2 minutes', hint: LEAVE_OUT }; }
+    const where = failure.most.length ? ` (the most in ${failure.most.join(', ')})` : '';
+    const reason = failure.bytes !== undefined
+        ? `this folder has ${size(failure.bytes)} of files to copy, more than the ${size(limits.bytes)} a checkpoint takes${where}`
+        : `this folder has ${failure.files === undefined ? 'more files to copy' : `${failure.files.toLocaleString('en-US')} files to copy, more`} than the ${limits.files.toLocaleString('en-US')} a checkpoint takes${where}`;
+    return { reason, hint: LEAVE_OUT };
+}
 
 export class Checkpoints {
     private readonly stack: Checkpoint[] = [];
     /** The state an undo left, so /redo can return to it. */
     private undone: Checkpoint | undefined;
+    /** Why this folder has no checkpoints, once that is known: recording it is not tried again. */
+    private stopped: CheckpointsOff | undefined;
 
-    constructor(readonly cwd: string, private readonly root = path.join(path.dirname(process.env.CODICO_CONFIG || path.join(os.homedir(), '.codico', 'config.json')), 'checkpoints')) { }
+    constructor(readonly cwd: string, private readonly root = path.join(path.dirname(process.env.CODICO_CONFIG || path.join(os.homedir(), '.codico', 'config.json')), 'checkpoints'),
+        private readonly limits: SnapshotLimits = SNAPSHOT_LIMITS) {
+        // Every program's settings and caches, and Codico's own files: tens of gigabytes, and files that other programs hold open
+        if (isHomeFolder(cwd)) {
+            this.stopped = { reason: sameFolder(cwd, os.homedir()) ? 'this is your home folder, not a project' : 'this folder holds your home folder', hint: TO_A_PROJECT };
+        }
+    }
+
+    /** Why this folder has no checkpoints (undefined: it has, or may have). */
+    get off(): CheckpointsOff | undefined { return this.stopped; }
 
     /** The work on the repository in progress. */
     private busy: Promise<unknown> = Promise.resolve();
@@ -45,9 +76,29 @@ export class Checkpoints {
     get list(): readonly Checkpoint[] { return this.stack; }
     get canRedo(): boolean { return !!this.undone; }
 
-    /** Drop snapshots older than a week (best effort, at startup). */
+    /**
+     * Drop snapshots older than a week (best effort, at startup). In a folder that has no checkpoints, a store left with
+     * none goes too: all it holds is what copies that never finished left (an older Codico tried at every request).
+     */
     async prune(days = 7): Promise<void> {
-        try { await this.inTurn(() => pruneSnapshots(this.root, this.cwd, days)); } catch { /* cleanup only */ }
+        try {
+            await this.inTurn(async () => {
+                await pruneSnapshots(this.root, this.cwd, days);
+                if (this.stopped) { await dropEmptyStore(this.root, this.cwd); }
+            });
+        } catch { /* cleanup only */ }
+    }
+
+    /**
+     * The folder recorded, unless it has no checkpoints: then not even tried. A folder found to be too big to copy, or
+     * too slow, is not tried again.
+     */
+    private async take(label: string, named = true): Promise<string | undefined> {
+        if (this.stopped) { return undefined; }
+        const taken = await recordSnapshot(this.root, this.cwd, label, named, this.limits);
+        if ('id' in taken) { return taken.id; }
+        this.stopped = checkpointsOff(taken, this.limits);
+        return undefined;
     }
 
     /**
@@ -64,12 +115,13 @@ export class Checkpoints {
 
     /**
      * Record the folder before a request. Returns the id of the checkpoint that holds the folder as it is
-     * now (a new one, or the last one when nothing changed since), or undefined when git is missing or failed.
+     * now (a new one, or the last one when nothing changed since), or undefined when git is missing or failed,
+     * or the folder has no checkpoints (off says why).
      */
     snapshot(label: string): Promise<string | undefined> { return this.inTurn(() => this.record(label)); }
 
     private async record(label: string): Promise<string | undefined> {
-        const id = await takeSnapshot(this.root, this.cwd, label);
+        const id = await this.take(label);
         if (!id) { return undefined; }
         // Only a change since the last checkpoint is worth a new one.
         const last = this.stack[this.stack.length - 1];
@@ -80,7 +132,7 @@ export class Checkpoints {
     }
 
     /** The folder as it is now, recorded without a name (to compare with, not to go back to). */
-    now(): Promise<string | undefined> { return this.inTurn(() => takeSnapshot(this.root, this.cwd, 'now', false)); }
+    now(): Promise<string | undefined> { return this.inTurn(() => this.take('now', false)); }
 
     /** The files that differ now from a checkpoint (default: the latest). */
     async changesSince(index = this.stack.length - 1): Promise<ChangedFile[] | undefined> {
@@ -152,8 +204,8 @@ export class Checkpoints {
     restore(id: string, label: string): Promise<UndoResult> { return this.inTurn(() => this.putBack(id, label)); }
 
     private async putBack(id: string, label: string): Promise<UndoResult> {
-        const current = await takeSnapshot(this.root, this.cwd, `before undo of: ${label}`);
-        if (!current) { return { error: 'Could not record the current state (is git installed?).' }; }
+        const current = await this.take(`before undo of: ${label}`);
+        if (!current) { return { error: this.unrecorded() }; }
         const changes = await changesBetween(this.root, this.cwd, id, current);
         if (changes.length) {
             const restored = await restoreSnapshot(this.root, this.cwd, current, id, changes);
@@ -166,14 +218,19 @@ export class Checkpoints {
         return { restored: changes, label };
     }
 
+    /** Why the folder as it is now could not be recorded. */
+    private unrecorded(): string {
+        return this.stopped ? `No checkpoints here: ${this.stopped.reason}.` : 'Could not record the current state (is git installed?).';
+    }
+
     /** Take the last undo back. */
     redo(): Promise<UndoResult> { return this.inTurn(() => this.takeBack()); }
 
     private async takeBack(): Promise<UndoResult> {
         const back = this.undone;
         if (!back) { return { error: 'There is nothing to redo.' }; }
-        const current = await takeSnapshot(this.root, this.cwd, 'before redo');
-        if (!current) { return { error: 'Could not record the current state (is git installed?).' }; }
+        const current = await this.take('before redo');
+        if (!current) { return { error: this.unrecorded() }; }
         const changes = await changesBetween(this.root, this.cwd, current, back.id);
         if (changes.length) {
             const restored = await restoreSnapshot(this.root, this.cwd, current, back.id, changes);

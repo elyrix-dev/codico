@@ -4,12 +4,15 @@ import * as path from 'path';
 
 /** The git operations background tasks need. Each runs `git` with arguments, never through a shell. */
 
-export interface GitResult { ok: boolean; stdout: string; stderr: string }
+/** `stopped`: git was stopped before it finished, because it ran out of time, or wrote more than is kept of its output. */
+export interface GitResult { ok: boolean; stdout: string; stderr: string; stopped?: 'timeout' | 'output' }
 
 export function git(cwd: string, args: string[], timeoutMs = 60_000, input?: string): Promise<GitResult> {
     return new Promise(resolve => {
         const child = cp.execFile('git', args, { cwd, timeout: timeoutMs, maxBuffer: 20 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
-            resolve({ ok: !error, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') || (error ? error.message : '') });
+            // Node stops git itself only when it runs out of time or writes too much: that error has its own code
+            const stopped = error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'output' : error?.killed ? 'timeout' : undefined;
+            resolve({ ok: !error, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') || (error ? error.message : ''), ...(stopped ? { stopped } : {}) });
         });
         if (input !== undefined && child.stdin) {
             child.stdin.on('error', error => resolve({ ok: false, stdout: '', stderr: error.message }));

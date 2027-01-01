@@ -498,7 +498,7 @@ When you send a message, Codico records the workspace as it is, before the agent
 - **How long.** 14 days by default (`codico.checkpointRetentionDays`; `0` keeps them until you clear them). Older checkpoints are deleted together with the file contents only they held.
 - **Who can read them.** The store is created readable by your user only.
 - **What runs.** Nothing of your git setup: no hooks, no commit signing, no line-ending conversion. Files come back byte for byte.
-- **Cost.** The first checkpoint of a workspace reads every file once; later ones only what changed. Storage grows with what changes between messages.
+- **Cost.** The first checkpoint of a workspace reads every file once; later ones only what changed. Storage grows with what changes between messages. A folder with more than 50,000 new files or 1 GB to copy at once, such as a home folder or a folder of downloads, gets no checkpoint, so a message does not wait minutes for one. List what is not the project's in `.gitignore` to get checkpoints there.
 - **Commands:** **Codico: Undo Last Rewind**, and **Codico: Clear Checkpoints** to free the space (earlier messages can then rewind the conversation but not the files). `codico.checkpoints: false` turns them off.
 
 ### Remembered Commands

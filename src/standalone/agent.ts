@@ -41,7 +41,7 @@ import { isReadOnlyTool, nativeClarifyBlock } from '../nativeTools';
 import { isDocumentationFile } from '../agentEfficiency';
 import { teamLabel, type TeamTool } from '../teamTools';
 import { nativeFolder } from '../backgroundGit';
-import { isSystemFolder } from './folders';
+import { isHomeFolder, isSystemFolder } from './folders';
 
 /** Characters per token when sizing text for a window (the editor agent's estimate). */
 const CHARS_PER_TOKEN = 3;
@@ -1404,6 +1404,8 @@ export function folderSection(cwd: string, canMove: boolean, movedFrom?: string)
     if (canMove) { lines.push('A cd in a command does not move you to another folder. When the user wants you to work in another folder, call chat_command with /cd <folder> (create: true when it does not exist yet): the user is asked, then the chat goes on there with this conversation, and you go on with the task.'); }
     if (isSystemFolder(nativeFolder(cwd))) {
         lines.push(`The workspace is a folder of the system (${cwd}), not a project: change nothing in it unless the user asks for exactly that.${canMove ? ' For a project, move to its folder with chat_command /cd <folder> (create: true for a new one).' : ''}`);
+    } else if (canMove && isHomeFolder(cwd)) {
+        lines.push(`The workspace is the user's home folder (${cwd}), not a project: there are no checkpoints here, so /undo cannot take a change back. When the task is about a project, move to its folder with chat_command /cd <folder> (create: true for a new one).`);
     }
     if (movedFrom) { lines.push(`This conversation began in ${movedFrom}: the files named before it moved here are in that folder.`); }
     return lines.join('\n');
