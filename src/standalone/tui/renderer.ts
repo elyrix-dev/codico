@@ -409,6 +409,18 @@ export class TranscriptRenderer {
                 if (findings.length && !event.final) { this.spinner.start('Working'); }
                 break;
             }
+            case 'command': {
+                // A command file's request: which file, its model, the files it attached, what is wrong with it. Its commands follow.
+                const active = this.spinner.active;
+                this.spinner.stop();
+                this.closeStream();
+                const line = (text: string) => this.err.write(`  ${p.gray(SYMBOLS.branch)}  ${text}\n`);
+                line(`${p.gray('Command ')}${sanitize(event.text ?? '')}${p.gray(` · ${sanitize(event.argument ?? '')}${event.tool ? ` · answered by ${sanitize(event.tool)}` : ''}`)}`);
+                if (event.attached?.length) { line(p.gray(`attached ${event.attached.map(sanitize).join(', ')}`)); }
+                for (const note of event.notes ?? []) { line(p.yellow(sanitize(note))); }
+                if (active) { this.spinner.start('Thinking'); }
+                break;
+            }
             case 'rule': {
                 // A rule for some files now applies: say which, and the file that brought it in.
                 const active = this.spinner.active;

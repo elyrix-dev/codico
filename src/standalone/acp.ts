@@ -169,7 +169,7 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
                 throw new Error('Session cost budget reached');
             }
             const agent = new StandaloneAgent({
-                cwd, model, lifecycle: session.lifecycle, plugins: new PluginHost(cwd), project: new ProjectContext(cwd), mcp: writable ? session.mcp : undefined,
+                cwd, model, lifecycle: session.lifecycle, plugins: new PluginHost(cwd), project: new ProjectContext(cwd), commandFiles: true, mcp: writable ? session.mcp : undefined,
                 permissions,
                 approve: (kind, text) => turn.approve(kind, text),
                 review: async (kind, text, request) => {
