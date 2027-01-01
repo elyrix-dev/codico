@@ -1,4 +1,5 @@
 import * as crypto from 'crypto';
+import { editsOf } from './severalEdits';
 import { ToolCall } from './toolParser';
 
 /**
@@ -123,7 +124,13 @@ export function hookInput(hook: Hook, tool: ToolCall, extra: { exitCode?: number
     const json: Record<string, unknown> = { event: hook.event, tool: tool.type };
     if (file) { json.file = file; }
     if (tool.type === 'write_file') { json.content = tool.content; }
-    if (tool.type === 'edit_file') { json.oldText = tool.oldStr; json.newText = tool.newStr; }
+    if (tool.type === 'edit_file') {
+        // Several in one call: all their text in both fields, so that a hook that checks those sees every change, and each in edits
+        const edits = editsOf(tool);
+        json.oldText = edits.map(one => one.oldStr).join('\n');
+        json.newText = edits.map(one => one.newStr).join('\n');
+        if (tool.more) { json.edits = edits.map(one => ({ oldText: one.oldStr, newText: one.newStr })); }
+    }
     if (command) { json.command = command; }
     if (extra.exitCode !== undefined) { json.exitCode = extra.exitCode; }
     if (extra.output !== undefined) { json.output = extra.output; }

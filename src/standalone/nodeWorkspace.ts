@@ -11,7 +11,8 @@ import type { BackgroundCommands } from './backgroundCommands';
 import type { ToolCall } from '../toolParser';
 import { buildLocalInvariantAudit } from '../localInvariantAudit';
 import { extractSymbols } from '../codeSearch';
-import { editResultSnippet, numberLines, sliceFileByLines, withoutLineNumbers } from '../fileReadWindow';
+import { makeEdits, editedLines, editProblems, editsOf } from '../severalEdits';
+import { numberLines, sliceFileByLines, withoutLineNumbers } from '../fileReadWindow';
 import { DEFAULT_MAX_FILES, SKIP_DIRS as INDEX_SKIP, SKIP_FILE_RE } from '../searchPolicy';
 import { readCodeText, WorkspaceCodeSearch } from './codeSearch';
 import type { SemanticEvidence } from './semanticIndex';
@@ -647,28 +648,28 @@ export class NodeWorkspace {
                 // Keep literal matching and reject even overlapping duplicate matches.
                 const windows = original.includes('\r\n') && !/(^|[^\r])\n/.test(original);
                 const eol = (text: string) => windows ? text.replace(/\r?\n/g, '\r\n') : text;
-                let oldText = eol(tool.oldStr), replacement = eol(tool.newStr);
-                if (!original.includes(oldText)) {
-                    const bare = withoutLineNumbers(tool.oldStr);
-                    if (bare !== null) {
-                        oldText = eol(bare);
-                        replacement = eol(withoutLineNumbers(tool.newStr) ?? tool.newStr);
+                const edits = editsOf(tool);
+                const edited = makeEdits(original, edits, (text, edit) => {
+                    let oldText = eol(edit.oldStr), replacement = eol(edit.newStr);
+                    if (!text.includes(oldText)) {
+                        const bare = withoutLineNumbers(edit.oldStr);
+                        if (bare !== null) {
+                            oldText = eol(bare);
+                            replacement = eol(withoutLineNumbers(edit.newStr) ?? edit.newStr);
+                        }
                     }
-                }
-                const offset = original.indexOf(oldText);
-                if (!oldText || offset < 0 || offset !== original.lastIndexOf(oldText)) {
-                    return 'Edit rejected: old_str must match exactly once. ' + (offset < 0
-                        ? 'Read the current lines and match their exact indentation.'
-                        : 'Include unique neighboring lines in old_str and new_str.');
-                }
-                const proposed = original.slice(0, offset) + replacement + original.slice(offset + oldText.length);
+                    const offset = text.indexOf(oldText);
+                    return oldText && offset >= 0 && offset === text.lastIndexOf(oldText) ? { start: offset, end: offset + oldText.length, text: replacement }
+                        : 'old_str must match exactly once. ' + (offset < 0
+                            ? 'Read the current lines and match their exact indentation.'
+                            : 'Include unique neighboring lines in old_str and new_str.');
+                });
+                if ('problems' in edited) { return `Edit rejected: ${edits.length === 1 ? edited.problems[0].why : editProblems(edited.problems, edits.length)}`; }
+                const proposed = edited.text;
                 if (proposed === original) { return `Unchanged ${tool.filepath}`; }
                 if (Buffer.byteLength(proposed, 'utf8') > FILE_LIMIT) { return 'Edit rejected: proposed file exceeds 2 MB limit'; }
-                if (this.held) {
-                    const line = original.slice(0, offset).split('\n').length;
-                    const snippet = editResultSnippet(proposed.split(/\r?\n/), line - 1, replacement.split('\n').length, 3);
-                    return `${this.hold(target, tool.filepath, disk === undefined ? original : disk, proposed)}\n${snippet.text}`;
-                }
+                const result = editedLines(proposed, edited.ranges);
+                if (this.held) { return `${this.hold(target, tool.filepath, disk === undefined ? original : disk, proposed)}\n${result.text}`; }
                 const diff = computeLineDiff(original, proposed, APPROVAL_DIFF_LINES);
                 const answer = await this.review('write', `Edit ${tool.filepath}\n${diff}`, { filepath: this.reviewPath(target), proposed, original });
                 if (!answer.approved) { return refusal('Denied: user did not approve edit', answer); }
@@ -681,10 +682,9 @@ export class NodeWorkspace {
                 await this.replaceAtomic(target, content, signal);
                 // The person's own version: what the model proposed is not what the file holds.
                 if (content !== proposed) { return `Edited ${tool.filepath}` + EDITED_NOTE; }
-                const line = original.slice(0, offset).split('\n').length;
-                const snippet = editResultSnippet(proposed.split(/\r?\n/), line - 1, replacement.split('\n').length, 3);
-                const audit = buildLocalInvariantAudit(proposed, replacement, tool.filepath, original);
-                return `Edited ${tool.filepath} at line ${line}\n${snippet.text}${audit.slice(0, 2000)}`;
+                const audit = buildLocalInvariantAudit(proposed, edited.written.join('\n'), tool.filepath, original);
+                const where = edits.length === 1 ? `at line ${result.at[0]}` : `with ${edits.length} edits, at lines ${result.at.join(', ')}`;
+                return `Edited ${tool.filepath} ${where}\n${result.text}${audit.slice(0, 2000)}`;
             }
             case 'run_terminal': {
                 if (this.permissions !== 'all') { return 'Denied: commands are disabled. Use --allow-commands.'; }

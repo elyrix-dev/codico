@@ -147,7 +147,7 @@ Long agent tasks resend the conversation with every step, so Codico keeps what i
 | `read_file` | Read any file in the workspace |
 | `list_directory` | List the contents of a directory |
 | `write_file` | Create or fully overwrite a file |
-| `edit_file` | Apply a precise string replacement (unique match required) |
+| `edit_file` | Apply a precise string replacement (unique match required), or several to one file in one call: one approval, and all are made or none |
 | `search_files` | Search across workspace files by text or regex |
 | `find_files` | Locate files by name/glob pattern |
 | `run_terminal` | Execute a shell command — output streams live in the chat |
@@ -532,7 +532,7 @@ A project can run its own checks around what the agent does. Put them in `.codic
 | `afterCommand` | after the command has finished | the output is added to the command's result |
 
 - **`match`** (optional) narrows a hook: for edits a glob on the file's path in the workspace (`**/*.ts`, `migrations/**`; a pattern without `/` is a file name in any folder), for commands the command line with `*` as the wildcard (`git push*`, `*npm test*`). Without it the hook runs for every edit or command.
-- **What a hook is told.** `{file}` in the command is replaced by the quoted file path. The environment has `CODICO_HOOK_EVENT`, `CODICO_HOOK_TOOL`, `CODICO_HOOK_FILE`, `CODICO_HOOK_COMMAND` and, after a command, `CODICO_HOOK_EXIT_CODE`. `CODICO_HOOK_INPUT` is the path of a JSON file with the whole call: the new content or the old and new text of an edit, or the command with its exit code and output.
+- **What a hook is told.** `{file}` in the command is replaced by the quoted file path. The environment has `CODICO_HOOK_EVENT`, `CODICO_HOOK_TOOL`, `CODICO_HOOK_FILE`, `CODICO_HOOK_COMMAND` and, after a command, `CODICO_HOOK_EXIT_CODE`. `CODICO_HOOK_INPUT` is the path of a JSON file with the whole call: the new content or the old and new text of an edit (`oldText`, `newText`; an edit with several changes also lists each in `edits`), or the command with its exit code and output.
 - **What the agent is told.** Whatever the hook prints, up to 4,000 characters. A hook that passes and prints nothing adds nothing to the conversation.
 - **Limits.** A hook runs in the workspace folder with the same reduced environment as the agent's commands, and is stopped after `timeoutSeconds` (default 30, at most 600); a `before` hook that is stopped refuses the call. At most 20 hooks are loaded. The file is read again when it changes, and an entry with a mistake is reported and skipped.
 - **Trust.** A hook is a command from the repository, so it never runs in a folder VS Code has not been told to trust, and Codico shows you each command and asks once before running it. Approval is for that exact command in that workspace: a hook that is changed is asked about again. A hook you do not allow is skipped, and the agent's edit or command goes ahead as it would without hooks.
