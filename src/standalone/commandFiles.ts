@@ -57,10 +57,15 @@ const SEGMENT = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 /** Claude Code's own folder. */
 function claudeHome(): string { return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'); }
 
-/** A folder as messages show it: ~/… in the home folder. */
+/**
+ * A folder as messages show it, with / between its names: ~/… in the home folder. Compared as the file system names
+ * them: Windows can give a folder its short name (C:\Users\RUNNER~1) where the home folder has its long one.
+ */
 function shownFolder(folder: string): string {
-    const inside = path.relative(os.homedir(), folder);
-    return inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? `~/${inside.split(path.sep).join('/')}` : folder;
+    const real = (at: string): string => { try { return fs.realpathSync.native(at); } catch { return path.resolve(at); } };
+    const slashed = (at: string): string => at.split(path.sep).join('/');
+    const inside = path.relative(real(os.homedir()), real(folder));
+    return inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? `~/${slashed(inside)}` : slashed(folder);
 }
 
 /**
@@ -243,7 +248,9 @@ export function commandOutput(result: string): string {
     const ran = /^Exit code: (-?\d+)([^\n]*)\n?/.exec(result);
     if (!ran) { return `[not run: ${result.split('\n')[0].replace(/^Denied:\s*/, '').trim() || 'it was stopped'}]`; }
     const output = result.slice(ran[0].length).replace(/\s+$/, '');
-    const status = ran[1] !== '0' || ran[2].trim() ? ` [exit code ${ran[1]}${ran[2].replace(/\s*\(sandboxed\)/, '')}]` : '';
+    // That it ran in the sandbox is no news; that it timed out or was stopped is
+    const extra = ran[2].replace(/\s*\(sandboxed\)/, '').trim();
+    const status = ran[1] !== '0' || extra ? ` [exit code ${ran[1]}${extra ? ` ${extra}` : ''}]` : '';
     if (!output) { return `(no output)${status}`; }
     return output.includes('\n') ? `\n\`\`\`\n${output.replace(/```/g, '`​``')}\n\`\`\`${status}\n` : `${output}${status}`;
 }

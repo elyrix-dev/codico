@@ -64,6 +64,7 @@ test('the files: the project\'s and yours, Codico\'s and Claude Code\'s, a folde
   assert.deepEqual(commands.find(command => command.name === 'fix-issue').tools, ['Read', 'Bash(git status:*)', 'Edit']);
   assert.match(commands.find(command => command.name === 'hello').path, /\.codico\/commands\/hello\.md$/);
   assert.match(commands.find(command => command.name === 'team:standup').path, /\.claude\/commands\/team\/standup\.md$/);
+  for (const command of commands) { assert.doesNotMatch(command.path, /\\/, 'a path is shown with / on every system'); }
 
   const why = Object.fromEntries(problems.map(problem => [problem.path, problem.problem]));
   assert.equal(why['.claude/commands/review.md'], '.codico/commands/review.md has the same name, and is the one that runs');
@@ -106,6 +107,7 @@ test('what is typed in the text: $ARGUMENTS, $1 $2 (quoted words are one), or af
   assert.equal(m.commandOutput('Exit code: 0\n'), '(no output)');
   assert.equal(m.commandOutput('Exit code: 0\na\nb'), '\n```\na\nb\n```\n');
   assert.equal(m.commandOutput('Exit code: 1 (sandboxed)\nno such file'), 'no such file [exit code 1]');
+  assert.equal(m.commandOutput('Exit code: 0 (sandboxed)\nclean'), 'clean', 'run in the sandbox: nothing to say');
   assert.equal(m.commandOutput('Exit code: 0 (timed out)\nhalf'), 'half [exit code 0 (timed out)]');
   assert.equal(m.commandOutput('Denied: commands are disabled. Use --allow-commands.'), '[not run: commands are disabled. Use --allow-commands.]');
 });
