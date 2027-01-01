@@ -482,6 +482,11 @@ mention.
 A pasted or dropped image appears as `[Image #1]` in the message; Backspace takes it out. A Claude Code login sends images
 too. They cannot be sent through a Codex login: Codico says so and sends the text.
 
+**Codico opens images by itself too**, with a model that sees them: a mock-up, a diagram or an icon of the project, when it
+needs to look at it. With the browser on, it looks at the page it works on (see Visual regressions for comparing it with a
+saved look). An image can be 5 MB and 8,000 pixels a side at most, and five stay in the conversation, beside those you
+attached.
+
 ### Agents that work at the same time
 
 `/team <task>` lets Codico lead other agents: it splits the task into parts that can be done at the same time, starts

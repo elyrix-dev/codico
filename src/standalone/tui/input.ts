@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { EventEmitter } from 'node:events';
 import type { NodeWorkspace } from '../nodeWorkspace';
 import { mentionText } from './suggest';
+import { IMAGE_TYPES, MAX_IMAGE_BYTES } from '../pictures';
 
 const HISTORY_LIMIT = 500;
 const INDEX_LIMIT = 8000;
@@ -141,8 +142,7 @@ const MENTION = /(^|\s)@(?:"([^"\n]+)"(:\d+(?:-\d+)?)?|([^\s"']+))/g;
 /** Written as a path: it has an extension, or goes through folders. */
 const LOOKS_LIKE_PATH = /[\\/]|\.[A-Za-z0-9_-]{1,12}$/;
 
-export const IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export { IMAGE_TYPES, MAX_IMAGE_BYTES };
 
 interface Mention { name: string; start?: number; end?: number; folder: boolean }
 

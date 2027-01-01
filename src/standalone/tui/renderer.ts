@@ -148,6 +148,8 @@ export function summarizeResult(tool: string, text: string, ok: boolean): { summ
     }
     switch (tool) {
         case 'read_file': {
+            const image = /The image follows, (\d+x\d+)/.exec(lines[0]);
+            if (image) { return { summary: `Looked at the image (${image[1]})`, preview: [] }; }
             const m = /lines (\d+)[–-](\d+) of (\d+)/.exec(lines[0]);
             return { summary: m ? `Read ${Number(m[2]) - Number(m[1]) + 1} lines` + (m[3] !== m[2] || m[1] !== '1' ? ` (${m[1]}-${m[2]} of ${m[3]})` : '') : 'Read file', preview: [] };
         }

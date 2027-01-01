@@ -92,7 +92,7 @@ async function runTask(task, { model, check, bridge, ollamaUrl, log = () => unde
         await task.solve({ picture: () => last, async run(step) {
           tools.all++;
           const said = await desktop.run({ type: 'desktop', window: task.window, ...step }, stop.signal);
-          last = desktop.pictures().at(-1) ?? last;
+          last = desktop.pictures().at(-1)?.url ?? last;
           log(`    ${step.action} ${step.at ?? ''}: ${said.slice(0, 200)}`);
           if (/^(?:\[desktop\]|Denied)/.test(said)) { tools.failed++; } else { given.push(said); }
           return said;

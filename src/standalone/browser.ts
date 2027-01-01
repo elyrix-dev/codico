@@ -12,6 +12,7 @@ import type { DialogAnswer, ToolCall } from '../toolParser';
 import type { BrowserExpectTool } from '../verifyTools';
 import { expectOnPage } from '../pageExpect';
 import type { CliApproval } from './nodeWorkspace';
+import { Picture, picture } from './pictures';
 
 export interface BrowserOptions {
     engine?: BrowserEngine;
@@ -141,10 +142,22 @@ export class CliBrowser {
             fs.mkdirSync(dir,{recursive:true,mode:0o700});
             if (tool.baseline) { return this.compare(page, tool.baseline, !!tool.update, tool.selector, dir); }
             const file=path.join(dir,randomUUID()+'.png');
-            await (tool.selector ? page.locator(tool.selector).first().screenshot({path:file,timeout:15_000}) : page.screenshot({path:file,fullPage:false,timeout:15_000}));
-            return 'Screenshot saved: '+file+' (visual interpretation is not supported by the text-only CLI: give it a baseline name to compare it with a saved look)';
+            const shot=await (tool.selector ? page.locator(tool.selector).first().screenshot({path:file,timeout:15_000}) : page.screenshot({path:file,fullPage:false,timeout:15_000}));
+            const shown=this.show(shot,`${tool.selector ? tool.selector+' in the page ' : 'the page '}${page.url()}`);
+            return shown ? `The picture of the ${tool.selector ? 'element' : 'page'} follows, ${shown}. It is saved too: ${file}` : `Screenshot saved: ${file} (too large to look at)`;
         }
         return 'Browser tool unsupported';
+    }
+
+    /** Pictures taken, and not yet given to the model. */
+    private taken: Picture[] = [];
+    pictures(): Picture[] { return this.taken.splice(0); }
+    /** Shows a picture to the model; its size, or undefined when it is too large. */
+    private show(data: Buffer, what: string): string | undefined {
+        const shown = picture(data, what);
+        if ('problem' in shown) { return undefined; }
+        this.taken.push({ url: shown.url, what: shown.what });
+        return shown.size;
     }
 
     /**
@@ -176,6 +189,7 @@ export class CliBrowser {
         fs.writeFileSync(marked, Buffer.from(result.diff, 'base64'));
         const total = result.width * result.height;
         const share = total ? result.differ / total : 0;
+        if (result.differ) { this.show(Buffer.from(result.diff, 'base64'), `the ${selector ? 'element' : 'page'} compared with the baseline ${name}, its differences in red`); }
         const sizes = result.before[0] === result.after[0] && result.before[1] === result.after[1] ? `The page is ${result.after[0]}×${result.after[1]}, as in the baseline.`
             : `The page is ${result.after[0]}×${result.after[1]} now, ${result.before[0]}×${result.before[1]} in the baseline.`;
         if (!result.differ) { return `Compared with the baseline ${name} (${shown}): no pixel differs. ${sizes}`; }

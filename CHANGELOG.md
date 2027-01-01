@@ -2,6 +2,12 @@
 
 All notable changes to Codico will be documented in this file.
 
+## Unreleased
+
+### Added
+
+- **Standalone CLI: Codico looks at images by itself.** With a model that sees them, it opens an image of the project (png, jpg, gif, webp) as it reads a file, and looks at the page in the browser with `browser_screenshot`, where it was only told that a file was saved. Comparing a page with its saved look shows the model the picture with the differences in red. A model that sees no images is told so, with what to do instead.
+
 ## 0.22.0 - 2027-01-01
 
 ### Added

@@ -45,7 +45,7 @@ test('a step at a point is of the last picture, gives a new one, and is asked by
   const { asked, requests, desktop, run } = drawing();
   assert.match(await run({ action: 'click', at: '10,10', element: 'play' }), /^\[desktop\] Not done: a point is of a picture of this window\. Take one first/);
   assert.match(await run({ action: 'screenshot' }), /^The picture of the window "Board" follows, 640x320\./);
-  assert.deepEqual(desktop.pictures(), [`data:image/png;base64,${PIXEL}`]);
+  assert.deepEqual(desktop.pictures(), [{ url: `data:image/png;base64,${PIXEL}`, what: 'the window "Board" (640x320)' }]);
   assert.deepEqual(desktop.pictures(), [], 'given once');
   assert.match(await run({ action: 'click', at: '320,80', element: 'play' }), /^Done: click at 320,80 \(play\) in "Board"\. The picture after it follows, 640x320\.$/);
   assert.equal(desktop.pictures().length, 1);
@@ -108,7 +108,7 @@ test('a model that refuses pictures goes on without them, and is not sent anothe
       if (seen) { response.statusCode = 400; response.end(JSON.stringify({ error: { message: 'this model does not support image input' } })); return; }
       const last = JSON.stringify(asked.messages.at(-1).content);
       const reply = sent.length === 1 ? { tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'desktop', arguments: JSON.stringify(shot.tool[1]) } }] }
-        : sent.length === 3 ? { tool_calls: [{ index: 0, id: 'b', type: 'function', function: { name: 'desktop', arguments: JSON.stringify(shot.tool[1]) } }] } : { content: /cannot see pictures/.test(last) ? 'I cannot see it.' : `? ${last}` };
+        : sent.length === 3 ? { tool_calls: [{ index: 0, id: 'b', type: 'function', function: { name: 'desktop', arguments: JSON.stringify(shot.tool[1]) } }] } : { content: /cannot see images/.test(last) ? 'I cannot see it.' : `? ${last}` };
       response.setHeader('content-type', 'text/event-stream');
       response.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: reply }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: reply.tool_calls ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`);
     });
@@ -175,7 +175,7 @@ test('on Windows: a real window is pictured, and pressed where its picture shows
   await opening;
   assert.match(await run({ action: 'screenshot' }), /^The picture of the window/);
   const { findColour } = require('../scripts/eval/desktopTasks.js');
-  const red = findColour(desktop.pictures()[0], [255, 0, 0]);
+  const red = findColour(desktop.pictures()[0].url, [255, 0, 0]);
   const pressed = await run({ action: 'click', at: `${red.x},${red.y}`, element: 'the red square' });
   assert.match(pressed, /^Done: click at/, pressed);
   assert.match(await run({ action: 'windows' }), /"Codico picture test: pressed"/);

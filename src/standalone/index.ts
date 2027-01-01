@@ -10,6 +10,7 @@ export { StdioMcp, loadMcpConfig } from './mcp';
 export type { BrowserEngine } from './browserEngine';
 export type { BrowserOptions } from './browser';
 export { CliBrowser, pngSize } from './browser';
+export { picture, imageSize, imageType } from './pictures';
 export { CliDesktop, matchWindow, matchElement, elementLine, bridgeRunner, parseKeys, keysLine, plain, resolveProgram, addressesFor, watchStopKey, windowChanges, showing, isPath, pointIn } from './desktop';
 export { LINUX_BRIDGE, MAC_BRIDGE, WINDOWS_BRIDGE } from './desktopBridges';
 export { riskyControl, riskyKeys, filledFields } from './desktopSafety';
