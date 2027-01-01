@@ -138,6 +138,11 @@ One local daemon manages jobs across projects and runs your saved schedules. Sub
 Use `--allow-edits` or `--allow-commands` to request approvals. Stopping the daemon leaves existing jobs running.
 See `codico daemon --help` for replies, approvals, cancellation and session resumption.
 
+With the daemon running, use `codico dashboard --web` to open a live task board for this project.
+Pair your browser with the private, single-use link. Save drafts, run tasks, review approvals and diffs, and
+resume conversations. Add projects with `--project <folder>`. Phone access on your private network requires
+HTTPS with a trusted certificate. See `codico dashboard --help` for the options. Ctrl+C disconnects all devices.
+
 ### GitHub automation
 
 `codico automate` turns labelled GitHub issues and CI failures into draft pull requests, each worked on in a branch of its own, and goes back to them when CI fails or a reviewer asks for changes. `codico automate workflow --model <id>` writes the GitHub Actions workflow that runs it on GitHub's own events.

@@ -53,17 +53,24 @@ export function dashboardSnapshot(now = Date.now()): DashboardSnapshot {
     return { at: new Date(now).toISOString(), daemon, agents, jobs, boards: recentBoards(now), teams };
 }
 
-function recentBoards(now: number): DashboardBoard[] {
+export function recentBoards(now: number, include?: (workspace: string) => boolean): DashboardBoard[] {
     const folder = path.join(codicoHome(), 'boards');
     let names: string[] = [];
     try { names = fs.readdirSync(folder).filter(name => /^[\w-]+\.json$/.test(name)); } catch { return []; }
-    return names.map(name => {
+    const sorted = names.map(name => {
         try { return { name, at: fs.statSync(path.join(folder, name)).mtimeMs }; } catch { return undefined; }
     }).filter((item): item is { name: string; at: number } => !!item && now - item.at < BOARD_DAYS * 86_400_000)
-        .sort((a, b) => b.at - a.at).slice(0, MAX_BOARDS).map(({ name, at }) => {
-            const board = new TaskBoard(path.join(folder, name));
-            return { id: name.slice(0, -5), ...(board.workspace ? { workspace: board.workspace } : {}), updated: new Date(at).toISOString(), tasks: [...board.all] };
-        }).filter(board => board.tasks.length);
+        .sort((a, b) => b.at - a.at);
+    const boards: DashboardBoard[] = [];
+    for (const { name, at } of sorted) {
+        const board = new TaskBoard(path.join(folder, name));
+        if (board.all.length && (!include || (board.workspace && include(board.workspace)))) {
+            boards.push({ id: name.slice(0, -5), ...(board.workspace ? { workspace: board.workspace } : {}),
+                updated: new Date(at).toISOString(), tasks: [...board.all] });
+        }
+        if (boards.length === MAX_BOARDS) { break; }
+    }
+    return boards;
 }
 
 const tildify = (folder: string): string => {
