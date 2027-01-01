@@ -637,6 +637,47 @@ skips it (for a CI runner that leaves standard input open).
 | `--allow-desktop` | Let Codico read and use other applications' windows; each step asks (see Desktop control) |
 | `--allow-web` | Let Codico search the web and read pages; each request asks (`/web` does the same in the chat) |
 
+### JSON Schema output for CI and the SDK
+
+Pass a trusted schema to a one-shot agent to validate its final answer locally with any provider.
+On success stdout contains one compact JSON value and a newline. Diagnostics go to stderr.
+
+```sh
+codico agent "List files that need tests" --json-schema '{"type":"array","items":{"type":"string"}}'
+codico agent "Review the diff" --json-schema-file review.schema.json > review.json
+codico agent "Review the diff" --json-schema @review.schema.json --json --schema-retries 0
+```
+
+- Schema paths resolve from `--cwd`. Inline JSON and files support draft-07 by default and draft 2020-12
+  when declared with `$schema`. Use local `$ref` definitions. Codico does not fetch external schemas.
+  The schema is sent to the model, so keep secrets out of it.
+- With `--json`, read the final `run_result` event. On success, `structured_output` contains the parsed value
+  and `text` contains the same answer serialized as JSON. Session, verification, step and usage data stay
+  outside the answer. A valid JSON `null` is different from a missing `structured_output`.
+- Invalid schemas stop the command before the task starts (exit 64). If the answer fails validation, Codico
+  allows one correction by default. Set `--schema-retries` to 0 through 3. Corrections use the same model,
+  have no tools, count against the step and usage budgets, and never rerun the original task. A failed
+  validation exits 1 with no plain result, or `ok: false` and an error in the JSONL result. Changes made
+  before validation remain in the workspace.
+- Validation checks the shape of the data. Review its accuracy before relying on it. Values are parsed as
+  JavaScript JSON, so use strings for large integer identifiers. Types are never coerced and defaults are
+  never inserted. Use `additionalProperties: false` to reject unexpected fields.
+
+```js
+import { createCodicoAgent } from 'codico_cli';
+
+const agent = createCodicoAgent({
+  cwd: process.cwd(), model: 'ollama/qwen3:14b',
+  outputSchema: { type: 'array', items: { type: 'string' } },
+  schemaRetries: 1
+});
+const files = await agent.runStructured('List files that need tests');
+```
+
+`runStructured` returns the parsed value or rejects on failure. With `outputSchema`, `run` still returns a
+string, and `lastStructuredOutput` holds the parsed result. `runStream` emits tool and usage events while
+holding back answer text until validation succeeds. Helpers can still reply to the lead in plain language.
+
 ### Background tasks, jobs and schedules
 
 Hand a task to Codico and keep working: **`/background <task>`** in the chat starts it in a git worktree and branch

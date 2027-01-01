@@ -18,7 +18,13 @@ export interface ReviewRequest { fixed?: boolean; files?: string[]; filepath?: s
 /** `reason` goes to the model with a refusal; `content` replaces the proposed file content or command. */
 export interface ReviewAnswer { approved: boolean; reason?: string; content?: string; /** A person answered it: with sandbox 'unattended', the command then runs outside the sandbox. */ asked?: boolean }
 export type CliReview = (kind: 'write' | 'command', description: string, request: ReviewRequest) => Promise<ReviewAnswer>;
+export type JsonSchema = Record<string, unknown> | boolean;
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export interface StandaloneConfig {
+  /** Trusted JSON Schema for the final answer of each turn. */
+  outputSchema?: JsonSchema;
+  /** Format corrections without tools, from 0 to 3 (default 1). */
+  schemaRetries?: number;
   cwd: string;
   model: string;
   permissions?: CliPermission;
@@ -80,6 +86,8 @@ export declare class StandaloneAgent {
   constructor(config: StandaloneConfig);
   readonly history: ChatMessage[];
   lastVerification?: CheckReport;
+  readonly lastStructuredOutput?: JsonValue;
+  runStructured(prompt: string, signal?: AbortSignal): Promise<JsonValue>;
   readonly workspace: NodeWorkspace;
   /** The model that answers now: another one while it stands in after a failure (onModelFailure). */
   readonly model: string;

@@ -19,6 +19,7 @@ const HELP = `Usage: codico                      Interactive standalone agent (N
        codico --acp                 Agent Client Protocol over stdio for editors
        codico chat [options]       Standalone terminal chat
        codico agent "<task>"       Standalone one-shot coding task
+       codico agent "<task>" --json-schema <json|@file>   Print a validated JSON answer
        codico doctor               Check models, keys and tools the standalone CLI needs
        codico config [set|get|unset] <key> [value]   Standalone CLI defaults
        codico run "<task>" [options]

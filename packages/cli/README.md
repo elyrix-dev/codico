@@ -164,6 +164,18 @@ In CI, give the key as an environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API
 - **Smaller requests:** with [ACCO](https://github.com/elyrix-dev/ai-coding-context-optimizer) 1.24 running (`acco sdk-serve .`), `codico config set acco true` sends each request to OpenRouter or to your own key's provider through it first. It shortens large tool results and tool definitions, and `/status` shows the tokens saved. If ACCO does not answer, requests go out as they are.
 - **GitHub:** `/pr create` opens a pull request for your branch, `/pr comments` works through its review comments, and `/github <words>` searches the repository's issues. Save a token with `codico auth set github <token>`, or sign in to the GitHub CLI.
 
+### Validated JSON for CI
+
+```sh
+codico agent "List files that need tests" --json-schema '{"type":"array","items":{"type":"string"}}'
+codico agent "Review the diff" --json-schema-file review.schema.json > review.json
+```
+
+The CLI prints a single validated value. Add `--json` for JSONL events with a parsed `run_result.structured_output`.
+An invalid answer gets one correction without tools by default. Use `--schema-retries 0` to fail immediately.
+See [JSON Schema output](https://github.com/elyrix-dev/codico/blob/main/STANDALONE-CLI.md#json-schema-output-for-ci-and-the-sdk)
+for supported schemas and exit codes.
+
 ## Node.js SDK
 
 Put the same agent in your own tools. TypeScript types are included, and both `import` and `require` work.
@@ -174,6 +186,9 @@ import { createCodicoAgent } from 'codico_cli';
 const agent = createCodicoAgent({ cwd: process.cwd(), model: 'ollama/qwen3:14b' });
 console.log(await agent.run('Review this project'));
 ```
+
+To receive parsed JSON, set `outputSchema` and call `await agent.runStructured(task)`.
+The regular `run` method returns the validated JSON string and stores its parsed value in `agent.lastStructuredOutput`.
 
 **An SDK agent can only read** until you allow more. Give it `permissions`, and an `approve` function that decides on each action:
 
