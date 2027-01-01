@@ -1516,16 +1516,24 @@ VS Code, set `codico.webSearch` to `searxng` and `codico.searxngUrl` to its addr
 **Desktop control.** `codico --allow-desktop` lets the agent use the windows of other applications, through the
 system's accessibility interface, which is how screen readers see them:
 - `desktop windows` lists the open windows;
-- `desktop read` lists the elements of one, each with a path (such as `0/1`), its role, name, value, states and actions;
+- `desktop read` lists the elements of one, each with a path (such as `0/1`), its role, name, value, states and actions.
+  With `text`, it gives only what shows that text and what is beside it, such as the row of a long table. What a password
+  field holds is never read on Windows;
 - `click`, `type` (replaces a field's text), `focus` and `toggle` act on one element, named by its path or its name;
 - `key` presses keys in a window, or on one of its elements: a key or a combination (`enter`, `escape`, `ctrl+enter`),
   several with spaces between them (`tab tab enter`). Keys go to the window in front, so Codico brings the window to the
   front first, and presses nothing if it cannot. Under Wayland, no program can press keys;
+- `wait` holds until a text shows in a window (`gone: true`: until it no longer does), or without a text, until the window
+  opens or closes: 10 seconds, or `seconds`, 60 at most. One that does not come in time is a failed step;
 - `desktop open` starts the program under test without waiting for it, and gives its window.
 
 It works by what the controls are and what they are called, not by pixels, so it also works with models that read only
 text, and under Wayland. Each step is asked first, because what a window shows goes to the model; `a` allows desktop
 actions for the session. In Auto mode, they run without asking.
+
+**Steps are checked.** Each click, typed text or key press says what it changed in the window, such as `text "Message sent"`, a
+window that opened, or that nothing changed. So the model sees whether it worked, without reading the window again. This
+is only told of windows you let it read.
 
 **Steps that are always asked.** A step that looks as if it sends, pays, deletes or confirms something asks every time, in
 Auto mode and after `a` too. The card says why, and shows what is filled in around it (the recipient, the subject).

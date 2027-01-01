@@ -44,6 +44,7 @@ import { isReadOnlyTool, nativeClarifyBlock } from '../nativeTools';
 import { isDocumentationFile } from '../agentEfficiency';
 import { teamLabel, type TeamTool } from '../teamTools';
 import { nativeFolder } from '../backgroundGit';
+import { isPath } from './desktop';
 import { isHomeFolder, isSystemFolder } from './folders';
 
 /** Characters per token when sizing text for a window (the editor agent's estimate). */
@@ -92,19 +93,23 @@ const CHAT_COMMAND_DEFINITION: NativeToolDefinition = {
 const DESKTOP_DEFINITION: NativeToolDefinition = {
     name: 'desktop',
     description: 'Read and use the windows of other applications on this computer, through the accessibility interface: by what the controls are and what they are called, not by pixels. '
-        + '"windows" lists the open windows; "read" lists the elements of one (each with a [path], its role, name, value, states and actions); '
+        + '"windows" lists the open windows; "read" lists the elements of one (each with a [path], its role, name, value, states and actions), or with "text" only those that show it, with what is beside them (its row): use that for one thing in a long list or page; '
         + '"click", "type" (replaces a field\'s text), "focus" and "toggle" act on one element, named by its [path] from read or by its name; '
         + '"key" presses keys in the window (on the element, when one is named): a key or a combination, such as enter, escape, tab or ctrl+enter, several with spaces between them. '
+        + 'After a step, its result says what changed in the window: read it again only when you need more. '
+        + '"wait" waits until a text shows in the window ("gone": true: until it is not shown any more; without text: until the window opens, or closes), for what takes time: a page that loads, a message sent. With "seconds": 0 it checks once. '
         + '"open" starts a program (the app you are testing) without waiting for it, and gives its window. '
         + 'A browser builds what its page holds once asked: when a read shows only its own bar and tabs, read it again. '
-        + 'Read the window again after acting to see the effect. Act only on windows the user asked you to use or the program you started; the user approves each step.',
+        + 'Do not say that something is done before the window shows it. Act only on windows the user asked you to use or the program you started; the user approves each step.',
     inputSchema: {
         type: 'object',
         properties: {
-            action: { type: 'string', enum: ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'key', 'open'] },
+            action: { type: 'string', enum: ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'key', 'wait', 'open'] },
             window: { type: 'string', description: 'The window: its id from "windows", its title, or its application\'s name.' },
             element: { type: 'string', description: 'The element: its [path] from "read" (such as 0/1), or its name.' },
-            text: { type: 'string', description: 'type: the text the field should hold.' },
+            text: { type: 'string', description: 'type: the text the field should hold. wait: the text that should show. read: a text to find.' },
+            gone: { type: 'boolean', description: 'wait: until it is not shown any more.' },
+            seconds: { type: 'number', description: 'wait: for how long at most (default 10, 60 at most).' },
             keys: { type: 'string', description: 'key: the keys to press, such as enter, ctrl+enter, shift+tab or "tab tab enter".' },
             command: { type: 'string', description: 'open: the command that starts the program.' },
         },
@@ -308,7 +313,7 @@ symbol: loadConfig
 
 /** With desktop control: how to test a program's window, and the tool in the fenced form. */
 const DESKTOP_PROMPT = `[Desktop]
-You can use other applications' windows through their accessibility interface. To test a program with a window: start it with desktop open, read its window, act on its elements by [path] or name, then read again to check the effect. What a window shows goes to you: use only the windows the user asked for, or the program you started. Fenced form:
+You can use other applications' windows through their accessibility interface. To test a program with a window: start it with desktop open, read its window, act on its elements by [path] or name, and check the effect in what each step says changed; wait for what takes time. What a window shows goes to you: use only the windows the user asked for, or the program you started. Fenced form:
 \`\`\`desktop
 action: click
 window: Codico desktop test
@@ -1200,13 +1205,21 @@ export class StandaloneAgent {
             const visible = written.reduceRight((value, item) => value.slice(0, item.start) + value.slice(item.end), response).trim();
             const calls = nativeCalls.map(call => ({ ...call, id: call.id || randomUUID() }));
             // No more calls written in the text than a reply may write (the batch runs a read written twice once)
-            const requests = calls.length ? calls.map(call => {
+            // A desktop step that names an element by its path cannot rest on a read of the same reply: its result was not seen
+            let looked = false;
+            const seenFirst = (request: ToolCall | string): ToolCall | string => {
+                if (typeof request === 'string' || request.type !== 'desktop') { return request; }
+                if (looked && request.element && /[[/]/.test(request.element) && isPath(request.element)) { return `[desktop] Not run: ${request.action} ${request.element} was written before you saw what the window shows. Take the path, or the name, from the read's result.`; }
+                looked ||= ['read', 'windows', 'wait', 'open'].includes(request.action);
+                return request;
+            };
+            const requests = (calls.length ? calls.map(call => {
                 const tool = nativeToolCallToToolCall(call);
                 if (tool && available.has(tool.type)) { return tool; }
                 // What a desktop call needs, rather than a guess at it
                 return call.name === 'desktop' && available.has('desktop') ? `[desktop] Not run: its arguments could not be used. ${DESKTOP_USAGE}` : `Tool '${call.name}' is unavailable or invalid`;
             }) : written.slice(0, MAX_WRITTEN_CALLS).map(({ tool }) => typeof tool === 'string' || available.has(tool.type)
-                ? tool : `Tool '${tool.type}' is unavailable in the standalone CLI`);
+                ? tool : `Tool '${tool.type}' is unavailable in the standalone CLI`)).map(seenFirst);
             if (!requests.length) {
                 // A prompted check needs a request to call it and another to report the result.
                 const reminder = allowCheck && step + 2 < maxSteps ? scheduler.checks.reminder() : undefined;
@@ -1579,6 +1592,7 @@ export function toolArgument(tool: ToolCall): string {
     if (tool.type === 'debug') { return debugLabel(tool); }
     if (tool.type === 'browser_expect') { return tool.selector ? `${tool.selector}${tool.text !== undefined ? ` "${tool.text.slice(0, 60)}"` : tool.state ? ` ${tool.state}` : ''}` : `"${(tool.text ?? '').slice(0, 60)}"`; }
     if (tool.type === 'chat_command') { return tool.command; }
+    if (tool.type === 'desktop' && tool.action === 'wait') { return `wait ${tool.gone ? 'until gone: ' : ''}${tool.text ? `"${tool.text.slice(0, 60)}" · ` : ''}${tool.window ?? ''}`; }
     if (tool.type === 'desktop') { return tool.action === 'open' ? `open ${tool.launch ?? ''}` : `${tool.action}${tool.element ? ` ${tool.element}` : ''}${tool.text !== undefined ? ` "${tool.text.slice(0, 60)}"` : ''}${tool.window ? ` · ${tool.window}` : ''}`; }
     if (tool.type === 'lsp') { return `${tool.action}${tool.symbol ? ` ${tool.symbol}` : ''}${tool.newName ? ` → ${tool.newName}` : ''} · ${tool.file}${tool.line ? `:${tool.line}` : ''}`; }
     for (const key of ['command', 'filepath', 'dirpath', 'pattern', 'query', 'url', 'task', 'selector', 'content']) {

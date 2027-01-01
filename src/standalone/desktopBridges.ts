@@ -341,29 +341,52 @@ function WindowOf($id) {
     Fail 'gone' 'the window is not open any more'
 }
 function Pattern($element, $pattern) { $found = $null; if ($element.TryGetCurrentPattern($pattern, [ref]$found)) { return $found }; return $null }
-function Describe($element, $path) {
-    $current = $element.Current
+# What a read asks of each element, fetched for a whole window in one call ($live is false): asked one by one, a page of a
+# thousand elements took seconds
+function Found($element, $pattern, $live) { if ($live) { return Pattern $element $pattern }; $found = $null; if ($element.TryGetCachedPattern($pattern, [ref]$found)) { return $found }; return $null }
+function Describe($element, $path, $live = $true) {
+    $view = if ($live) { 'Current' } else { 'Cached' }
+    $current = $element.$view
     $role = ($current.ControlType.ProgrammaticName -replace '^ControlType\.', '') -creplace '([a-z])([A-Z])', '$1 $2'
     $states = New-Object System.Collections.ArrayList
     $actions = New-Object System.Collections.ArrayList
     if (-not $current.IsEnabled) { [void]$states.Add('disabled') }
     if ($current.HasKeyboardFocus) { [void]$states.Add('focused') }
     if ($current.IsOffscreen) { [void]$states.Add('hidden') }
-    if (Pattern $element ([System.Windows.Automation.InvokePattern]::Pattern)) { [void]$actions.Add('click') }
-    $toggle = Pattern $element ([System.Windows.Automation.TogglePattern]::Pattern)
-    if ($toggle) { [void]$actions.Add('toggle'); if ([string]$toggle.Current.ToggleState -eq 'On') { [void]$states.Add('checked') } }
-    $select = Pattern $element ([System.Windows.Automation.SelectionItemPattern]::Pattern)
-    if ($select) { [void]$actions.Add('select'); if ($select.Current.IsSelected) { [void]$states.Add('selected') } }
-    $value = Pattern $element ([System.Windows.Automation.ValuePattern]::Pattern)
-    if ($value -and -not $value.Current.IsReadOnly) { [void]$actions.Add('type') }
+    if (Found $element ([System.Windows.Automation.InvokePattern]::Pattern) $live) { [void]$actions.Add('click') }
+    $toggle = Found $element ([System.Windows.Automation.TogglePattern]::Pattern) $live
+    if ($toggle) { [void]$actions.Add('toggle'); if ([string]$toggle.$view.ToggleState -eq 'On') { [void]$states.Add('checked') } }
+    $select = Found $element ([System.Windows.Automation.SelectionItemPattern]::Pattern) $live
+    if ($select) { [void]$actions.Add('select'); if ($select.$view.IsSelected) { [void]$states.Add('selected') } }
+    $value = Found $element ([System.Windows.Automation.ValuePattern]::Pattern) $live
+    if ($value -and -not $value.$view.IsReadOnly) { [void]$actions.Add('type') }
     $item = [ordered]@{ path = $path; role = $role.ToLower(); name = [string]$current.Name; states = @($states); actions = @($actions) }
-    if ($value) {
-        $text = [string]$value.Current.Value
+    # What a password field holds is never told
+    if ($current.IsPassword) { [void]$states.Add('password'); $item.states = @($states) }
+    elseif ($value) {
+        $text = [string]$value.$view.Value
         if ($text -ne $item.name) { $item.value = $text.Substring(0, [Math]::Min(500, $text.Length)) }
     }
     return $item
 }
+function ReadCache {
+    $cache = New-Object System.Windows.Automation.CacheRequest
+    $cache.TreeScope = [System.Windows.Automation.TreeScope]::Subtree
+    $cache.TreeFilter = [System.Windows.Automation.Automation]::ControlViewCondition
+    $of = [System.Windows.Automation.AutomationElement]
+    foreach ($property in $of::NameProperty, $of::ControlTypeProperty, $of::IsEnabledProperty, $of::HasKeyboardFocusProperty, $of::IsOffscreenProperty, $of::IsPasswordProperty,
+        [System.Windows.Automation.ValuePattern]::ValueProperty, [System.Windows.Automation.ValuePattern]::IsReadOnlyProperty, [System.Windows.Automation.TogglePattern]::ToggleStateProperty,
+        [System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty) { $cache.Add($property) }
+    foreach ($pattern in [System.Windows.Automation.InvokePattern]::Pattern, [System.Windows.Automation.TogglePattern]::Pattern, [System.Windows.Automation.SelectionItemPattern]::Pattern,
+        [System.Windows.Automation.ValuePattern]::Pattern) { $cache.Add($pattern) }
+    return $cache
+}
 function WalkWindow($window, $limit) {
+    # A window that does not give all of it at once is read element by element
+    try { $top = $window.GetUpdatedCache((ReadCache)) } catch { return (Walk $window $limit $true) }
+    return (Walk $top $limit $false)
+}
+function Walk($window, $limit, $live) {
     $elements = New-Object System.Collections.ArrayList
     $more = 0
     $document = $false
@@ -372,11 +395,13 @@ function WalkWindow($window, $limit) {
     while ($stack.Count -gt 0) {
         $entry = $stack.Pop()
         if ($entry[1]) {
-            if ($entry[0].Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) { $document = $true }
-            if ($elements.Count -ge $limit) { $more++ } else { [void]$elements.Add((Describe $entry[0] $entry[1])) }
+            $type = if ($live) { $entry[0].Current.ControlType } else { $entry[0].Cached.ControlType }
+            if ($type -eq [System.Windows.Automation.ControlType]::Document) { $document = $true }
+            if ($elements.Count -ge $limit) { $more++ } else { [void]$elements.Add((Describe $entry[0] $entry[1] $live)) }
         }
         if ($entry[2] -gt 40) { continue }
-        $children = Children $entry[0]
+        $children = if ($live) { Children $entry[0] } else { $entry[0].CachedChildren }
+        if ($null -eq $children) { continue }
         for ($i = $children.Count - 1; $i -ge 0; $i--) {
             $path = if ($entry[1]) { "$($entry[1])/$i" } else { "$i" }
             $stack.Push(@($children[$i], $path, $entry[2] + 1))
@@ -429,14 +454,44 @@ function PressKeys($window, $path, $keys) {
     Add-Type -AssemblyName System.Windows.Forms
     # Once in a session: the type cannot be added twice
     if (-not ('CodicoDesktop.Native' -as [type])) {
-        Add-Type -Namespace CodicoDesktop -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();'
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+namespace CodicoDesktop {
+    public static class Native {
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint kind);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+        [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr window);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int how);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr process);
+        [DllImport("user32.dll")] static extern bool AttachThreadInput(uint one, uint other, bool attach);
+        [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+        // The window itself, or a dialog of it
+        public static bool InFront(IntPtr window) { IntPtr front = GetForegroundWindow(); return front == window || (front != IntPtr.Zero && GetAncestor(front, 3) == window); }
+        // Windows lets a program change what is in front only from the thread that has the keyboard: this one joins it for that
+        public static bool Bring(IntPtr window) {
+            if (InFront(window)) { return true; }
+            if (IsIconic(window)) { ShowWindow(window, 9); }
+            uint holder = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero), self = GetCurrentThreadId();
+            bool joined = holder != 0 && holder != self && AttachThreadInput(self, holder, true);
+            try { BringWindowToTop(window); SetForegroundWindow(window); } finally { if (joined) { AttachThreadInput(self, holder, false); } }
+            for (int i = 0; i < 15; i++) { if (InFront(window)) { return true; } Thread.Sleep(20); }
+            return false;
+        }
+    }
+}
+'@
     }
     $target = if ($path) { At $window $path } else { $null }
     # Keys go to the window in front: this one, or none at all
-    try { $window.SetFocus() } catch { }
+    $handle = [IntPtr]$window.Current.NativeWindowHandle
+    if (-not [CodicoDesktop.Native]::Bring($handle)) { try { $window.SetFocus() } catch { } }
     if ($target) { try { $target.SetFocus() } catch { Fail 'refused' 'it cannot take the focus' } }
     Start-Sleep -Milliseconds 150
-    if ([CodicoDesktop.Native]::GetForegroundWindow() -ne [IntPtr]$window.Current.NativeWindowHandle) {
+    if (-not [CodicoDesktop.Native]::InFront($handle)) {
         Fail 'refused' 'the window could not be brought to the front (Windows keeps the one in front there): click on it, then try again'
     }
     $special = @{ enter = '{ENTER}'; tab = '{TAB}'; escape = '{ESC}'; space = ' '; backspace = '{BACKSPACE}'; delete = '{DELETE}'; up = '{UP}'; down = '{DOWN}'; left = '{LEFT}'; right = '{RIGHT}'; home = '{HOME}'; end = '{END}'; pageup = '{PGUP}'; pagedown = '{PGDN}' }
