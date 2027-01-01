@@ -1191,14 +1191,10 @@ export async function main(argv:string[]):Promise<number> {
     /** Why commands cannot be confined on this computer (undefined: they can); found once, while Codico starts. */
     let sandboxProblem:string|undefined;
     const sandboxKnown=sandboxMissing().then(problem=>{sandboxProblem=problem;});
-    /** Whether commands Auto mode runs unasked are confined: until that is known, they are taken to be. */
-    let sandboxChecked=false;
-    void sandboxKnown.then(()=>{sandboxChecked=true;});
-    const commandsConfined=():boolean=>(config.sandbox??'unattended')!=='off'&&(!sandboxChecked||!sandboxProblem);
     /** What is said when Codico starts to work without asking. */
     const autoWarning=():string=>`  ! Auto mode: Routine edits and checks run without asking. High-risk actions need approval. `+((config.sandbox??'unattended')==='off'?'Commands run with your account\'s full rights.'
         :sandboxProblem?`Commands run with your account's full rights: ${sandboxProblem}.`:'Commands run in a sandbox: they write only in this folder, package caches and temporary folders.')
-        +(opts.allowDesktop?` Desktop control is on: it reads other windows and clicks and types in them without asking (starting a program still asks${commandsConfined()?'':', but for a browser opening a web address'}).`:'');
+        +(opts.allowDesktop?' Desktop control is on: it reads other windows and clicks and types in them without asking (starting a program still asks).':'');
     /**
      * Language servers: started when the agent first changes or asks about a file of their language. A server
      * reads the project and may run its tools (such as the project's own TypeScript), so it is asked once a
@@ -1489,7 +1485,7 @@ export async function main(argv:string[]):Promise<number> {
             try{before=fs.readFileSync(who?path.join(who.cwd,request.filepath!):agent!.workspace.resolve(request.filepath!),'utf8');}catch{/* a new file */}
             openPager(diffView([diffFile(request.filepath!,before,request.proposed)],{paint:p,title:'The proposed change'}));
         };
-        const note=outside&&rule?'Always allowed here, but asked: this request has read web or MCP content.':
+        const note=outside&&rule?'Always allowed here, but asked: this request has read web, MCP or desktop content.':
             outside?'External content requires confirmation · '+reason:kind==='write'&&result.decision==='default'?undefined:reason;
         for(;;){
             const answer=await card(kind,description,forced||(kind==='write'&&result.decision==='ask')?undefined:category,{why:!!keys,edit:canEdit&&!!keys,always:!forced&&request.command!==undefined&&!!keys,note,view,who:who?.name});
@@ -1629,7 +1625,8 @@ export async function main(argv:string[]):Promise<number> {
         // A compacted conversation has no earlier positions to go back to (the files still have theirs).
         if(e.type==='compacted'&&e.ok){for(const mark of marks){mark.history=undefined;}conversation.forgetPlaces();}
         if(e.type==='toolResult'&&e.items){todoItems=lastTasks=e.items;footer.render();}
-        if(e.type==='toolResult'&&(e.tool==='fetch_url'||e.tool==='web_search'||e.tool==='mcp_call'||e.tool==='plugin_call'||/^browser_/.test(e.tool??''))){readOutside=true;}
+        // What a window shows is as foreign as a web page: an email in it can carry instructions
+        if(e.type==='toolResult'&&(e.tool==='fetch_url'||e.tool==='web_search'||e.tool==='mcp_call'||e.tool==='plugin_call'||e.tool==='desktop'||/^browser_/.test(e.tool??''))){readOutside=true;}
         if(e.type==='toolResult'&&(e.tool==='write_file'||e.tool==='edit_file'||e.tool==='run_terminal'||e.tool==='team'||(e.tool==='lsp'&&/^Rename /.test(e.text??'')))){turnChanges++;}
         if(e.type==='toolStart'&&e.tool==='run_terminal'&&notifyEnabled()){
             const command=e.text??'';
@@ -1751,13 +1748,7 @@ export async function main(argv:string[]):Promise<number> {
             const engine=opts.browserEngine??'chromium';
             browser=new CliBrowser(approve,{engine,executablePath:opts.browserPath??browserExecutable(engine)},opts.browserLocal,opts.cwd,policy);
         }
-        if(opts.allowDesktop){
-            desktop=new CliDesktop(approve);
-            // A browser opening web addresses does what a click on a link does: it starts unasked in Auto mode, where no
-            // sandbox confines commands (Windows). Where one does, a program started outside it is always asked.
-            desktop.startsUnasked=()=>(opts.auto||!!opts.yes)&&!commandsConfined();
-            process.once('exit',()=>desktop?.stopAll());
-        }
+        if(opts.allowDesktop){desktop=new CliDesktop(approve);process.once('exit',()=>desktop?.stopAll());}
         if(opts.allowWeb){web=new CliWeb(approve,webChoice,policy);}
         // Other agents, led by this one (/team, --team): each that writes works in a copy of the project.
         let teaming=opts.mode==='agent'&&opts.team;

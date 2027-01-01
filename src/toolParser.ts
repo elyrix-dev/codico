@@ -144,7 +144,8 @@ export interface DesktopTool {
     text?: string;
     /** key: the keys to press (enter, ctrl+enter, shift+tab…). */
     keys?: string;
-    command?: string;
+    /** open: the command line that starts the program (command, in the call). Not named as run_terminal's is: that one may run in the sandbox, this one never does. */
+    launch?: string;
 }
 
 /**
@@ -612,7 +613,7 @@ export function desktopToolFromArgs(args: Record<string, unknown>): DesktopTool 
         const keys = text('keys') ?? text('key') ?? typed?.trim();
         return keys ? { type: 'desktop', action, window, ...(element ? { element } : {}), keys } : null;
     }
-    return { type: 'desktop', action, ...(window ? { window } : {}), ...(element ? { element } : {}), ...(typed !== undefined ? { text: typed } : {}), ...(command ? { command } : {}) };
+    return { type: 'desktop', action, ...(window ? { window } : {}), ...(element ? { element } : {}), ...(typed !== undefined ? { text: typed } : {}), ...(command ? { launch: command } : {}) };
 }
 
 const LSP_ACTIONS = ['definition', 'references', 'hover', 'symbols', 'diagnostics', 'rename'] as const;

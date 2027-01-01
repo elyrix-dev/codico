@@ -1205,7 +1205,7 @@ action or a web page does the same as turning that kind on for the session.
 well-known build and test tools with routine arguments (`npm test *`). Such a rule covers more arguments to that program and
 nothing else: `npm test; rm -rf ~`, `npm test | sh` and `npm test > file` still ask. The rules are kept in
 `~/.codico/workspaces.json`, never read from the project, and `/permissions` lists, adds and forgets them. In a request that
-has read web, browser or MCP content they ask again, because such content could try to steer the command.
+has read web, browser, desktop or MCP content they ask again, because such content could try to steer the command.
 
 **Read-only commands** are the ones that can only look: `git status`, `git diff`, `git log`, `git show`, listing branches
 and tags, `ls`, `dir`, `cat`, `head`, `grep`, `rg`, `find` and the like, and `--version` of the usual tools. The check is
@@ -1528,10 +1528,11 @@ text, and under Wayland. Each step is asked first, because what a window shows g
 actions for the session. In Auto mode, the other steps run without asking.
 
 Starting a program (`desktop open`) asks every time, in Auto mode too, because it runs as you, outside the sandbox, until
-Codico ends. There is one exception: a browser given only web addresses, on a system where no sandbox confines commands
-(Windows). Auto mode starts it without asking, as it already runs a command that opens a link. Codico then starts it
-directly, without a shell, so the `&` in an address cannot start another command. On Windows, a program named without
-its folder is also found where Windows' own `start` finds it, so `chrome` works although Chrome is not on the PATH.
+Codico ends. A browser opening a web address asks too: text in a window could ask for an address that carries away what was
+read. What a window shows counts as outside content, so once a request has read one, commands beyond read-only ones ask
+again in it. A browser given only web addresses is started without a shell, so the `&` in an address cannot start another
+command. On Windows, a program named without its folder is also found where Windows' own `start` finds it, so `chrome`
+works although Chrome is not on the PATH.
 When the program hands its work to a copy already running (Chrome opening a tab), Codico says which window opened or
 changed.
 

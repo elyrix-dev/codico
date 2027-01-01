@@ -1579,7 +1579,7 @@ export function toolArgument(tool: ToolCall): string {
     if (tool.type === 'debug') { return debugLabel(tool); }
     if (tool.type === 'browser_expect') { return tool.selector ? `${tool.selector}${tool.text !== undefined ? ` "${tool.text.slice(0, 60)}"` : tool.state ? ` ${tool.state}` : ''}` : `"${(tool.text ?? '').slice(0, 60)}"`; }
     if (tool.type === 'chat_command') { return tool.command; }
-    if (tool.type === 'desktop') { return tool.action === 'open' ? `open ${tool.command ?? ''}` : `${tool.action}${tool.element ? ` ${tool.element}` : ''}${tool.text !== undefined ? ` "${tool.text.slice(0, 60)}"` : ''}${tool.window ? ` · ${tool.window}` : ''}`; }
+    if (tool.type === 'desktop') { return tool.action === 'open' ? `open ${tool.launch ?? ''}` : `${tool.action}${tool.element ? ` ${tool.element}` : ''}${tool.text !== undefined ? ` "${tool.text.slice(0, 60)}"` : ''}${tool.window ? ` · ${tool.window}` : ''}`; }
     if (tool.type === 'lsp') { return `${tool.action}${tool.symbol ? ` ${tool.symbol}` : ''}${tool.newName ? ` → ${tool.newName}` : ''} · ${tool.file}${tool.line ? `:${tool.line}` : ''}`; }
     for (const key of ['command', 'filepath', 'dirpath', 'pattern', 'query', 'url', 'task', 'selector', 'content']) {
         if (typeof t[key] === 'string' && t[key]) { return (t[key] as string).split(/\r?\n/)[0].slice(0, 400); }

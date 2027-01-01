@@ -254,11 +254,6 @@ const HOLDERS = new Set(['panel', 'filler', 'grouping', 'section', 'pane', 'grou
 
 export class CliDesktop {
     private readonly started = new Set<ChildProcess>();
-    /**
-     * Whether a program may start without asking: a browser given only web addresses, where Auto mode lets commands
-     * run unasked and no sandbox confines them (see open). Unset: starting a program always asks.
-     */
-    startsUnasked?: () => boolean;
 
     constructor(private readonly approve: CliApproval, private readonly platform: NodeJS.Platform = process.platform,
         private readonly bridge: BridgeRunner = bridgeRunner(platform), private readonly env: NodeJS.ProcessEnv = process.env) { }
@@ -313,7 +308,7 @@ export class CliDesktop {
     }
 
     async run(tool: DesktopTool, signal: AbortSignal): Promise<string> {
-        if (tool.action === 'open') { return this.open(tool.command ?? '', signal); }
+        if (tool.action === 'open') { return this.open(tool.launch ?? '', signal); }
         if (tool.action === 'windows') {
             if (!await this.approve('command', 'Desktop: list the open windows (their titles go to the model)')) { return 'Denied: the user did not approve listing the windows'; }
             const windows = await this.windows(signal, true);
@@ -383,16 +378,16 @@ export class CliDesktop {
 
     /**
      * Starts the program to test, without waiting for it; it ends with Codico. Accessibility is on for it. It runs as the
-     * person, outside the sandbox, so it is asked first: all but a browser given only web addresses, which opens them as a
-     * click on a link would, and starts unasked where startsUnasked says so. That one is started directly, without a
-     * shell, which would read the & of an address as the start of another command.
+     * person, outside the sandbox, so it is asked every time. That goes for a browser opening a web address too: text read
+     * in a window could ask for one that carries what was read away. A browser given only web addresses is started
+     * directly, without a shell, which would read the & of an address as the start of another command.
      */
     private async open(command: string, signal: AbortSignal): Promise<string> {
         if (!command.trim()) { return '[desktop] Give the command that starts the program.'; }
         const resolved = resolveProgram(command, process.cwd(), this.platform);
         const browsing = resolved.program ? addressesFor(resolved.program, resolved.rest) : undefined;
         const description = `Desktop: start the program ${command}\nIt runs as you, outside the sandbox, until Codico ends.`;
-        if (!(browsing && this.startsUnasked?.()) && !await this.approve('command', description, true)) { return 'Denied: the user did not approve starting the program'; }
+        if (!await this.approve('command', description, true)) { return 'Denied: the user did not approve starting the program'; }
         const env: NodeJS.ProcessEnv = { ...this.env, QT_LINUX_ACCESSIBILITY_ALWAYS_ON: '1', QT_ACCESSIBILITY: '1' };
         // Editors and terminals turn accessibility off for what they start (VS Code: NO_AT_BRIDGE=1).
         delete env.NO_AT_BRIDGE;
