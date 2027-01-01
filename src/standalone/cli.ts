@@ -35,7 +35,7 @@ import { StdioMcp, loadMcpConfig } from './mcp';
 import { CliBrowser } from './browser';
 import { BROWSER_ENGINES, browserEngine, browserExecutable, type BrowserEngine } from './browserEngine';
 import { browserCommand, BROWSER_HELP } from './commands/browser';
-import { CliDesktop } from './desktop';
+import { CliDesktop, STOP_KEYS_NAME, watchStopKey } from './desktop';
 import { AppRunner } from '../appRunner';
 import { CliDebugger } from './debugger';
 import { CliWeb } from './web';
@@ -1194,7 +1194,7 @@ export async function main(argv:string[]):Promise<number> {
     /** What is said when Codico starts to work without asking. */
     const autoWarning=():string=>`  ! Auto mode: Routine edits and checks run without asking. High-risk actions need approval. `+((config.sandbox??'unattended')==='off'?'Commands run with your account\'s full rights.'
         :sandboxProblem?`Commands run with your account's full rights: ${sandboxProblem}.`:'Commands run in a sandbox: they write only in this folder, package caches and temporary folders.')
-        +(opts.allowDesktop?' Desktop control is on: it reads other windows and clicks and types in them without asking (starting a program still asks).':'');
+        +(opts.allowDesktop?' Desktop control is on: it reads other windows and clicks and types in them without asking. Steps that look as if they send, pay, delete or confirm something still ask, and so does starting a program.':'');
     /**
      * Language servers: started when the agent first changes or asks about a file of their language. A server
      * reads the project and may run its tools (such as the project's own TypeScript), so it is asked once a
@@ -1358,7 +1358,7 @@ export async function main(argv:string[]):Promise<number> {
         const partial=hidden>0||head.length>longest||shown.some(line=>line.length>longest);
         const style=(line:string):(text:string)=>string=>kind==='write'?diffStyle(line,e):(text=>text);
         // What is asked, as the person reads it: a change, a command, or a step on another window.
-        const asked=kind==='write'?'Allow this change?':category==='desktop'?'Allow this step on the desktop?':'Allow this command?';
+        const asked=kind==='write'?'Allow this change?':category==='desktop'||/^Desktop: /.test(description)?'Allow this step on the desktop?':'Allow this command?';
         const lines=['',`${e.yellow('?')} ${review.who?`${e.accent(review.who)} ${e.gray('asks:')} `:''}${e.bold(asked)}`,...(review.note?[`  ${e.yellow(review.note)}`]:[]),`  ${e.bold(cut(head))}`,
             ...shown.map(line=>'    '+style(line)(cut(line)))];
         if(partial){lines.push('    '+e.yellow(hidden>0?`… ${hidden} more line${hidden===1?'':'s'} not shown`:'… cut to fit')+e.gray(' · v shows all of it'));}
@@ -1748,7 +1748,29 @@ export async function main(argv:string[]):Promise<number> {
             const engine=opts.browserEngine??'chromium';
             browser=new CliBrowser(approve,{engine,executablePath:opts.browserPath??browserExecutable(engine)},opts.browserLocal,opts.cwd,policy);
         }
-        if(opts.allowDesktop){desktop=new CliDesktop(approve);process.once('exit',()=>desktop?.stopAll());}
+        if(opts.allowDesktop){
+            desktop=new CliDesktop(approve);
+            // Codico works in other windows, where Esc does not reach it: from the first step on, a key stops it from any window
+            let stopKey:ReturnType<typeof watchStopKey>;
+            let usedIn:AbortController|undefined;
+            desktop.using=()=>{
+                if(!running||usedIn===running){return;}
+                const request=usedIn=running;
+                stopKey??=watchStopKey(()=>{
+                    if(!running||running!==usedIn||running.signal.aborted){return;}
+                    warn(pe.yellow(`  ${STOP_KEYS_NAME}: stopped`));
+                    running.abort();
+                });
+                void (stopKey?.ready??Promise.resolve(false)).then(watched=>{
+                    if(running!==request||request.signal.aborted||opts.json){return;}
+                    const spinning=renderer.spinner.active;
+                    renderer.spinner.stop();
+                    warn(pe.gray(`  Codico is using your desktop · ${watched?`${STOP_KEYS_NAME} stops it from any window`:`${interactive?'Esc':'Ctrl+C'} in this terminal stops it`}`));
+                    if(spinning){renderer.spinner.start('Running');}
+                });
+            };
+            process.once('exit',()=>{stopKey?.close();desktop?.stopAll();});
+        }
         if(opts.allowWeb){web=new CliWeb(approve,webChoice,policy);}
         // Other agents, led by this one (/team, --team): each that writes works in a copy of the project.
         let teaming=opts.mode==='agent'&&opts.team;

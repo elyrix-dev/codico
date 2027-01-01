@@ -267,6 +267,38 @@ function run(argv) {
 `;
 
 /**
+ * Windows: looks 30 times a second whether the stop keys are all down, in any window, and says so once each time they are
+ * (watchStopKey). It ends when Codico's process does. The loop is compiled: in PowerShell itself it would cost far more.
+ */
+export const WINDOWS_STOP_WATCHER = String.raw`
+param([int]$Parent, [string]$Keys)
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+public static class CodicoStop {
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    public static void Watch(int parent, int[] keys) {
+        Process owner;
+        try { owner = Process.GetProcessById(parent); } catch { return; }
+        Console.Out.WriteLine("ready"); Console.Out.Flush();
+        bool held = false;
+        for (int round = 0; ; round++) {
+            bool down = Array.TrueForAll(keys, key => (GetAsyncKeyState(key) & 0x8000) != 0);
+            if (down && !held) { Console.Out.WriteLine("stop"); Console.Out.Flush(); }
+            held = down;
+            if (round % 30 == 0 && owner.HasExited) { return; }
+            Thread.Sleep(33);
+        }
+    }
+}
+'@
+[CodicoStop]::Watch($Parent, [int[]]($Keys -split ','))
+`;
+
+/**
  * Windows: UI Automation. One result is written at the end (exit inside a function does not end a script
  * run this way), lists stay lists (-InputObject), and what goes wrong is thrown and answered once.
  */

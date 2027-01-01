@@ -86,7 +86,7 @@ test('keys are asked first, then pressed in the window (on its element when one 
     { op: 'keys', path: '', keys: [{ key: 'enter', modifiers: ['ctrl'] }] },
     { op: 'keys', path: '0/0', keys: [{ key: 'tab', modifiers: [] }, { key: 'tab', modifiers: [] }] },
   ]);
-  assert.deepEqual(asked.slice(-2), ['Desktop: press ctrl+enter in "Mail - Google Chrome"', 'Desktop: press tab tab in "Mail - Google Chrome" on the edit "To"']);
+  assert.deepEqual(asked.slice(-2), ['Desktop: press ctrl+enter in "Mail - Google Chrome"\nThis shortcut sends the message in many programs.','Desktop: press tab tab in "Mail - Google Chrome" on the edit "To"']);
   assert.equal(m.approvalKind('command', asked.at(-1)), 'desktop');
   const before = requests.length;
   assert.match(await run({ action: 'key', window: 'Mail', keys: 'hyper+x' }), /^\[desktop\] "hyper\+x" is not keys to press: give a key or a combination/);

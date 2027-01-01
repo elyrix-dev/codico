@@ -3,15 +3,17 @@
  * acts on their controls through the system's accessibility interface (desktopBridges.ts), by what they
  * are and what they are called, not by pixels: it works with models that read only text, and under
  * Wayland. It can also start the program it tests. Every action is asked first: what a window shows
- * goes to the model.
+ * goes to the model. Where desktop actions are allowed, those that look as if they send, pay, delete or
+ * confirm something are still asked (desktopSafety.ts), and a key stops it from any window (watchStopKey).
  */
 import { ChildProcess, execFile, spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import type { DesktopTool } from '../toolParser';
 import { killWindowsTree } from '../terminalProcess';
 import { findProgram } from './lsp';
-import { LINUX_BRIDGE, MAC_BRIDGE, WINDOWS_BRIDGE } from './desktopBridges';
+import { LINUX_BRIDGE, MAC_BRIDGE, WINDOWS_BRIDGE, WINDOWS_STOP_WATCHER } from './desktopBridges';
 import type { CliApproval } from './nodeWorkspace';
+import { filledFields, riskyControl, riskyKeys } from './desktopSafety';
 
 export interface DesktopWindow { id: string; app: string; title: string; pid: number; role?: string }
 export interface DesktopElement { path: string; role: string; name: string; value?: string; states: string[]; actions: string[] }
@@ -79,6 +81,39 @@ function windowsHelper(): BridgeRunner {
     };
     runner.close = stop;
     return runner;
+}
+
+/** The keys that stop Codico from any window, on Windows: Ctrl, Alt and Escape together (their virtual key codes). */
+const STOP_KEYS = [0x11, 0x12, 0x1B];
+export const STOP_KEYS_NAME = 'Ctrl+Alt+Esc';
+
+/**
+ * Calls `onStop` when the stop keys are held down together, whatever window is in front: Codico works in other windows,
+ * and Esc stops it only in its own. The keys are looked at, not taken, so every session that uses the desktop stops.
+ * `ready`: whether they are watched. Windows only; undefined elsewhere. The watcher ends with Codico, however it ends.
+ */
+export function watchStopKey(onStop: () => void, keys: readonly number[] = STOP_KEYS): { ready: Promise<boolean>; close(): void } | undefined {
+    if (process.platform !== 'win32') { return undefined; }
+    const script = `& { ${WINDOWS_STOP_WATCHER} } ${process.pid} '${keys.join(',')}'`;
+    const child = spawn('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const ready = new Promise<boolean>(resolve => {
+        let said = '';
+        child.stdout!.setEncoding('utf8');
+        child.stdout!.on('data', (chunk: string) => {
+            said += chunk;
+            for (let end = said.indexOf('\n'); end >= 0; end = said.indexOf('\n')) {
+                const line = said.slice(0, end).trim();
+                said = said.slice(end + 1);
+                if (line === 'ready') { resolve(true); } else if (line === 'stop') { onStop(); }
+            }
+        });
+        child.on('exit', () => resolve(false));
+        child.on('error', () => resolve(false));
+    });
+    child.unref();
+    (child.stdout as unknown as { unref?: () => void }).unref?.();
+    return { ready, close: () => { if (child.exitCode === null) { child.kill(); } } };
 }
 
 export function bridgeRunner(platform: NodeJS.Platform = process.platform): BridgeRunner {
@@ -254,6 +289,8 @@ const HOLDERS = new Set(['panel', 'filler', 'grouping', 'section', 'pane', 'grou
 
 export class CliDesktop {
     private readonly started = new Set<ChildProcess>();
+    /** Called before each step: the host watches for the stop key from then on. */
+    using?: () => void;
 
     constructor(private readonly approve: CliApproval, private readonly platform: NodeJS.Platform = process.platform,
         private readonly bridge: BridgeRunner = bridgeRunner(platform), private readonly env: NodeJS.ProcessEnv = process.env) { }
@@ -308,6 +345,7 @@ export class CliDesktop {
     }
 
     async run(tool: DesktopTool, signal: AbortSignal): Promise<string> {
+        this.using?.();
         if (tool.action === 'open') { return this.open(tool.launch ?? '', signal); }
         if (tool.action === 'windows') {
             if (!await this.approve('command', 'Desktop: list the open windows (their titles go to the model)')) { return 'Denied: the user did not approve listing the windows'; }
@@ -338,7 +376,9 @@ export class CliDesktop {
         if (typeof element === 'string') { return `[desktop] ${element}`; }
         const what = `${element.role}${element.name ? ` "${element.name}"` : ''}`;
         const description = tool.action === 'type' ? `Desktop: type "${(tool.text ?? '').slice(0, 200)}" into the ${what} in ${shown}` : `Desktop: ${tool.action} the ${what} in ${shown}`;
-        if (!await this.approve('command', description)) { return `Denied: the user did not approve the desktop action`; }
+        const risk = tool.action === 'click' || tool.action === 'toggle' ? riskyControl(element) : undefined;
+        if (!await this.allowed(description, risk, read.elements)) { return `Denied: the user did not approve the desktop action`; }
+        if (signal.aborted) { return 'Stopped'; }
         const done = await this.ask<{ ok: boolean; element?: DesktopElement }>({ op: 'act', window: window.id, path: element.path, action: tool.action, text: tool.text ?? '' }, signal);
         // A click can open or close a window (Send closes Gmail's compose window): the next step lists them again
         this.listed = undefined;
@@ -346,6 +386,12 @@ export class CliDesktop {
         const after = done.element ? `\nNow: ${elementLine({ ...plainElement(done.element), path: element.path }).trim()}` : '';
         const verb = { click: 'Clicked', type: 'Typed into', focus: 'Focused', toggle: 'Toggled' }[tool.action as 'click' | 'type' | 'focus' | 'toggle'];
         return `${verb} the ${what} in ${shown}.${after}\nRead the window again to see what else changed.`;
+    }
+
+    /** Whether a step may go: one with a `risk` is asked every time, saying why and what is filled in around it. */
+    private allowed(description: string, risk: string | undefined, elements: readonly DesktopElement[]): Promise<boolean> {
+        if (!risk) { return this.approve('command', description); }
+        return this.approve('command', [description, risk, ...filledFields(elements)].join('\n'), true);
     }
 
     /**
@@ -358,9 +404,10 @@ export class CliDesktop {
             return `[desktop] "${(tool.keys ?? '').slice(0, 60)}" is not keys to press: give a key or a combination, such as enter, tab, escape, ctrl+enter or shift+tab, several with spaces between them (tab tab enter).`;
         }
         let element: DesktopElement | undefined;
-        if (tool.element) {
-            const read = await this.read(window, 2000, signal);
-            if (typeof read === 'string') { return `[desktop] ${read}`; }
+        // What has the focus tells what some keys do: the window is read for them, and when an element is named
+        const read = tool.element || riskyKeys(keys, undefined) ? await this.read(window, 2000, signal) : undefined;
+        if (typeof read === 'string') { return `[desktop] ${read}`; }
+        if (tool.element && read) {
             const found = matchElement(read.elements, tool.element);
             if (typeof found === 'string') { return `[desktop] ${found}`; }
             element = found;
@@ -368,7 +415,10 @@ export class CliDesktop {
         const shown = `"${window.title || window.app}"`;
         const where = element ? ` on the ${element.role}${element.name ? ` "${element.name}"` : ''}` : '';
         const pressed = keysLine(keys);
-        if (!await this.approve('command', `Desktop: press ${pressed} in ${shown}${where}`)) { return 'Denied: the user did not approve the desktop action'; }
+        // Of those with the focus (a window, its page, a field in it), the last is the innermost
+        const risk = riskyKeys(keys, element ?? read?.elements.filter(one => one.states.includes('focused')).pop());
+        if (!await this.allowed(`Desktop: press ${pressed} in ${shown}${where}`, risk, read?.elements ?? [])) { return 'Denied: the user did not approve the desktop action'; }
+        if (signal.aborted) { return 'Stopped'; }
         const done = await this.ask<{ ok: boolean; element?: DesktopElement }>({ op: 'keys', window: window.id, path: element?.path ?? '', keys }, signal);
         this.listed = undefined;
         if (isError(done)) { return `[desktop] Could not press ${pressed}: ${explain(done, this.platform)}`; }
