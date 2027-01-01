@@ -80,7 +80,7 @@ test('keys are asked first, then pressed in the window (on its element when one 
   assert.match(await run({ action: 'read', window: 'Mail' }), /The page itself is not in what this browser shows yet: it builds it once asked\. Read the window again in a moment\.$/);
   built = true;
   assert.doesNotMatch(await run({ action: 'read', window: 'Mail' }), /not in what this browser shows/);
-  assert.equal(await run({ action: 'key', window: 'Mail', keys: 'Ctrl+Enter' }), 'Pressed ctrl+enter in "Mail - Google Chrome".\nRead the window again to see what it did.');
+  assert.equal(await run({ action: 'key', window: 'Mail', keys: 'Ctrl+Enter' }), 'Pressed ctrl+enter in "Mail - Google Chrome".\nNothing else changed in the window so far. If it takes time, wait for the text that should show.');
   assert.match(await run({ action: 'key', window: 'Mail', element: 'To', keys: 'tab tab' }), /^Pressed tab tab in "Mail - Google Chrome" on the edit "To"\.\nNow: \[0\/0\] edit "To"/);
   assert.deepEqual(requests.filter(request => request.op === 'keys').map(({ op, path, keys }) => ({ op, path, keys })), [
     { op: 'keys', path: '', keys: [{ key: 'enter', modifiers: ['ctrl'] }] },
@@ -105,7 +105,7 @@ test('what a Gmail run stumbled on: marks not seen in names, a path written as s
   assert.deepEqual(call({ action: 'open', program: 'chrome', args: '"https://mail.google.com"' }), { type: 'desktop', action: 'open', launch: 'chrome "https://mail.google.com"' });
   assert.deepEqual(call({ action: 'launch', program: 'C:\\Program Files\\App\\app.exe' }), { type: 'desktop', action: 'open', launch: '"C:\\Program Files\\App\\app.exe"' });
   assert.deepEqual(m.parseToolCalls('```desktop\naction: open\nprogram: chrome\nargs: "https://mail.google.com"\n```'), [{ type: 'desktop', action: 'open', launch: 'chrome "https://mail.google.com"' }]);
-  assert.match(m.unreadableFenceResult('desktop'), /^\[desktop\] Not run: this block could not be read\. desktop takes action: windows, read, click, type, focus, toggle, key or open\. [\s\S]*open needs command: \(the whole command line\)\.$/);
+  assert.match(m.unreadableFenceResult('desktop'), /^\[desktop\] Not run: this block could not be read\. desktop takes action: windows, read, click, type, focus, toggle, key, wait or open\. [\s\S]*open needs command: \(the whole command line\)\.$/);
 
   // A window that has another id by the time it is read is found again, by its program and title, and acted on there
   let moved = false;
@@ -226,10 +226,10 @@ test('the windows are listed once for a step and the next, and again after an ac
   const run = tool => desktop.run({ type: 'desktop', ...tool }, signal());
   await run({ action: 'read', window: 'notes' });
   await run({ action: 'click', window: 'notes', element: 'Save' });
-  assert.deepEqual(requests, ['windows', 'read', 'read', 'act'], 'the list of a moment ago, for the click');
+  assert.deepEqual(requests, ['windows', 'read', 'read', 'act', 'read', 'windows'], 'the list of a moment ago, for the click; then what it changed, and the windows as they are now');
   requests.length = 0;
   await run({ action: 'read', window: 'notes' });
-  assert.deepEqual(requests, ['windows', 'read'], 'listed again after the click');
+  assert.deepEqual(requests, ['read'], 'the list made after the click');
   requests.length = 0;
   extra = true;
   assert.match(await run({ action: 'read', window: 'todo' }), /^Window "todo\.txt"/, 'a window that opened since the list is found');
@@ -287,7 +287,7 @@ test('each step is asked first and says what it did; a refusal stops it', async 
   assert.equal(await run({ action: 'windows' }), '2 open windows:\n- 41:0:0 "notes.txt" · gedit\n- 77:3:0 "Codico desktop test" · myapp');
   const read = await run({ action: 'read', window: 'codico' });
   assert.equal(read, 'Window "Codico desktop test" (myapp, 77:3:0): 4 elements. Act on one by its [path] or its name.\n  [0/0] text "Name" (editable) · type\n  [0/1] button "Greet" · click\n    [0/1/0] label "Greet"\n  [0/2] label "Nobody yet"');
-  assert.match(await run({ action: 'type', window: 'codico', element: 'Name', text: 'Ada' }), /^Typed into the text "Name" in "Codico desktop test"\.\nNow: \[0\/0\] text "Name" = "Ada" \(editable\) · type\nRead the window again/);
+  assert.match(await run({ action: 'type', window: 'codico', element: 'Name', text: 'Ada' }), /^Typed into the text "Name" in "Codico desktop test"\.\nNow: \[0\/0\] text "Name" = "Ada" \(editable\) · type\nNothing else changed in the window/);
   assert.match(await run({ action: 'click', window: 'codico', element: 'Greet' }), /^Clicked the button "Greet" in "Codico desktop test"\./);
   assert.match(await run({ action: 'read', window: 'codico' }), /\[0\/2\] label "Hello, Ada"/);
   assert.deepEqual(acted.map(a => [a.path, a.action, a.text]), [['0/0', 'type', 'Ada'], ['0/1', 'click', '']]);

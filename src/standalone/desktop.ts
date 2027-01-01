@@ -36,8 +36,9 @@ function windowsHelper(): BridgeRunner {
     let queue: Promise<unknown> = Promise.resolve();
     const stop = (): void => { const running = child; child = undefined; buffer = ''; if (running && running.exitCode === null) { running.kill(); } };
     const start = (): ChildProcess => {
-        const script = Buffer.from(`& { ${WINDOWS_BRIDGE} }`, 'utf16le').toString('base64');
-        const started = spawn('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', script], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+        // Its program is the first line it is given: a command line holds 32,767 characters, fewer than it takes encoded
+        const first = '& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()))))';
+        const started = spawn('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', first], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
         started.stdout!.setEncoding('utf8');
         started.stdout!.on('data', (chunk: string) => {
             buffer += chunk;
@@ -58,6 +59,7 @@ function windowsHelper(): BridgeRunner {
         started.on('error', error => ended(error));
         // A helper that ended while a request was written to it: that request fails, Codico goes on
         started.stdin!.on('error', error => ended(error));
+        started.stdin!.write(Buffer.from(WINDOWS_BRIDGE, 'utf8').toString('base64') + '\n');
         // Idle, it keeps nothing running: a one-shot run ends when its work does
         started.unref();
         (started.stdin as unknown as { unref?: () => void }).unref?.();
@@ -257,13 +259,20 @@ export function addressesFor(program: string, rest: string): { program: string; 
 /** Actions that do something to an element, not to its text (GTK gives labels clipboard and menu actions). */
 const doing = (element: DesktopElement): string[] => element.actions.filter(action => !/^(?:clipboard|selection|link|menu)\./.test(action));
 
+/** A path, as read shows it ([0/1]) or without its brackets. */
+const PATH = /^\[?(\d+(?:\/\d+)*)\]?$/;
+/** Whether an element is named by its path in the window, rather than by its name. */
+export const isPath = (element: string): boolean => PATH.test(plain(element).trim());
+
 /** The element a name stands for: a path from `read`, else a name; when several have it, the one that can be used. */
 export function matchElement(elements: DesktopElement[], typed: string): DesktopElement | string {
     // A path as read shows it, [0/1], is the path 0/1
     const wanted = plain(typed).trim().replace(/^\[([\d/]+)\]$/, '$1');
-    const byPath = elements.find(element => element.path === wanted);
-    if (byPath) { return byPath; }
     const lower = wanted.toLowerCase();
+    // A bare number can be a name: the 7 of a calculator. In brackets, it is a path
+    const key = /^\d+$/.test(plain(typed).trim()) ? elements.find(element => element.name.toLowerCase() === lower && doing(element).length) : undefined;
+    const byPath = key ? undefined : elements.find(element => element.path === wanted);
+    if (byPath) { return byPath; }
     const named = elements.filter(element => element.name.toLowerCase() === lower || (element.value ?? '').toLowerCase() === lower);
     const usable = named.filter(element => doing(element).length);
     const shown = usable.filter(element => !element.states.includes('hidden'));
@@ -284,11 +293,60 @@ export function elementLine(element: DesktopElement): string {
     return `${'  '.repeat(Math.min(depth, 12))}[${element.path}] ${element.role}${element.name ? ` "${element.name.replace(/\s+/g, ' ').slice(0, 120)}"` : ''}${value}${states}${actions}`;
 }
 
+/** What says the same thing in two reads of a window, wherever it is now: its role, name, value and states but the focus, and for a row, whether it is scrolled to. */
+const sameness = (element: DesktopElement): string => JSON.stringify([element.role, element.name, element.value ?? '',
+    element.states.filter(state => state !== 'focused' && !(state === 'hidden' && /item|row|cell/.test(element.role))).sort()]);
+
+/** What a window shows that it did not before, and what it no longer shows. Moved elements are no change. */
+export function windowChanges(before: readonly DesktopElement[], after: readonly DesktopElement[]): { shown: DesktopElement[]; gone: DesktopElement[] } {
+    const without = (from: readonly DesktopElement[], others: readonly DesktopElement[]): DesktopElement[] => {
+        const left = new Map<string, number>();
+        for (const element of others) { const key = sameness(element); left.set(key, (left.get(key) ?? 0) + 1); }
+        return from.filter(element => { const key = sameness(element); const count = left.get(key) ?? 0; if (count) { left.set(key, count - 1); } return !count && !isHolder(element); });
+    };
+    return { shown: without(after, before), gone: without(before, after) };
+}
+
+/** The elements that show a text, in their name or value, whatever its case and spaces. */
+export function showing(elements: readonly DesktopElement[], text: string): DesktopElement[] {
+    const fold = (value: string): string => plain(value).replace(/\s+/g, ' ').trim().toLowerCase();
+    const wanted = fold(text);
+    return elements.filter(element => fold(element.name).includes(wanted) || fold(element.value ?? '').includes(wanted));
+}
+
+/** What is beside an element: those with the same parent, such as the cells of its row, in the order of the window. */
+function beside(elements: readonly DesktopElement[], found: readonly DesktopElement[]): DesktopElement[] {
+    const parent = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
+    const kept = new Set<DesktopElement>(found);
+    for (const one of found.slice(0, 20)) {
+        const beside = elements.filter(element => parent(element.path) === parent(one.path));
+        if (beside.length <= 30) { for (const element of beside) { kept.add(element); } }
+        // A cell whose text is in an element of its own: the texts of the cells beside it
+        const cell = parent(one.path);
+        const cells = cell ? elements.filter(element => element.path.startsWith(`${parent(cell)}/`)) : [];
+        if (cells.length <= 30) { for (const element of cells) { kept.add(element); } }
+    }
+    return elements.filter(element => kept.has(element));
+}
+
+/** Waits, or less when the request is stopped. */
+const pause = (ms: number, signal: AbortSignal): Promise<void> => new Promise(resolve => {
+    if (signal.aborted) { resolve(); return; }
+    const done = (): void => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+});
+
 /** Roles that only hold others: left out of what the model reads when they have no name, value or action. */
 const HOLDERS = new Set(['panel', 'filler', 'grouping', 'section', 'pane', 'group', 'custom', 'unknown', 'layered pane', 'scroll pane', 'viewport', 'redundant object']);
+const isHolder = (element: DesktopElement): boolean => HOLDERS.has(element.role) && !element.name && element.value === undefined && !doing(element).length;
 
 export class CliDesktop {
     private readonly started = new Set<ChildProcess>();
+    /** Windows whose content may go to the model: read, or waited on, once the person allowed it. Steps in them say what changed. */
+    private readonly seen = new Set<string>();
+    /** What the model was shown in each window, by path: a path is taken only for the element it was shown there. */
+    private readonly told = new Map<string, Map<string, string>>();
     /** Called before each step: the host watches for the stop key from then on. */
     using?: () => void;
 
@@ -344,6 +402,32 @@ export class CliDesktop {
         return isError(read) ? explain(read, this.platform) : { elements: (read.elements ?? []).map(plainElement), more: read.more ?? 0 };
     }
 
+    /** The model is shown these elements; `all`: the whole window, in place of what it was shown before. */
+    private tell(window: DesktopWindow, elements: readonly DesktopElement[], all = false): void {
+        const told = all ? new Map<string, string>() : this.told.get(window.id) ?? new Map<string, string>();
+        for (const element of elements) { told.set(element.path, `${element.role} "${element.name}"`); }
+        this.told.set(window.id, told);
+    }
+
+    /**
+     * Why a path cannot be taken, or undefined when it can: it must be where the model was shown this element. One it made
+     * up, or that now leads to another element (a dialog opened, a row went), could click anything.
+     */
+    private stray(window: DesktopWindow, element: DesktopElement, typed: string): string | undefined {
+        if (plain(typed).trim().replace(PATH, '$1') !== element.path) { return undefined; }
+        const shown = this.told.get(window.id)?.get(element.path);
+        if (shown === undefined) { return `[desktop] Not done: [${element.path}] is not a path you were shown in this window. Read it, then take the path, or the name, from what it shows.`; }
+        const now = `${element.role} "${element.name}"`;
+        return shown === now ? undefined : `[desktop] Not done: at [${element.path}] there was the ${shown}, and now there is the ${now}. Read the window again.`;
+    }
+
+    /** The other windows of the same program, for what is not in this one (a dialog, details in a window of their own). */
+    private async siblings(window: DesktopWindow, signal: AbortSignal): Promise<string> {
+        const windows = await this.windows(signal);
+        const others = typeof windows === 'string' ? [] : windows.filter(other => other.pid === window.pid && other.id !== window.id);
+        return others.length ? `\nOther windows of this program: ${others.slice(0, 6).map(w => `${w.id} "${w.title || '(no title)'}"`).join(', ')}` : '';
+    }
+
     async run(tool: DesktopTool, signal: AbortSignal): Promise<string> {
         this.using?.();
         if (tool.action === 'open') { return this.open(tool.launch ?? '', signal); }
@@ -354,19 +438,30 @@ export class CliDesktop {
             return windows.length ? `${windows.length} open window${windows.length === 1 ? '' : 's'}:\n${windows.map(w => `- ${w.id} "${w.title || '(no title)'}" · ${w.app || 'unknown app'}`).join('\n')}`
                 : 'No window is open that the accessibility interface can see.';
         }
+        if (tool.action === 'wait') { return this.wait(tool, signal); }
         const window = await this.window(tool.window, signal);
         if (typeof window === 'string') { return `[desktop] ${window}`; }
         const shown = `"${window.title || window.app}"`;
         if (tool.action === 'read') {
             if (!await this.approve('command', `Desktop: read the window ${shown} of ${window.app} (what it shows goes to the model)`)) { return 'Denied: the user did not approve reading the window'; }
-            const read = await this.read(window, 400, signal);
+            const read = await this.read(window, tool.text ? 5000 : 400, signal);
             if (typeof read === 'string') { return `[desktop] ${read}`; }
-            const lines = read.elements.filter(e => !(HOLDERS.has(e.role) && !e.name && e.value === undefined && !doing(e).length)).map(elementLine);
+            if (tool.text) {
+                this.seen.add(window.id);
+                const found = showing(read.elements, tool.text);
+                const near = beside(read.elements, found).filter(e => !isHolder(e));
+                this.tell(window, near.slice(0, 120));
+                return found.length ? [`"${tool.text}" in the window ${shown}, ${found.length} time${found.length === 1 ? '' : 's'}, with what is beside it:`, ...near.slice(0, 120).map(elementLine), ...(near.length > 120 ? [`… ${near.length - 120} more`] : [])].join('\n')
+                    : `[desktop] "${tool.text}" does not show in the window ${shown}. Read it without text to see what it shows.${await this.siblings(window, signal)}`;
+            }
+            const lines = read.elements.filter(e => !isHolder(e)).map(elementLine);
+            this.seen.add(window.id);
+            this.tell(window, read.elements, true);
             // A browser builds what its page holds only once something asks: the first read can have its own bar and tabs only
             const noPage = BROWSERS.test(window.app) && !read.more && !read.elements.some(e => /document|web area/.test(e.role));
             return [`Window ${shown} (${window.app}, ${window.id}): ${lines.length} element${lines.length === 1 ? '' : 's'}. Act on one by its [path] or its name.`, ...lines,
-                ...(read.more ? [`… ${read.more} more not read`] : []),
-                ...(noPage ? ['The page itself is not in what this browser shows yet: it builds it once asked. Read the window again in a moment.'] : [])].join('\n');
+                ...(read.more ? [`… ${read.more} more not read: read it with text, a word of what you look for, to find it`] : []),
+                ...(noPage ? ['The page itself is not in what this browser shows yet: it builds it once asked. Read the window again in a moment.'] : [])].join('\n') + await this.siblings(window, signal);
         }
         if (tool.action === 'key') { return this.press(window, tool, signal); }
         if (!tool.element) { return '[desktop] Name the element: its [path] from desktop read, or its name.'; }
@@ -374,8 +469,11 @@ export class CliDesktop {
         if (typeof read === 'string') { return `[desktop] ${read}`; }
         const element = matchElement(read.elements, tool.element);
         if (typeof element === 'string') { return `[desktop] ${element}`; }
+        const stray = this.stray(window, element, tool.element);
+        if (stray) { return stray; }
         const what = `${element.role}${element.name ? ` "${element.name}"` : ''}`;
         const description = tool.action === 'type' ? `Desktop: type "${(tool.text ?? '').slice(0, 200)}" into the ${what} in ${shown}` : `Desktop: ${tool.action} the ${what} in ${shown}`;
+        const open = this.listed?.windows ?? [];
         const risk = tool.action === 'click' || tool.action === 'toggle' ? riskyControl(element) : undefined;
         if (!await this.allowed(description, risk, read.elements)) { return `Denied: the user did not approve the desktop action`; }
         if (signal.aborted) { return 'Stopped'; }
@@ -384,8 +482,9 @@ export class CliDesktop {
         this.listed = undefined;
         if (isError(done)) { return `[desktop] Could not ${tool.action} the ${what}: ${explain(done, this.platform)}`; }
         const after = done.element ? `\nNow: ${elementLine({ ...plainElement(done.element), path: element.path }).trim()}` : '';
+        if (done.element) { this.tell(window, [{ ...plainElement(done.element), path: element.path }]); }
         const verb = { click: 'Clicked', type: 'Typed into', focus: 'Focused', toggle: 'Toggled' }[tool.action as 'click' | 'type' | 'focus' | 'toggle'];
-        return `${verb} the ${what} in ${shown}.${after}\nRead the window again to see what else changed.`;
+        return `${verb} the ${what} in ${shown}.${after}\n${await this.changesAfter(window, read.elements, tool.action === 'click' || tool.action === 'toggle', signal, done.element && element.path)}${await this.opened(window, open, signal)}`;
     }
 
     /** Whether a step may go: one with a `risk` is asked every time, saying why and what is filled in around it. */
@@ -405,16 +504,19 @@ export class CliDesktop {
         }
         let element: DesktopElement | undefined;
         // What has the focus tells what some keys do: the window is read for them, and when an element is named
-        const read = tool.element || riskyKeys(keys, undefined) ? await this.read(window, 2000, signal) : undefined;
+        const read = tool.element || riskyKeys(keys, undefined) || this.seen.has(window.id) ? await this.read(window, 2000, signal) : undefined;
         if (typeof read === 'string') { return `[desktop] ${read}`; }
         if (tool.element && read) {
             const found = matchElement(read.elements, tool.element);
             if (typeof found === 'string') { return `[desktop] ${found}`; }
+            const stray = this.stray(window, found, tool.element);
+            if (stray) { return stray; }
             element = found;
         }
         const shown = `"${window.title || window.app}"`;
         const where = element ? ` on the ${element.role}${element.name ? ` "${element.name}"` : ''}` : '';
         const pressed = keysLine(keys);
+        const open = this.listed?.windows ?? [];
         // Of those with the focus (a window, its page, a field in it), the last is the innermost
         const risk = riskyKeys(keys, element ?? read?.elements.filter(one => one.states.includes('focused')).pop());
         if (!await this.allowed(`Desktop: press ${pressed} in ${shown}${where}`, risk, read?.elements ?? [])) { return 'Denied: the user did not approve the desktop action'; }
@@ -423,7 +525,86 @@ export class CliDesktop {
         this.listed = undefined;
         if (isError(done)) { return `[desktop] Could not press ${pressed}: ${explain(done, this.platform)}`; }
         const after = element && done.element ? `\nNow: ${elementLine({ ...plainElement(done.element), path: element.path }).trim()}` : '';
-        return `Pressed ${pressed} in ${shown}${where}.${after}\nRead the window again to see what it did.`;
+        return `Pressed ${pressed} in ${shown}${where}.${after}\n${read ? await this.changesAfter(window, read.elements, true, signal, done.element && element?.path) : 'Read the window to see what it did.'}${await this.opened(window, open, signal)}`;
+    }
+
+    /**
+     * What a step changed in the window, so that it is checked without another step: what shows now and did not before, and
+     * what is gone. Only in a window the model may see (seen). `settle`: until it changed and stays so, 1.5 seconds
+     * when nothing does; where a read takes long (not Windows), one read. `told`: the element whose state is said already.
+     */
+    private async changesAfter(window: DesktopWindow, before: readonly DesktopElement[], settle: boolean, signal: AbortSignal, told?: string): Promise<string> {
+        if (!this.seen.has(window.id)) { return 'Read the window again to see what changed.'; }
+        const started = Date.now();
+        let last: string | undefined;
+        for (;;) {
+            const read = await this.ask<{ elements: DesktopElement[] }>({ op: 'read', window: window.id, limit: 2000 }, signal);
+            if (signal.aborted) { return 'Stopped'; }
+            if (isError(read)) { return read.error === 'gone' ? 'The window closed.' : 'Read the window again to see what changed.'; }
+            const others = (elements: readonly DesktopElement[]): DesktopElement[] => elements.filter(element => element.path !== told);
+            const { shown, gone } = windowChanges(others(before), others((read.elements ?? []).map(plainElement)));
+            const now = JSON.stringify([shown.map(sameness), gone.length]);
+            const changed = shown.length + gone.length > 0;
+            if (!settle || this.platform !== 'win32' || (changed && now === last) || Date.now() - started > (changed ? 3000 : 1500)) {
+                if (!changed) { return 'Nothing else changed in the window so far. If it takes time, wait for the text that should show.' + await this.siblings(window, signal); }
+                this.tell(window, shown.slice(0, 25));
+                const lines = shown.slice(0, 25).map(element => elementLine(element).trim());
+                const left = gone.filter(element => element.name || element.value).slice(0, 10).map(element => `${element.role} "${(element.name || element.value || '').replace(/\s+/g, ' ').slice(0, 80)}"`);
+                return [...(lines.length ? [`Now in the window:`, ...lines, ...(shown.length > 25 ? [`… ${shown.length - 25} more: read the window`] : [])] : []),
+                    ...(left.length ? [`No longer there: ${left.join(', ')}${gone.length > left.length ? ` and ${gone.length - left.length} more` : ''}`] : [])].join('\n') || 'The window changed: read it again.';
+            }
+            last = now;
+            await pause(250, signal);
+        }
+    }
+
+    /** The windows of the same program that opened since `before` (a dialog, a message to write). Where listing them is quick: on Windows. */
+    private async opened(window: DesktopWindow, before: readonly DesktopWindow[], signal: AbortSignal): Promise<string> {
+        if (this.platform !== 'win32' || !before.length || signal.aborted) { return ''; }
+        const now = await this.windows(signal, true);
+        const added = typeof now === 'string' ? [] : now.filter(other => other.pid === window.pid && !before.some(old => old.id === other.id));
+        return added.length ? `\nOpened: ${added.slice(0, 5).map(w => `${w.id} "${w.title || '(no title)'}"`).join(', ')}` : '';
+    }
+
+    /** Waits until a text shows in a window, or the window itself opens (`gone`: until it is not there any more). */
+    private async wait(tool: DesktopTool, signal: AbortSignal): Promise<string> {
+        const { text, gone } = tool;
+        if (text && isPath(text) && text.includes('[')) { return `[desktop] ${text} is a path: wait takes a text that should show in the window, such as a word of a message.`; }
+        const wanted = tool.window ?? '';
+        const most = Math.min(60, Math.max(0, tool.seconds ?? 10));
+        const what = text ? `"${text.slice(0, 120)}" ${gone ? 'to go from' : 'in'} the window "${wanted}"` : `the window "${wanted}" to ${gone ? 'close' : 'open'}`;
+        if (!await this.approve('command', `Desktop: wait for ${what}${text ? ' (what it shows goes to the model)' : ''}`)) { return 'Denied: the user did not approve waiting for the window'; }
+        const started = Date.now();
+        const after = (): string => `${((Date.now() - started) / 1000).toFixed(1)} s`;
+        for (;;) {
+            if (signal.aborted) { return 'Stopped'; }
+            const windows = await this.windows(signal, true);
+            if (typeof windows === 'string') { return `[desktop] ${windows}`; }
+            const window = matchWindow(windows, wanted);
+            const missing = typeof window === 'string' && /^No open window/.test(window);
+            if (typeof window === 'string' && !missing) { if (!text && !gone) { return `Open after ${after()}: ${window}`; } if (!gone || text) { return `[desktop] ${window}`; } }
+            if (missing && gone) { return text ? `The window "${wanted}" closed, after ${after()}.` : `Closed after ${after()}.`; }
+            let found: DesktopElement[] = [];
+            if (typeof window !== 'string') {
+                if (!text && !gone) { return `Open after ${after()}: ${window.id} "${window.title}" (${window.app}). Read it with desktop read.`; }
+                if (text) {
+                    const read = await this.read(window, 2000, signal);
+                    if (typeof read !== 'string') {
+                        this.seen.add(window.id);
+                        found = showing(read.elements, text);
+                        if (gone ? !found.length : found.length) {
+                            this.tell(window, found.slice(0, 8));
+                            return gone ? `"${text}" is not shown any more, after ${after()}.` : [`Shown after ${after()}:`, ...found.slice(0, 8).map(element => elementLine(element).trim()), ...(found.length > 8 ? [`… ${found.length - 8} more`] : [])].join('\n');
+                        }
+                    }
+                }
+            }
+            if (Date.now() - started >= most * 1000) {
+                if (missing) { return `[desktop] After ${most} s: ${window as string}`; }
+                return gone ? `[desktop] Still there after ${most} s${found.length ? `: ${elementLine(found[0]).trim()}` : '.'}` : `[desktop] "${text}" does not show in the window after ${most} s. Read the window to see what it shows.${typeof window === 'string' ? '' : await this.siblings(window, signal)}`;
+            }
+            await pause(this.platform === 'win32' ? 300 : 1000, signal);
+        }
     }
 
     /**

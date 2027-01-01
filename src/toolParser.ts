@@ -138,12 +138,16 @@ export interface LspSymbolTool {
  */
 export interface DesktopTool {
     type: 'desktop';
-    action: 'windows' | 'read' | 'click' | 'type' | 'focus' | 'toggle' | 'key' | 'open';
+    action: 'windows' | 'read' | 'click' | 'type' | 'focus' | 'toggle' | 'key' | 'wait' | 'open';
     window?: string;
     element?: string;
     text?: string;
     /** key: the keys to press (enter, ctrl+enter, shift+tab…). */
     keys?: string;
+    /** wait: until the text is not shown any more (or the window closed), instead of shown. */
+    gone?: boolean;
+    /** wait: for how long at most; 0 looks once. */
+    seconds?: number;
     /** open: the command line that starts the program (command, in the call). Not named as run_terminal's is: that one may run in the sandbox, this one never does. */
     launch?: string;
 }
@@ -521,7 +525,7 @@ export function parseToolBody(toolType: string, body: string): ToolCall[] {
             break;
         }
         case 'desktop': {
-            const tool = desktopToolFromArgs({ action: extractField(body, 'action'), window: extractField(body, 'window'), element: extractField(body, 'element'), text: extractField(body, 'text'), keys: extractField(body, 'keys') ?? extractField(body, 'key'),
+            const tool = desktopToolFromArgs({ action: extractField(body, 'action'), window: extractField(body, 'window'), element: extractField(body, 'element'), text: extractField(body, 'text'), keys: extractField(body, 'keys') ?? extractField(body, 'key'), gone: extractField(body, 'gone'), seconds: extractField(body, 'seconds'),
                 command: extractField(body, 'command'), program: extractField(body, 'program'), args: extractField(body, 'args') ?? extractField(body, 'arguments') });
             if (tool) { tools.push(tool); }
             break;
@@ -579,15 +583,16 @@ export function chatCommandToolFromArgs(args: Record<string, unknown>): ChatComm
     return { type: 'chat_command', command, ...(args.create === true ? { create: true } : {}), ...(goOn === false ? { goOn: false } : {}) };
 }
 
-const DESKTOP_ACTIONS = ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'key', 'open'] as const;
+const DESKTOP_ACTIONS = ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'key', 'wait', 'open'] as const;
 /** The names models give the actions (list the windows, press a key, launch a program). */
 const DESKTOP_ALIASES: Record<string, DesktopTool['action']> = {
     list: 'windows', list_windows: 'windows', 'list-windows': 'windows', press: 'key', keys: 'key', hotkey: 'key', shortcut: 'key', launch: 'open', start: 'open',
+    wait_for: 'wait', waitfor: 'wait', 'wait-for': 'wait', verify: 'wait', check: 'wait', expect: 'wait',
 };
 
 /** What a desktop call needs, said when one cannot be used: the model otherwise guesses. */
-export const DESKTOP_USAGE = 'desktop takes action: windows, read, click, type, focus, toggle, key or open. All but windows and open need window: (its id, its title or its application). '
-    + 'click, type, focus and toggle need element: (its path from read, or its name); type needs text:, key needs keys: (such as enter, ctrl+enter, or tab tab enter), '
+export const DESKTOP_USAGE = 'desktop takes action: windows, read, click, type, focus, toggle, key, wait or open. All but windows and open need window: (its id, its title or its application). '
+    + 'click, type, focus and toggle need element: (its path from read, or its name); type needs text:, key needs keys: (such as enter, ctrl+enter, or tab tab enter), wait takes text: (what should show; without it, the window itself), gone: true and seconds:, '
     + 'and open needs command: (the whole command line).';
 
 /** A desktop call from the model's arguments, or null when it lacks what its action needs. */
@@ -612,6 +617,12 @@ export function desktopToolFromArgs(args: Record<string, unknown>): DesktopTool 
         // The keys: in keys, or where a model puts them (key, text)
         const keys = text('keys') ?? text('key') ?? typed?.trim();
         return keys ? { type: 'desktop', action, window, ...(element ? { element } : {}), keys } : null;
+    }
+    if (action === 'wait') {
+        const awaited = typed?.trim() || element;
+        const seconds = args.seconds === undefined || args.seconds === '' ? NaN : Number(args.seconds);
+        return { type: 'desktop', action, window, ...(awaited ? { text: awaited } : {}), ...(args.gone === true || /^(?:true|yes)$/i.test(String(args.gone ?? '')) ? { gone: true } : {}),
+            ...(Number.isFinite(seconds) ? { seconds } : {}) };
     }
     return { type: 'desktop', action, ...(window ? { window } : {}), ...(element ? { element } : {}), ...(typed !== undefined ? { text: typed } : {}), ...(command ? { launch: command } : {}) };
 }
