@@ -2,6 +2,16 @@
 
 All notable changes to Codico will be documented in this file.
 
+## Unreleased
+
+### Changed
+
+- **Standalone CLI: started in your home folder, the chat asks where to work**, as it already does in a folder of the system. Most terminals open in the home folder. You can stay there, without checkpoints; Codico is told, and moves to a project with `/cd` when the task is about one. It does not ask when it continues a conversation, or when the home folder is a git repository.
+
+### Fixed
+
+- **Checkpoints no longer take minutes, or gigabytes, in a folder that is not a project.** Started in the home folder, Codico spent up to two minutes on "Saving a checkpoint" before every request and never finished one. Each try left gigabytes in `~/.codico/checkpoints`, because the home folder holds every program's settings and caches, and also the checkpoint store, which each try copied into itself. Now a checkpoint copies at most 50,000 new files or 1 GB at once. A bigger folder gets none, and the chat says so once, naming what holds the most. The store is never copied into itself, and what an unfinished copy left is removed. Esc no longer waits for a checkpoint. The VS Code extension's checkpoints have the same limit.
+
 ## 0.21.0 - 2026-12-30
 
 ### Added

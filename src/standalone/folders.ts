@@ -2,6 +2,7 @@
  * The folder Codico works in. A terminal opened as administrator on Windows starts in C:\Windows\System32, and some
  * start at the root of the disk: folders of the system, where Codico should not work by accident. There, the chat asks
  * where to work, and a one-shot run changes nothing unless --cwd names the folder; /cd moves a chat to another folder.
+ * Most terminals open in the home folder: there too the chat asks, and it may stay (with no checkpoints: see Checkpoints).
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -25,6 +26,19 @@ export function isSystemFolder(folder: string, platform: NodeJS.Platform = proce
     }
     const at = path.posix.resolve(folder);
     return POSIX_FOLDERS.has(at) || POSIX_TREES.some(tree => at === tree || at.startsWith(`${tree}/`));
+}
+
+/**
+ * Whether the folder is the person's home folder, or one that holds it (C:\Users, /home), and no project: every program's
+ * settings and caches are in it, Codico's own files too, tens of gigabytes. A terminal opens there, so Codico often starts
+ * there. One that is a git repository is a project (a container's, whose project is its home; dotfiles kept in git).
+ */
+export function isHomeFolder(folder: string, home: string = os.homedir()): boolean {
+    if (!home || fs.existsSync(path.join(folder, '.git'))) { return false; }
+    const real = (at: string): string => { try { return fs.realpathSync.native(at); } catch { return path.resolve(at); } };
+    const fold = (at: string): string => process.platform === 'win32' || process.platform === 'darwin' ? at.toLowerCase() : at;
+    const inside = path.relative(fold(real(folder)), fold(real(home)));
+    return inside === '' || (inside !== '..' && !inside.startsWith(`..${path.sep}`) && !path.isAbsolute(inside));
 }
 
 /** The folder the person or the model named: quotes taken off, ~ for the home folder, relative to `base`. */

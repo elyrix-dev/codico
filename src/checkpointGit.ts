@@ -8,7 +8,8 @@ import { git, GitResult } from './backgroundGit';
  * Snapshots of a whole workspace folder, kept in a git repository of Codico's own, outside
  * the project: the project's `.git` (if it has one) is never read or written. A snapshot
  * holds every file the project's own .gitignore does not exclude, whoever changed it:
- * the agent, a terminal command or the user.
+ * the agent, a terminal command or the user. A folder with more new files to copy than
+ * SNAPSHOT_LIMITS allows at once gets no snapshot: it is said before anything is copied.
  */
 
 /** Folders that are rebuilt, not written: never worth copying, even in a project with no .gitignore. */
@@ -69,12 +70,23 @@ async function cleanLegacyStore(shadow: string, workTree: string): Promise<boole
     return true;
 }
 
+/** Older than every git command a snapshot runs (they are stopped after 2 minutes). */
+const STALE_LOCK_MS = 10 * 60_000;
+
+/** A git stopped in the middle of a copy (it ran out of time) leaves the index locked: no later snapshot could start. */
+async function unlockStale(shadow: string): Promise<void> {
+    const lock = path.join(shadow, 'index.lock');
+    try {
+        if (Date.now() - (await fs.promises.stat(lock)).mtimeMs > STALE_LOCK_MS) { await fs.promises.rm(lock, { force: true }); }
+    } catch { /* not locked */ }
+}
+
 async function ensureRepository(shadow: string, workTree: string): Promise<boolean> {
     if (fs.existsSync(path.join(shadow, 'HEAD'))) {
         let rules = '';
         try { rules = await fs.promises.readFile(path.join(shadow, MARKER), 'utf8'); }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } }
-        if (rules.endsWith(`Rules: ${RULES_VERSION}\n`)) { return true; }
+        if (rules.endsWith(`Rules: ${RULES_VERSION}\n`)) { await unlockStale(shadow); return true; }
         if (rules.endsWith('Rules: 2\n') && await cleanLegacyStore(shadow, workTree)) {
             await fs.promises.writeFile(path.join(shadow, MARKER), rules.replace(/Rules: 2\n$/, 'Rules: ' + RULES_VERSION + '\n'));
             return true;
@@ -102,29 +114,117 @@ function excluded(name: string): boolean {
 }
 
 /**
- * Records the folder as it is now. Returns the snapshot's id, or undefined when git is missing or failed.
- * `named: false` records it without a name: a state looked at once (to compare with), not one to go back to.
+ * The most a snapshot copies into the store at once. A folder with more new files than this, or more bytes, is no
+ * project (a home folder, a folder of videos): copying it would take minutes, and gigabytes of disk, at every request.
  */
-export async function takeSnapshot(storageRoot: string, workTree: string, label: string, named = true): Promise<string | undefined> {
+export interface SnapshotLimits { files: number; bytes: number }
+export const SNAPSHOT_LIMITS: SnapshotLimits = { files: 50_000, bytes: 1024 ** 3 };
+
+/**
+ * A snapshot taken, or why none was: git is missing or failed; the folder has more to copy than the limits (`files`
+ * new files, undefined when there are too many to list; `bytes` when it is their size that is too much; `most`: what
+ * at its top holds the most of them); or git ran out of time copying it.
+ */
+export type Snapshot = { id: string } | { failed: 'git' } | { failed: 'big'; files?: number; bytes?: number; most: string[] } | { failed: 'slow' };
+
+/**
+ * The store's own folder, when it is inside the folder recorded (Codico started in the home folder, where it keeps its
+ * files): left out, or each snapshot would copy the store into itself.
+ */
+function storeLeftOut(storageRoot: string, workTree: string): string[] {
+    const inside = path.relative(workTree, storageRoot);
+    if (!inside || inside === '..' || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) { return []; }
+    return [`--exclude=/${inside.split(path.sep).join('/').replace(/[\\*?[]/g, '\\$&')}/`];
+}
+
+/** The bytes of the files, in all and each, as git copies them (a link: the link itself). */
+async function sizes(workTree: string, names: string[]): Promise<{ bytes: number; each: [string, number][] }> {
+    const each: [string, number][] = [];
+    let bytes = 0;
+    let next = 0;
+    const measure = async () => {
+        for (let i = next++; i < names.length; i = next++) {
+            let size = 0;
+            try { size = (await fs.promises.lstat(path.join(workTree, names[i]))).size; } catch { /* gone since it was listed */ }
+            each.push([names[i], size]);
+            bytes += size;
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(32, names.length) }, measure));
+    return { bytes, each };
+}
+
+/** The (at most three) folders or files at the top of the folder that hold the most: 'AppData/', 'video.mp4'. */
+function most(weights: Iterable<[string, number]>): string[] {
+    const by = new Map<string, number>();
+    for (const [name, weight] of weights) {
+        const slash = name.indexOf('/');
+        const top = slash < 0 ? name : name.slice(0, slash + 1);
+        by.set(top, (by.get(top) ?? 0) + weight);
+    }
+    return [...by].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([top]) => top);
+}
+
+/** A store that holds no snapshot has nothing to go back to: what it has is only what copies that never finished left. */
+async function dropIfEmpty(shadow: string, workTree: string): Promise<void> {
+    if (!fs.existsSync(path.join(shadow, 'HEAD'))) { return; }
+    const refs = await run(shadow, workTree, ['for-each-ref', '--count=1', '--format=%(refname)']);
+    if (refs.ok && !refs.stdout.trim()) { await fs.promises.rm(shadow, { recursive: true, force: true }).catch(() => undefined); }
+}
+
+/** Removes the store of a folder when it holds no snapshot (a folder where checkpoints are off). */
+export function dropEmptyStore(storageRoot: string, workTree: string): Promise<void> {
+    return dropIfEmpty(shadowDir(storageRoot, workTree), workTree);
+}
+
+/**
+ * Records the folder as it is now, unless it has more new files to copy than `limits`: that is said before git copies
+ * anything. `named: false` records it without a name: a state looked at once (to compare with), not one to go back to.
+ */
+export async function recordSnapshot(storageRoot: string, workTree: string, label: string, named = true, limits: SnapshotLimits = SNAPSHOT_LIMITS): Promise<Snapshot> {
     const shadow = shadowDir(storageRoot, workTree);
-    if (!await ensureRepository(shadow, workTree)) { return undefined; }
+    if (!await ensureRepository(shadow, workTree)) { return { failed: 'git' }; }
+    const givenUp = async (failure: Snapshot): Promise<Snapshot> => { await dropIfEmpty(shadow, workTree); return failure; };
+    // A step git was stopped in: it ran out of time, or listed more files than are kept
+    const stopped = (step: GitResult): Promise<Snapshot> =>
+        step.stopped === 'timeout' ? givenUp({ failed: 'slow' }) : step.stopped === 'output' ? givenUp({ failed: 'big', most: [] }) : Promise.resolve<Snapshot>({ failed: 'git' });
+    const leftOut = storeLeftOut(storageRoot, workTree);
     // Drop newly ignored files even if they were tracked by an earlier checkpoint.
-    const ignored = await run(shadow, workTree, ['ls-files', '-ci', '--exclude-standard', '-z']);
-    if (!ignored.ok || ignored.stdout.includes('\uFFFD')) { return undefined; }
-    if (ignored.stdout && !(await run(shadow, workTree, ['update-index', '--force-remove', '-z', '--stdin'], 120_000, ignored.stdout)).ok) { return undefined; }
-    if (!(await run(shadow, workTree, ['add', '-u'])).ok) { return undefined; }
-    const files = await run(shadow, workTree, ['ls-files', '-o', '--exclude-standard', '-z']);
-    if (!files.ok || files.stdout.includes('\uFFFD')) { return undefined; }
+    const ignored = await run(shadow, workTree, ['ls-files', '-ci', '--exclude-standard', ...leftOut, '-z']);
+    if (!ignored.ok || ignored.stdout.includes('\uFFFD')) { return stopped(ignored); }
+    if (ignored.stdout) {
+        const removed = await run(shadow, workTree, ['update-index', '--force-remove', '-z', '--stdin'], 120_000, ignored.stdout);
+        if (!removed.ok) { return stopped(removed); }
+    }
+    const updated = await run(shadow, workTree, ['add', '-u']);
+    if (!updated.ok) { return stopped(updated); }
+    const files = await run(shadow, workTree, ['ls-files', '-o', '--exclude-standard', ...leftOut, '-z']);
+    if (!files.ok || files.stdout.includes('\uFFFD')) { return stopped(files); }
     const names = files.stdout.split('\0').filter(name => name && !name.endsWith('/') && !excluded(name));
-    if (names.length && !(await run(shadow, workTree, ['update-index', '--add', '-z', '--stdin'], 120_000, names.join('\0') + '\0')).ok) { return undefined; }
+    if (names.length > limits.files) { return givenUp({ failed: 'big', files: names.length, most: most(names.map((name): [string, number] => [name, 1])) }); }
+    const measured = await sizes(workTree, names);
+    if (measured.bytes > limits.bytes) { return givenUp({ failed: 'big', files: names.length, bytes: measured.bytes, most: most(measured.each) }); }
+    if (names.length) {
+        const added = await run(shadow, workTree, ['update-index', '--add', '-z', '--stdin'], 120_000, names.join('\0') + '\0');
+        if (!added.ok) { return stopped(added); }
+    }
     // Each snapshot stands alone, under a name that carries its time: old ones can then be dropped without rewriting anything
     const tree = sha((await run(shadow, workTree, ['write-tree'])).stdout);
-    if (!tree) { return undefined; }
+    if (!tree) { return { failed: 'git' }; }
     const commit = sha((await run(shadow, workTree, ['commit-tree', tree, '-m', label.slice(0, 200) || 'checkpoint'])).stdout);
-    if (!commit) { return undefined; }
-    if (!named) { return commit; }
+    if (!commit) { return { failed: 'git' }; }
+    if (!named) { return { id: commit }; }
     const ref = await run(shadow, workTree, ['update-ref', `${SNAPSHOT_REFS}${Date.now()}-${commit.slice(0, 12)}`, commit]);
-    return ref.ok ? commit : undefined;
+    return ref.ok ? { id: commit } : { failed: 'git' };
+}
+
+/**
+ * Records the folder as it is now. Returns the snapshot's id, or undefined when git is missing or failed, or the folder
+ * has more to copy than a snapshot takes. `named: false`: see recordSnapshot.
+ */
+export async function takeSnapshot(storageRoot: string, workTree: string, label: string, named = true): Promise<string | undefined> {
+    const taken = await recordSnapshot(storageRoot, workTree, label, named);
+    return 'id' in taken ? taken.id : undefined;
 }
 
 /** Lines added and removed per file between two snapshots (binary files count no lines). */

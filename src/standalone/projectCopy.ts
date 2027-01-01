@@ -47,7 +47,7 @@ export class ProjectCopy {
     /** A new copy in `folder`; `from`: with the work of another copy in it. */
     static async create(checkpoints: Checkpoints, folder: string, from?: ProjectCopy): Promise<ProjectCopy | { error: string }> {
         const start = from ? await from.commit() : await checkpoints.now();
-        if (!start) { return { error: 'a copy of the project could not be made: it needs git to be installed' }; }
+        if (!start) { return { error: `a copy of the project could not be made: ${!from && checkpoints.off ? checkpoints.off.reason : 'it needs git to be installed'}` }; }
         await fs.promises.mkdir(path.dirname(folder), { recursive: true, mode: 0o700 });
         const copy = new ProjectCopy(folder, checkpoints, start);
         await copy.startFrom(start);

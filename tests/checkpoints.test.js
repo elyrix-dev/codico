@@ -335,3 +335,66 @@ test('upgrade keeps clean v2 snapshots and invalidates a store containing a prot
   assert.equal(await service.plan(start), undefined);
   assert.equal(read(dir, '.env'), 'dummy');
 });
+
+const { recordSnapshot, SNAPSHOT_LIMITS } = require('../out/checkpointGit.js');
+const { git } = require('../out/backgroundGit.js');
+
+test('a folder with more to copy than a snapshot takes gets none: it is said before anything is copied, with what holds the most, and no store is left', async () => {
+  const { dir, storage } = project({ 'a.txt': 'a', 'src/c.js': 'c', 'src/d.js': 'd', 'src/e.js': 'e', 'z.txt': 'z' });
+  const shadow = shadowDir(storage, dir);
+  assert.deepEqual(await recordSnapshot(storage, dir, 'many', true, { files: 4, bytes: 1e9 }), { failed: 'big', files: 5, most: ['src/', 'a.txt', 'z.txt'] });
+  assert.equal(fs.existsSync(shadow), false, 'nothing was kept');
+  write(dir, 'media/film.mp4', 'x'.repeat(5000));
+  const heavy = await recordSnapshot(storage, dir, 'heavy', true, { files: 100, bytes: 4000 });
+  assert.equal(heavy.failed, 'big');
+  assert.equal(heavy.files, 6);
+  assert.equal(heavy.bytes, 5005);
+  assert.equal(heavy.most[0], 'media/');
+  assert.equal(fs.existsSync(shadow), false);
+  assert.deepEqual(SNAPSHOT_LIMITS, { files: 50_000, bytes: 1024 ** 3 });
+
+  // A store with snapshots stays: the folder grew, and what it was is still there to go back to
+  fs.rmSync(path.join(dir, 'media'), { recursive: true });
+  const before = await takeSnapshot(storage, dir, 'small');
+  assert.ok(before);
+  write(dir, 'media/film.mp4', 'x'.repeat(5000));
+  assert.equal((await recordSnapshot(storage, dir, 'heavy', true, { files: 100, bytes: 4000 })).failed, 'big');
+  assert.equal(await snapshotExists(storage, dir, before), true);
+});
+
+test('the store is never copied into itself, when it is in the folder it records (Codico started in the home folder)', async () => {
+  const { dir } = project({ 'notes.txt': 'hello' });
+  const storage = path.join(dir, '.codico', 'checkpoints');
+  assert.ok(await takeSnapshot(storage, dir, 'first'));
+  write(dir, 'more.txt', 'more');
+  const second = await takeSnapshot(storage, dir, 'second');
+  const names = cp.execFileSync('git', ['--git-dir=' + shadowDir(storage, dir), 'ls-tree', '-r', '--name-only', second], { encoding: 'utf8' }).split('\n').filter(Boolean);
+  assert.deepEqual(names.sort(), ['more.txt', 'notes.txt']);
+});
+
+test('the lock a stopped git left on the store does not keep later snapshots from being taken; the lock of a git at work does', async () => {
+  const { dir, storage } = project({ 'a.txt': 'a' });
+  assert.ok(await takeSnapshot(storage, dir, 'first'));
+  const lock = path.join(shadowDir(storage, dir), 'index.lock');
+  fs.writeFileSync(lock, '');
+  write(dir, 'a.txt', 'changed');
+  assert.deepEqual(await recordSnapshot(storage, dir, 'while another git works'), { failed: 'git' });
+  assert.ok(fs.existsSync(lock), 'the lock of a git that may be at work stays');
+  const hourAgo = new Date(Date.now() - 3600_000);
+  fs.utimesSync(lock, hourAgo, hourAgo);
+  assert.ok(await takeSnapshot(storage, dir, 'after'));
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('git stopped because it ran out of time, or wrote more than is kept of its output, is said to be', async () => {
+  const { dir } = project({});
+  // Its input never ends: it waits until it is stopped
+  assert.equal((await git(dir, ['hash-object', '--stdin'], 300)).stopped, 'timeout');
+  cp.execFileSync('git', ['init', '-q'], { cwd: dir });
+  fs.writeFileSync(path.join(dir, 'big.bin'), Buffer.alloc(21 * 1024 * 1024, 97));
+  const blob = cp.execFileSync('git', ['hash-object', '-w', 'big.bin'], { cwd: dir, encoding: 'utf8' }).trim();
+  const shown = await git(dir, ['cat-file', '-p', blob]);
+  assert.equal(shown.ok, false);
+  assert.equal(shown.stopped, 'output');
+  assert.equal((await git(dir, ['--version'])).stopped, undefined);
+});
