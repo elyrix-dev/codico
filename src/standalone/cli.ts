@@ -39,6 +39,7 @@ import { BROWSER_ENGINES, browserEngine, browserExecutable, type BrowserEngine }
 import { browserCommand, BROWSER_HELP } from './commands/browser';
 import { CliDesktop, STOP_KEYS_NAME, watchStopKey } from './desktop';
 import { AppRunner } from '../appRunner';
+import { BackgroundCommands, secondsText } from './backgroundCommands';
 import { CliDebugger } from './debugger';
 import { CliWeb } from './web';
 import { PLAN_PROMPT, REVIEW_PROMPT } from '../agentPrompts';
@@ -549,6 +550,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/pr',description:'This branch\'s pull request on GitHub, for your next message (/pr create opens one, /pr comments works through its review)'},
     {name:'/github',description:'Search this repository\'s issues and pull requests on GitHub; the results join your next message',arg:'Search GitHub for what?'},
     {name:'/background',description:'Hand a task to Codico in a git worktree and branch of its own, and go on here',arg:'What should it do in the background?'},
+    {name:'/running',description:'The commands and apps Codico started that run in the background: their output, stop one'},
     {name:'/jobs',description:'Background tasks: what each did, its changes, merge, pull request, reply, answer, stop, discard'},
     {name:'/repos',description:'The repositories a team works across (/repos add <folder>, /repos remove <name>)'},
     {name:'/marketplace',description:'Community skills, agents, MCP servers and hooks: install one after its review, update, remove'},
@@ -1498,8 +1500,10 @@ export async function main(argv:string[]):Promise<number> {
             try{before=fs.readFileSync(who?path.join(who.cwd,request.filepath!):agent!.workspace.resolve(request.filepath!),'utf8');}catch{/* a new file */}
             openPager(diffView([diffFile(request.filepath!,before,request.proposed)],{paint:p,title:'The proposed change'}));
         };
-        const note=outside&&rule?'Always allowed here, but asked: this request has read web, MCP or desktop content.':
+        const lasting=request.background?'Runs in the background, without a time limit':undefined;
+        const why=outside&&rule?'Always allowed here, but asked: this request has read web, MCP or desktop content.':
             outside?'External content requires confirmation · '+reason:kind==='write'&&result.decision==='default'?undefined:reason;
+        const note=lasting&&why?`${lasting} · ${why}`:lasting??why;
         for(;;){
             const answer=await card(kind,description,forced||(kind==='write'&&result.decision==='ask')?undefined:category,{why:!!keys,edit:canEdit&&!!keys,always:!forced&&request.command!==undefined&&!!keys,note,view,who:who?.name});
             if(answer==='always'){
@@ -1581,6 +1585,8 @@ export async function main(argv:string[]):Promise<number> {
     const webChoice=()=>({engine:config.webSearch??'auto',searxngUrl:config.searxngUrl});
     /** Dev servers started with the app tool: one for the session, whichever agent started them. */
     const apps=new AppRunner();
+    /** Commands that run on in the background: in the chat, from one request to the next. */
+    const laterCommands=interactive?new BackgroundCommands(true):undefined;
     /** The debug tool's runs and breakpoints: one for the session, so that a new mode keeps them. */
     const debugging=new CliDebugger(opts.cwd);
     let web:CliWeb|undefined;
@@ -1690,7 +1696,7 @@ export async function main(argv:string[]):Promise<number> {
         if(e.type==='toolResult'&&e.items){todoItems=lastTasks=e.items;footer.render();}
         // What a window shows is as foreign as a web page: an email in it can carry instructions
         if(e.type==='toolResult'&&(e.tool==='fetch_url'||e.tool==='web_search'||e.tool==='mcp_call'||e.tool==='plugin_call'||e.tool==='desktop'||/^browser_/.test(e.tool??''))){readOutside=true;}
-        if(e.type==='toolResult'&&(e.tool==='write_file'||e.tool==='edit_file'||e.tool==='run_terminal'||e.tool==='team'||(e.tool==='lsp'&&/^Rename /.test(e.text??'')))){turnChanges++;}
+        if(e.type==='toolResult'&&(e.tool==='write_file'||e.tool==='edit_file'||e.tool==='run_terminal'||e.tool==='background_command'||e.tool==='team'||(e.tool==='lsp'&&/^Rename /.test(e.text??'')))){turnChanges++;}
         if(e.type==='toolStart'&&e.tool==='run_terminal'&&notifyEnabled()){
             const command=e.text??'';
             if(commandTimer){clearTimeout(commandTimer);}
@@ -1718,6 +1724,8 @@ export async function main(argv:string[]):Promise<number> {
         await browser?.close();
         desktop?.stopAll();
         apps.stop();
+        const stopped=await laterCommands?.stop();
+        if(stopped){stdout.write(p.gray(`  Stopped ${stopped} command${stopped===1?'':'s'} that ran in the background.`)+'\n');}
         await debugging.stop();
         terminal.close();
     })();
@@ -2067,7 +2075,7 @@ export async function main(argv:string[]):Promise<number> {
         const makeAgent=(history:ChatMessage[]):StandaloneAgent=>{
             const instance=new StandaloneAgent({
                 cwd:opts.cwd,model:currentModel(),plugins,lifecycle,permissions:opts.permissions,approve,review,requestOptimizer:requestOptimizer(),holdEdits,
-                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,commandFiles:true,reservedCommands:OWN_COMMANDS,mcp,browser,web,desktop,apps,debugging,onEvent:event,
+                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,commandFiles:true,reservedCommands:OWN_COMMANDS,mcp,browser,web,desktop,apps,background:laterCommands,debugging,onEvent:event,
                 extraInstructions:opts.system,outputSchema,compaction:opts.compaction,canAsk:interactive,chatCommand:interactive?chatCommand:undefined,movedFrom:session?.movedFrom,
                 commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,
@@ -2809,6 +2817,8 @@ export async function main(argv:string[]):Promise<number> {
 
         /** Another conversation: its requests are the ones /rewind and /diff know about. */
         const newConversation=():void=>{
+            if(laterCommands?.running){say(p.gray(`  ${laterCommands.running} command${laterCommands.running===1?'':'s'} of the conversation before still run${laterCommands.running===1?'s':''} in the background: /running`));}
+            laterCommands?.forget();
             marks.length=0;
             conversation.clear();
             sessionSnapshot=undefined;sessionStats=undefined;
@@ -3338,7 +3348,7 @@ export async function main(argv:string[]):Promise<number> {
                 ['code checks',!languageServers?'off (codico config set languageServers ask)':languageServers.status().filter(s=>s.state!=='idle'||s.program).map(s=>s.state==='unavailable'?`${s.name}: ${s.why}`:`${s.name} ${s.state==='idle'?'when needed':s.state}`).join(' · ')||'no language server installed (codico doctor says how)'],
                 ['sandbox',(config.sandbox??'unattended')==='off'?'off':sandboxProblem?`not available: ${sandboxProblem}`:`${(config.sandbox??'unattended')==='always'?'every command':'commands that run without asking'}${config.sandboxNetwork===false?', without network':''}`],
                 ['tokens',`${formatTokens(renderer.totals.promptTokens)} in · ${formatTokens(renderer.totals.completionTokens)} out`],
-                ['web',opts.allowWeb&&web?`on · ${web.describe()}`:'off (/web turns it on)'],['browser',browser?.engine??'off'],['apps',apps.origins.join(', ')||'none running'],['desktop',opts.allowDesktop?'on: other windows, each step asked unless allowed':'off (--allow-desktop)'],
+                ['web',opts.allowWeb&&web?`on · ${web.describe()}`:'off (/web turns it on)'],['browser',browser?.engine??'off'],['apps',apps.origins.join(', ')||'none running'],['background',laterCommands?.list().filter(c=>c.running).map(c=>`${c.id} ${truncate(c.command.replace(/\s+/g,' '),40)} (${secondsText(c.ms)})`).join(' · ')||'no command running (/running)'],['desktop',opts.allowDesktop?'on: other windows, each step asked unless allowed':'off (--allow-desktop)'],
                 ['mcp',mcp?`${mcp.tools.length} tools`:'off'],['acco',accoSummary(config)],['edits',holdEdits?'held, reviewed when each request ends (/edits off)':'written as they come (/edits holds them for review)'],['commits',config.autoCommit?'after each request that changes files (autoCommit)':'when you ask (/commit)'],['verbose',opts.verbose?'on':'off'],
                 ['config',configFile()],
             ];
@@ -3714,6 +3724,42 @@ export async function main(argv:string[]):Promise<number> {
             }
         };
 
+        /** What runs in the background: the commands Codico goes on without, and the apps it started. */
+        const runningMenu=async():Promise<void>=>{
+            for(;;){
+                type Item={id:string;command:string;app:boolean;running:boolean;hint:string;output:()=>string};
+                const items:Item[]=[
+                    ...laterCommands!.list().reverse().sort((a,b)=>Number(b.running)-Number(a.running)).map((c):Item=>({id:c.id,command:c.command,app:false,running:c.running,
+                        hint:c.running?`running for ${secondsText(c.ms)}`:`${c.stopped?'stopped':`ended, exit code ${c.exitCode}`}, after ${secondsText(c.ms)}`,output:()=>laterCommands!.list().find(one=>one.id===c.id)?.output??''})),
+                    ...apps.origins.map((origin):Item=>({id:origin,command:origin,app:true,running:true,hint:'app',output:()=>apps.logs(origin)})),
+                ];
+                if(!items.length){showFlash('nothing runs in the background');return;}
+                const shown=(item:Item):string=>truncate(sanitize(item.command).replace(/\s+/g,' '),60);
+                const chosen=await pick<Item|undefined>({title:'In the background',quiet:true,maxVisible:12,footer:'enter for its output, or to stop it · esc when done',
+                    choices:items.map(item=>({value:item,label:`${item.running?'●':'○'} ${shown(item)}`,hint:item.hint}))});
+                if(!chosen){return;}
+                const action=await pick<'see'|'stop'|'back'>({title:shown(chosen),choices:[
+                    {value:'see',label:'See its output'},...(chosen.running?[{value:'stop' as const,label:'Stop it',hint:chosen.app?undefined:'Codico is told'}]:[]),{value:'back',label:'Back'}]});
+                if(action==='see'){
+                    openPager(plainText(`${p.accent('●')} ${p.bold(shown(chosen))} ${p.gray('· '+chosen.hint)}`,(sanitize(chosen.output()).trimEnd()||'(no output)').split('\n').map(text=>({text}))),{end:true});
+                    await viewClosed;
+                }else if(action==='stop'){
+                    if(chosen.app){apps.stop(chosen.id);}else{await laterCommands!.stop(chosen.id);}
+                    say(`  ${p.green(SYMBOLS.check)} Stopped ${shown(chosen)}`);
+                    footer.render();
+                }
+                if(action!=='back'&&action!==undefined){return;}
+            }
+        };
+        // One that ends while Codico works is a step of its reply; otherwise it is said here, and Codico reads it with the next message
+        laterCommands!.onEnd=command=>{
+            footer.render();
+            if(running||command.stopped){return;}
+            const how=command.exitCode===0?`${p.green(SYMBOLS.check)} ended`:`${p.red('✗')} exited with code ${command.exitCode}`;
+            footer.above(fitted(`  ${how} after ${secondsText(command.ms)}: ${truncate(sanitize(command.command).replace(/\s+/g,' '),80)} ${p.gray('· /running shows its output · Codico reads it with your next message')}`)+'\n');
+            notify(command.exitCode===0?'A background command ended':'A background command failed',command.command);
+        };
+
         /** What the side panel shows, as it is now. */
         const panelFacts=():PanelFacts=>({
             model:shortModel(agent?.model??currentModel())+(agent&&agent.model!==currentModel()?' (standing in)':''),effort:opts.effort,mode:`${MODE_NAME[modeOf(opts)]} mode`,auto:opts.auto,folder:tildify(opts.cwd),branch,
@@ -4002,8 +4048,9 @@ export async function main(argv:string[]):Promise<number> {
             // Most useful first; the least useful parts go when the line is short of room.
             const parts:{text:string;keep:number}[]=[];
             if(queuedInputs.length){parts.push({text:p.yellow(`${queuedInputs.length} queued`),keep:0});}
+            if(laterCommands?.running){parts.push({text:p.accent(`${laterCommands.running} running`),keep:1});}
             // The side panel says the rest.
-            if(footer.panelShown){return parts.length?parts[0].text+' ':'';}
+            if(footer.panelShown){return parts.length?parts.map(part=>part.text).join(p.gray(' · '))+' ':'';}
             // What this session changed in the files so far (/diff shows it).
             if(sessionStats?.files){parts.push({text:p.green('+'+sessionStats.added)+' '+p.red('−'+sessionStats.removed),keep:1});}
             const context=contextUse();
@@ -4211,6 +4258,7 @@ export async function main(argv:string[]):Promise<number> {
             }
             // What only looks or shows happens at once; other commands wait for the end of the turn.
             if(text==='/agents'){void agentsMenu();return;}
+            if(text==='/running'){void runningMenu();return;}
             if(text==='/overview'||text==='/panel'){usePanel();return;}
             if(text==='/timeline'){openTimeline();return;}
             // An image joins a request, not a message to one that runs.
@@ -4987,6 +5035,7 @@ export async function main(argv:string[]):Promise<number> {
                 continue;
             }
             if(command==='/agents'){await agentsMenu();continue;}
+            if(command==='/running'){await runningMenu();continue;}
             if(command==='/jobs'){await jobsMenu();continue;}
             if(command==='/repos'){
                 // The repositories a team works across: this one, codico.repositories of .vscode/settings.json, and those added here.

@@ -13,7 +13,9 @@ const STOPPED = 'Stopped before execution';
 
 /** One scheduler per turn. Both native and text calls receive a result in input order. */
 export class ToolBatch {
-    readonly checks = new TurnChecks();
+    readonly checks: TurnChecks;
+    /** `onEdit`: code was changed (see TurnChecks). */
+    constructor(onEdit?: () => void) { this.checks = new TurnChecks(onEdit); }
     private readonly guard = new ToolLoopGuard();
     private stalled = 0;
 
@@ -31,7 +33,7 @@ export class ToolBatch {
             ran = true;
             const output = await execute(tool);
             results[index] = output;
-            if (changedCode(tool, output) || (tool.type === 'run_terminal' && output.startsWith('Exit code:'))) { this.guard.ran(tool); }
+            if (changedCode(tool, output) || (tool.type === 'run_terminal' && (tool.background || output.startsWith('Exit code:'))) || tool.type === 'background_command') { this.guard.ran(tool); }
             this.checks.observe(tool, output);
         };
         for (let at = 0; at < requests.length && !signal.aborted;) {

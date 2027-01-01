@@ -18,6 +18,7 @@ import { readableTurns } from './commands/history';
 import { ProjectContext } from './projectContext';
 import { StdioMcp, type StdioServerConfig, loadMcpConfig } from './mcp';
 import { AcpTurn, promptParts } from './acpTurn';
+import { BackgroundCommands } from './backgroundCommands';
 import { accoOptimizer } from './acco';
 import { PLAN_PROMPT } from '../agentPrompts';
 
@@ -30,6 +31,8 @@ interface Session {
     servers: StdioServerConfig[];
     mcp?: StdioMcp;
     agent?: StandaloneAgent;
+    /** Commands that run on from one prompt to the next. */
+    background: BackgroundCommands;
     turn?: AcpTurn;
     running?: { controller: AbortController; done: Promise<ACP.PromptResponse> };
     cost: number;
@@ -108,7 +111,7 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
         // ACP never starts project shell hooks. Only installed and explicitly granted plugins participate.
         const plugins = new PluginHost(store.workspace);
         const lifecycle = new Lifecycle(() => [plugins], text => process.stderr.write(text + '\n'));
-        const session: Session = { store, saved, lifecycle, opened: Promise.resolve(), mode: initial, servers, cost: 0 };
+        const session: Session = { store, saved, lifecycle, opened: Promise.resolve(), mode: initial, servers, cost: 0, background: new BackgroundCommands(true) };
         const seen = new Set<string>();
         for (const option of params.configOptions ?? []) {
             if (seen.has(option.configId)) { return invalid('Duplicate config option'); }
@@ -131,6 +134,7 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
         await session.opened;
         await session.running?.done.catch(() => undefined);
         session.agent?.workspace.apps.stop();
+        await session.background.stop();
         await session.agent?.workspace.debugging?.stop();
         await session.mcp?.close();
         await session.lifecycle.end();
@@ -178,7 +182,7 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
                     if (result.decision === 'deny') { return { approved: false, reason: result.reason }; }
                     return { approved: await turn.approve(kind, text, request), asked: true };
                 },
-                onEvent: event => turn.event(event), apps: previous?.workspace.apps, debugging: previous?.workspace.debugging,
+                onEvent: event => turn.event(event), apps: previous?.workspace.apps, debugging: previous?.workspace.debugging, background: session.background,
                 maxSteps: opts.maxSteps, effort: opts.effort, ollamaUrl: opts.ollamaUrl, commandTimeoutSeconds: opts.commandTimeoutSeconds,
                 extraInstructions: [opts.system, mode === 'plan' ? PLAN_PROMPT : ''].filter(Boolean).join('\n'),
                 compaction: opts.compaction, summaryModel: config.summaryModel,

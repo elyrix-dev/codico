@@ -4,6 +4,7 @@ export { NodeWorkspace } from './nodeWorkspace';
 export { TurnChecks } from './turnChecks';
 export { classifyCheck } from '../patchPassport';
 export { AppRunner } from '../appRunner';
+export { BackgroundCommands } from './backgroundCommands';
 export { SessionStore } from './sessions';
 export { ProjectContext } from './projectContext';
 export { StdioMcp, loadMcpConfig } from './mcp';

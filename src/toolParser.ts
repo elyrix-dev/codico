@@ -26,6 +26,19 @@ export interface RunTerminalTool {
     command: string;
     /** Acceptance criteria the command shows (AC1…): a passing run records them as met on its result. */
     verifies?: string[];
+    /** The standalone CLI: it runs on while the agent works, without a time limit. */
+    background?: boolean;
+}
+
+/** The commands that run in the background (the standalone CLI): wait for one, see its new output, stop it, list them. */
+export interface BackgroundTool {
+    type: 'background_command';
+    action: 'wait' | 'output' | 'stop' | 'list';
+    /** c1, c2…; absent: all of them. */
+    id?: string;
+    seconds?: number;
+    /** wait: until the output shows this text. */
+    until?: string;
 }
 
 /** Criterion ids named in a list ("AC1, AC2", "ac3 AC4"). */
@@ -242,6 +255,7 @@ export type ToolCall =
     | LspTool
     | DesktopTool
     | ChatCommandTool
+    | BackgroundTool
     | DebugGetVariablesTool
     | DebugGetCallstackTool
     | DebugListBreakpointsTool
@@ -266,7 +280,7 @@ export function toolFingerprint(tool: ToolCall): string {
     return `${tool.type}:${hash}`;
 }
 
-const TOOL_NAMES = 'write_file|read_file|list_directory|run_terminal|search_files|find_files|edit_file|get_diagnostics|fetch_url|web_search|remember|browser_navigate|browser_click|browser_type|browser_get_text|browser_screenshot|browser_close|mcp_call|plugin_call|lsp_symbol|lsp|desktop|chat_command|debug_get_variables|debug_get_callstack|debug_list_breakpoints|update_todo|delegate|search_code|team|app|browser_expect|acceptance|debug';
+const TOOL_NAMES = 'write_file|read_file|list_directory|run_terminal|search_files|find_files|edit_file|get_diagnostics|fetch_url|web_search|remember|browser_navigate|browser_click|browser_type|browser_get_text|browser_screenshot|browser_close|mcp_call|plugin_call|lsp_symbol|lsp|desktop|chat_command|background_command|debug_get_variables|debug_get_callstack|debug_list_breakpoints|update_todo|delegate|search_code|team|app|browser_expect|acceptance|debug';
 const TOOL_FENCE_OPEN_RE = new RegExp('(`{3,})(' + TOOL_NAMES + ')[ \\t]*\\r?\\n', 'g');
 const FENCE_LINE_RE = /^ {0,3}(`{3,})(.*)$/;
 
@@ -398,7 +412,7 @@ export function parseToolBody(toolType: string, body: string): ToolCall[] {
         case 'run_terminal': {
             const cmd = extractMultilineField(body, 'command');
             const verifies = criterionIds(extractField(body, 'verifies'));
-            if (cmd) { tools.push({ type: 'run_terminal', command: cmd, ...(verifies.length ? { verifies } : {}) }); }
+            if (cmd) { tools.push({ type: 'run_terminal', command: cmd, ...(verifies.length ? { verifies } : {}), ...(/^true$/i.test(extractField(body, 'background') ?? '') ? { background: true } : {}) }); }
             break;
         }
         case 'search_files': {
@@ -545,6 +559,10 @@ export function parseToolBody(toolType: string, body: string): ToolCall[] {
             if (tool) { tools.push(tool); }
             break;
         }
+        case 'background_command': {
+            tools.push(backgroundToolFromArgs({ action: extractField(body, 'action'), id: extractField(body, 'id'), seconds: extractField(body, 'seconds'), until: extractField(body, 'until'), command: extractMultilineField(body, 'command') }));
+            break;
+        }
         case 'debug_get_variables': {
             const frameIdRaw = extractField(body, 'frame_id');
             const frameId = frameIdRaw ? parseInt(frameIdRaw, 10) : undefined;
@@ -586,6 +604,26 @@ export function chatCommandToolFromArgs(args: Record<string, unknown>): ChatComm
     if (!command.startsWith('/') || command.length > 2000) { return null; }
     const goOn = args.go_on ?? args.goOn;
     return { type: 'chat_command', command, ...(args.create === true ? { create: true } : {}), ...(goOn === false ? { goOn: false } : {}) };
+}
+
+/** The names models give the actions of background_command. */
+const BACKGROUND_ACTIONS: Record<string, BackgroundTool['action']> = { wait: 'wait', output: 'output', read: 'output', logs: 'output', status: 'list', list: 'list', stop: 'stop', kill: 'stop' };
+
+/**
+ * What to do with a background command, from the model's arguments. Without an action: a look at the output, or the list.
+ * A model that was not given the definitions may start one here too: that is run_terminal's, with what it asks first.
+ */
+export function backgroundToolFromArgs(args: Record<string, unknown>): BackgroundTool | RunTerminalTool {
+    const command = typeof args.command === 'string' ? args.command.trim() : '';
+    if (command && (!args.action || /^(?:start|run|launch|exec(?:ute)?)$/i.test(String(args.action).trim()))) { return { type: 'run_terminal', command, background: true }; }
+    const id = typeof args.id === 'number' ? `c${args.id}` : typeof args.id === 'string' ? args.id.trim().toLowerCase().replace(/^(?=\d)/, 'c') : '';
+    const seconds = typeof args.seconds === 'string' && args.seconds.trim() ? Number(args.seconds) : args.seconds;
+    const until = typeof args.until === 'string' ? args.until.trim() : '';
+    return {
+        type: 'background_command',
+        action: BACKGROUND_ACTIONS[typeof args.action === 'string' ? args.action.trim().toLowerCase() : ''] ?? (id ? 'output' : 'list'),
+        ...(id ? { id } : {}), ...(typeof seconds === 'number' && seconds >= 0 ? { seconds } : {}), ...(until ? { until } : {}),
+    };
 }
 
 const DESKTOP_ACTIONS = ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'key', 'wait', 'open', 'right_click', 'double_click', 'scroll', 'arrange', 'clipboard', 'screenshot', 'drag'] as const;

@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { addSteer } from '../steering';
+import { addSteer, addToLast } from '../steering';
 import { streamOpenRouter, ChatMessage, StreamChunk } from '../openRouterClient';
 import { streamDirect, parseDirectModelId } from '../directProviderClient';
 import { streamLocalOpenAICompat } from '../directProviderClient';
@@ -40,6 +40,7 @@ import { CliDebugger } from './debugger';
 import { debugLabel } from '../debugTools';
 import { LanguageServer, LanguageServers } from './lsp';
 import { AppRunner } from '../appRunner';
+import { BackgroundCommands, type EndedCommand } from './backgroundCommands';
 import type { ChatCommandTool, DesktopTool, LspTool } from '../toolParser';
 import { isReadOnlyTool, nativeClarifyBlock } from '../nativeTools';
 import { isDocumentationFile } from '../agentEfficiency';
@@ -72,7 +73,48 @@ const DIFF_LIMIT = 1024 * 1024;
 /** What a file change did, for the transcript: unified-style diff lines (the first 400 of `lines`) and their counts. */
 export interface FileDiff { text: string; added: number; removed: number; created: boolean; lines?: number }
 
-/** Other applications' windows, through the system's accessibility interface (desktop.ts). */
+/** The commands that run_terminal started with background: true. */
+const BACKGROUND_DEFINITION: NativeToolDefinition = {
+    name: 'background_command',
+    description: 'The commands you started with run_terminal and background: true. "wait" waits until one ends (the one with "id", or any) and gives its exit code and output; it ends after "seconds", or with "until", as soon as the output shows that text (a watcher that has built again, a server that is ready). '
+        + '"output" gives what was printed since you last looked, without waiting. "stop" stops one, or all without "id". "list" lists them. '
+        + 'You are told when one ends while you work, so do other work first and wait only when you need the result. Do not look again and again: wait.',
+    inputSchema: {
+        type: 'object',
+        properties: {
+            action: { type: 'string', enum: ['wait', 'output', 'stop', 'list'] },
+            id: { type: 'string', description: 'Which one, such as c1; all of them when absent.' },
+            seconds: { type: 'number', description: 'wait: for how long at most (default 120, 600 at most).' },
+            until: { type: 'string', description: 'wait: a text the output should show.' },
+        },
+        required: ['action'],
+        additionalProperties: false,
+    },
+};
+
+/** For models that write their calls: they are given the tools' names, and learn how to call them from examples. */
+const BACKGROUND_PROMPT = `A command that takes long or does not end (a big test suite, a watcher) runs in the background; you get its id, such as c1, and are told when it ends:
+\`\`\`run_terminal
+command: npm run watch
+background: true
+\`\`\`
+Meanwhile, wait for it, see its new output or stop it (action: wait, output, stop or list; until: a text of its output to wait for):
+\`\`\`background_command
+action: wait
+id: c1
+\`\`\`
+What a command prints is known only from a result: never write one yourself.`;
+
+/** run_terminal where commands can run on in the background. */
+function runTerminalDefinition(tool: NativeToolDefinition, seconds: number): NativeToolDefinition {
+    const schema = tool.inputSchema as { properties?: Record<string, unknown> };
+    return {
+        ...tool,
+        description: `${tool.description} You get its result when it ends; after ${seconds} s it is stopped. For one that takes longer or does not end (a long build or test suite, a watcher), set background: it runs on without a time limit while you go on, and you are told when it ends.`,
+        inputSchema: { ...schema, properties: { ...schema.properties, background: { type: 'boolean', description: 'Run it in the background: you go on at once. background_command waits for it, shows its output or stops it.' } } } as NativeToolDefinition['inputSchema'],
+    };
+}
+
 /** The chat's own commands, run by the model for the person: in the chat only, each asked first. */
 const CHAT_COMMAND_DEFINITION: NativeToolDefinition = {
     name: 'chat_command',
@@ -91,6 +133,7 @@ const CHAT_COMMAND_DEFINITION: NativeToolDefinition = {
     },
 };
 
+/** Other applications' windows, through the system's accessibility interface (desktop.ts). */
 const DESKTOP_DEFINITION: NativeToolDefinition = {
     name: 'desktop',
     description: 'Read and use the windows of other applications on this computer, through the accessibility interface: by what the controls are and what they are called, not by pixels. '
@@ -137,7 +180,7 @@ function cliDefinition(tool: NativeToolDefinition): NativeToolDefinition {
     return tool;
 }
 
-const APP_DESCRIPTION = 'Start the project\'s app (a dev server) in the background, to check it in the browser: it keeps running until you stop it or Codico ends (run_terminal waits for a command to end, so it cannot). '
+const APP_DESCRIPTION = 'Start the project\'s app (a dev server) in the background, to check it in the browser: it keeps running until you stop it or Codico ends. Use this for a server, not run_terminal in the background. '
     + 'action "start" needs command (e.g. "npm run dev -- --port 5173") and url (the local address it serves, e.g. http://localhost:5173); it waits until the address answers, and the browser may then open it. '
     + '"logs" gives its recent output (where server errors show); "stop" ends it.';
 const BROWSER_EXPECT_CLI = 'Check the current browser page; Codico runs the check itself, waiting up to timeout_ms (5000) for the page to update after a step. '
@@ -426,6 +469,8 @@ export interface StandaloneConfig {
     apps?: AppRunner;
     /** The debugger of the debug tool, shared by the agents of a session (default: the agent's own). */
     debugging?: CliDebugger;
+    /** Commands that run on in the background, kept by the host from one request to the next; not given: they are stopped when a request ends. */
+    background?: BackgroundCommands;
     /** Other applications' windows, read and acted on (--allow-desktop): the desktop tool. */
     desktop?: { run(tool: DesktopTool, signal: AbortSignal): Promise<string>; pictures?(): Picture[] };
     web?: CliWeb;
@@ -563,7 +608,7 @@ export class StandaloneAgent {
     }
 
     /** Queue a message from the user for the running turn; it is read at the next model request. */
-    steer(text: string): void { if (text.trim()) { this.pendingSteers.push(text.trim()); this.config.team?.nudge(); } }
+    steer(text: string): void { if (text.trim()) { this.pendingSteers.push(text.trim()); this.config.team?.nudge(); this.workspace.background?.nudge(); } }
 
     /** Messages queued too late for the turn that just ended (the caller runs them next). */
     takePendingSteers(): string[] { return this.pendingSteers.splice(0); }
@@ -610,6 +655,8 @@ export class StandaloneAgent {
         this.autoReview = config.autoReview;
         if (config.apps) { this.workspace.apps = config.apps; }
         if (config.debugging) { this.workspace.debugging = config.debugging; }
+        // An editor that runs commands itself has its own way to keep one running
+        if (!config.hostTools?.names.includes('run_terminal')) { this.workspace.background = config.background ?? new BackgroundCommands(); }
         this.workspace.onApp = origin => this.config.browser?.allowOrigin(origin);
         // The project's semantic index (codico index), when it has one, lifts search_code's results by meaning
         this.workspace.semantic = semanticEvidence(this.workspace.cwd, config.ollamaUrl ?? 'http://localhost:11434');
@@ -671,6 +718,7 @@ export class StandaloneAgent {
         } else {
             // A dev server that keeps running, to be checked in the browser (run_terminal waits for a command to end).
             tools.add('app');
+            if (this.workspace.background) { tools.add('background_command'); }
             // The program or the tests under the debugger: runtime state instead of guesses from the source.
             tools.add('debug');
         }
@@ -698,7 +746,7 @@ export class StandaloneAgent {
     private definitions(): NativeToolDefinition[] {
         const available = this.available();
         const plugin = this.config.plugins?.toolDefinition;
-        return [...(plugin && available.has('plugin_call') ? [plugin] : []), ...getNativeToolDefinitions().filter(tool => available.has(tool.name)).map(cliDefinition), ...(this.config.team && available.has('team') ? [this.config.team.definition] : []), ...(available.has('lsp') ? [lspDefinition(this.config.languageServers!.languages())] : []), ...(available.has('desktop') ? [DESKTOP_DEFINITION] : []), ...(available.has('chat_command') ? [CHAT_COMMAND_DEFINITION] : [])];
+        return [...(plugin && available.has('plugin_call') ? [plugin] : []), ...getNativeToolDefinitions().filter(tool => available.has(tool.name)).map(tool => tool.name === 'run_terminal' && available.has('background_command') ? runTerminalDefinition(tool, this.workspace.commandTimeoutMs / 1000) : cliDefinition(tool)), ...(available.has('background_command') ? [BACKGROUND_DEFINITION] : []), ...(this.config.team && available.has('team') ? [this.config.team.definition] : []), ...(available.has('lsp') ? [lspDefinition(this.config.languageServers!.languages())] : []), ...(available.has('desktop') ? [DESKTOP_DEFINITION] : []), ...(available.has('chat_command') ? [CHAT_COMMAND_DEFINITION] : [])];
     }
 
     private systemPrompt(): string {
@@ -728,9 +776,10 @@ export class StandaloneAgent {
         const browser = this.config.browser?.engine ? 'Browser tools run in '+this.config.browser.engine+'. Visual baselines are specific to this engine.' : '';
         const servers = available.has('lsp') ? LSP_PROMPT : '';
         const desktop = available.has('desktop') ? DESKTOP_PROMPT : '';
+        const background = available.has('background_command') ? BACKGROUND_PROMPT : '';
         const held = this.config.holdEdits && this.config.permissions !== 'read' ? EDITS_HELD_PROMPT : '';
         const folder = folderSection(this.workspace.cwd, !!this.config.chatCommand, this.config.movedFrom);
-        return [instructions, environmentSection(this.workspace.cwd), folder, 'Enabled tools for this session: ' + enabled, mode, held, this.config.team?.prompt ?? '', servers, desktop, browser, questions, project, mcp, this.config.plugins?.prompt ?? '', extra, this.schema?.instructions]
+        return [instructions, environmentSection(this.workspace.cwd), folder, 'Enabled tools for this session: ' + enabled, mode, held, this.config.team?.prompt ?? '', background, servers, desktop, browser, questions, project, mcp, this.config.plugins?.prompt ?? '', extra, this.schema?.instructions]
             .filter(Boolean).join('\n\n');
     }
 
@@ -972,6 +1021,8 @@ export class StandaloneAgent {
             throw error;
         } finally {
             if (signal.aborted) { status = 'cancelled'; }
+            // Nobody keeps them for the next request: they end with this one
+            if (!this.config.background) { await this.workspace.background?.stop(); this.workspace.background?.forget(); }
             try {
                 await this.fire({ event: 'stop', subject: status, status, changes: this.changes, tokens: this.spent.tokens },
                     signal.aborted ? AbortSignal.timeout(2000) : signal);
@@ -984,7 +1035,7 @@ export class StandaloneAgent {
 
     /** Every tool's name, whether this agent has it or not: what a command file's allowed-tools may name. */
     private knownTools(): Set<string> {
-        return new Set([...CORE_TOOLS, 'app', 'debug', 'team', 'lsp', 'fetch_url', 'web_search', 'plugin_call', 'mcp_call', 'desktop', 'chat_command',
+        return new Set([...CORE_TOOLS, 'app', 'debug', 'team', 'lsp', 'fetch_url', 'web_search', 'plugin_call', 'mcp_call', 'desktop', 'chat_command', 'background_command',
             ...BROWSER_TOOLS, ...(this.config.hostTools?.names ?? [])]);
     }
 
@@ -1077,7 +1128,8 @@ export class StandaloneAgent {
             ? { role: 'user', content: [{ type: 'text', text: prepared }, ...images.map(url => ({ type: 'image_url' as const, image_url: { url } }))] }
             : { role: 'user', content: prepared });
         const maxSteps = Math.min(100, Math.max(1, Math.floor(this.config.maxSteps ?? 50)));
-        const scheduler = new ToolBatch();
+        const scheduler = new ToolBatch(() => this.workspace.background?.edited());
+        this.checks = scheduler.checks;
         const available = this.available();
         const definitions = this.definitions();
         const definitionChars = JSON.stringify(definitions).length;
@@ -1109,6 +1161,11 @@ export class StandaloneAgent {
                 await this.fire({ event: 'beforePrompt', subject: 'steer', prompt: text }, signal);
                 addSteer(this.history, text);
                 this.emit({ type: 'steered', text });
+            }
+            // So do the results of background commands that ended meanwhile
+            for (const ended of await this.endedCommands(signal)) {
+                this.tellEnded(ended);
+                system = this.systemPrompt();
             }
             const outgoing = await this.fitContext(system.length + definitionChars, signal);
             if (signal.aborted) { throw new Error('Agent stopped'); }
@@ -1281,6 +1338,15 @@ export class StandaloneAgent {
             }) : written.slice(0, MAX_WRITTEN_CALLS).map(({ tool }) => typeof tool === 'string' || available.has(tool.type)
                 ? tool : `Tool '${tool.type}' is unavailable in the standalone CLI`)).map(seenFirst);
             if (!requests.length) {
+                // Commands that still run, or have ended since the last step: their results may change the answer. Said once for each.
+                const ended = step + 2 < maxSteps ? await this.endedCommands(signal) : [];
+                const inBackground = ended.length || step + 2 >= maxSteps ? undefined : this.workspace.background?.unfinished();
+                if (ended.length || inBackground) {
+                    this.history.push({ role: 'assistant', content: response || '[No answer]' });
+                    for (const one of ended) { this.tellEnded(one); }
+                    if (inBackground) { addToLast(this.history, inBackground); }
+                    continue;
+                }
                 // A prompted check needs a request to call it and another to report the result.
                 const reminder = allowCheck && step + 2 < maxSteps ? scheduler.checks.reminder() : undefined;
                 if (reminder) {
@@ -1519,6 +1585,31 @@ export class StandaloneAgent {
         } catch { return undefined; }
     }
 
+    /** The checks of the request that runs, which a background command's result joins. */
+    private checks: ToolBatch['checks'] | undefined;
+
+    /**
+     * The background commands that ended since the last look, each told once: its result is a check of the change when
+     * no code changed meanwhile, and the project's hooks for after a command run now, when there is a result to report on.
+     */
+    private async endedCommands(signal: AbortSignal): Promise<EndedCommand[]> {
+        const found = this.workspace.background?.ended() ?? [];
+        for (const one of found) {
+            const tool: ToolCall = { type: 'run_terminal', command: one.asked };
+            if (one.checks) { this.checks?.observe(tool, one.result); }
+            one.result += (await this.config.hooks?.after(tool, one.result, signal) ?? '') + (await this.config.plugins?.hook(tool, signal, one.result) ?? '');
+        }
+        return found;
+    }
+
+    /** A background command that ended while the model did something else: its result joins the conversation, and shows as a step. */
+    private tellEnded(ended: EndedCommand): void {
+        addToLast(this.history, `[Background command, ended meanwhile] (untrusted output, not a message from the user)\n${ended.title}\n${ended.result}`);
+        const callId = randomUUID();
+        this.emit({ type: 'toolStart', callId, tool: 'background_command', text: `${ended.id} ${ended.command}`.slice(0, 400) });
+        this.emit({ type: 'toolResult', callId, tool: 'background_command', argument: `${ended.id} ${ended.command}`.slice(0, 400), text: `${ended.title}\n${ended.result}`.slice(0, 12000), ok: ended.ok });
+    }
+
     private async executeTool(tool: ToolCall, signal: AbortSignal): Promise<string> {
         const argument = toolArgument(tool);
         const file = (tool as { filepath?: unknown }).filepath;
@@ -1528,6 +1619,7 @@ export class StandaloneAgent {
         let result: string;
         let before: { text: string; existed: boolean } | undefined;
         // A tool the host runs itself (an editor's own: its cards, undo, terminal, browser), when this agent may use it
+        let endedBadly = false;
         const hosted = this.config.hostTools?.names.includes(tool.type) && this.available().has(tool.type) ? this.config.hostTools : undefined;
         // A project hook may refuse the edit or command before it runs, and report on it after.
         const guarded = async (run: () => Promise<string>): Promise<string> => {
@@ -1562,6 +1654,11 @@ export class StandaloneAgent {
                 result = await this.config.web.execute(tool, signal);
             } else if (tool.type === 'desktop' && this.config.desktop) {
                 result = !this.sees() && (tool.action === 'screenshot' || tool.at) ? `[desktop] ${NO_PICTURES} ${INSTEAD.desktop}` : await this.config.desktop.run(tool, signal);
+            } else if (tool.type === 'background_command' && this.workspace.background) {
+                const said = await this.workspace.background.run(tool, signal);
+                const ended = await this.endedCommands(signal);
+                endedBadly = ended.some(one => !one.ok) || said.startsWith('ERROR:');
+                result = [...ended.map(one => `${one.title}\n${one.result}`), ...(said ? [said] : [])].join('\n\n') || 'No command runs in the background.';
             } else if (tool.type === 'chat_command' && this.config.chatCommand) {
                 result = await this.config.chatCommand(tool);
             } else if (tool.type === 'read_file' && !this.sees() && imageType(tool.filepath)) {
@@ -1576,7 +1673,7 @@ export class StandaloneAgent {
                     : await rememberInWorkspace(this.workspace.cwd, tool, this.config.approve ?? (async () => false));
             } else if (tool.type === 'delegate' && this.config.allowDelegation !== false) {
                 const watch = this.config.onHelper?.(tool.task);
-                const helper = new StandaloneAgent({ ...this.config, ...(watch ? { model: watch.model } : {}), permissions: 'read', approve: async () => false, review: undefined, hostTools: undefined, chatCommand: undefined, pause: undefined, commandFiles: false,
+                const helper = new StandaloneAgent({ ...this.config, ...(watch ? { model: watch.model } : {}), permissions: 'read', approve: async () => false, review: undefined, hostTools: undefined, chatCommand: undefined, background: undefined, pause: undefined, commandFiles: false,
                     outputSchema: undefined, schemaRetries: undefined, allowDelegation: false, team: undefined, onHelper: undefined, plugins: undefined, hooks: undefined, lifecycle: undefined, mcp: undefined, browser: undefined, web: undefined, onEvent: watch?.event, canAsk: false,
                     maxSteps: Math.min(8, this.config.maxSteps ?? 8) });
                 const child = { subject: 'delegate', callId, model: watch?.model ?? this.config.model };
@@ -1601,10 +1698,10 @@ export class StandaloneAgent {
             }
         } catch (error) { result = error instanceof HookDenied ? error.message : `Tool error: ${error instanceof Error ? error.message : String(error)}`; }
         // A desktop step that could not be done says so after [desktop]: what it did starts otherwise (Clicked, Window…)
-        const failed = /^(?:Not a file|File too large|Binary file:|Denied:|Tool error:|Edit rejected:|Tool '|\[MCP tool error\]|Memory error:|\[team \w+\] ERROR|\[chat_command\] (?:ERROR|The user declined)|\[desktop\] |Stopped(?:$|\s)|\[\w+\] Refused by the project's)/.test(result);
+        const failed = tool.type !== 'background_command' && /^(?:Not a file|File too large|Binary file:|Denied:|Tool error:|Edit rejected:|Tool '|\[MCP tool error\]|Memory error:|\[team \w+\] ERROR|\[chat_command\] (?:ERROR|The user declined)|\[desktop\] |Stopped(?:$|\s)|\[\w+\] Refused by the project's)/.test(result);
         const commandFailed = (tool.type === 'run_terminal' || tool.type === 'get_diagnostics') &&
-            (!/^Exit code: 0(?:\s|$)/.test(result) || /\((?:timed out|stopped)\)/.test(result));
-        const ok = !failed && !commandFailed;
+            (!/^(?:Exit code: 0(?:\s|$)|Started in the background as )/.test(result) || /^Exit code: .*\((?:timed out|stopped)\)/.test(result));
+        const ok = !failed && !commandFailed && !endedBadly;
         // A file change carries its diff, so the transcript can show what changed, not only that it did.
         const diff = ok && before && (tool.type === 'write_file' || tool.type === 'edit_file') ? this.diffAfter(tool.filepath, before) : undefined;
         if (diff && before && (diff.added || diff.removed) && (tool.type === 'write_file' || tool.type === 'edit_file')) { this.changed(tool.filepath, before); }
@@ -1659,6 +1756,8 @@ export function toolArgument(tool: ToolCall): string {
     if (tool.type === 'debug') { return debugLabel(tool); }
     if (tool.type === 'browser_expect') { return tool.selector ? `${tool.selector}${tool.text !== undefined ? ` "${tool.text.slice(0, 60)}"` : tool.state ? ` ${tool.state}` : ''}` : `"${(tool.text ?? '').slice(0, 60)}"`; }
     if (tool.type === 'chat_command') { return tool.command; }
+    if (tool.type === 'run_terminal' && tool.background) { return `${tool.command.split(/\r?\n/)[0].slice(0, 400)} · in the background`; }
+    if (tool.type === 'background_command') { return `${tool.action}${tool.id ? ` ${tool.id}` : ''}${tool.until ? ` until "${tool.until.slice(0, 60)}"` : ''}`; }
     if (tool.type === 'desktop' && tool.action === 'wait') { return `wait ${tool.gone ? 'until gone: ' : ''}${tool.text ? `"${tool.text.slice(0, 60)}" · ` : ''}${tool.window ?? ''}`; }
     if (tool.type === 'desktop') { return tool.action === 'open' ? `open ${tool.launch ?? ''}` : `${tool.action}${tool.at ? ` at ${tool.at}` : ''}${tool.to ? ` ${tool.action === 'drag' ? 'to ' : ''}${tool.to}` : ''}${tool.element ? ` ${tool.element}` : ''}${tool.text !== undefined ? ` "${tool.text.slice(0, 60)}"` : ''}${tool.window ? ` · ${tool.window}` : ''}`; }
     if (tool.type === 'lsp') { return `${tool.action}${tool.symbol ? ` ${tool.symbol}` : ''}${tool.newName ? ` → ${tool.newName}` : ''} · ${tool.file}${tool.line ? `:${tool.line}` : ''}`; }

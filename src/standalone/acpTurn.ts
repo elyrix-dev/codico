@@ -9,7 +9,7 @@ import { MAX_IMAGE_BYTES } from './tui/input';
 const kinds: Record<string, ACP.ToolKind> = {
     read_file: 'read', list_directory: 'read', write_file: 'edit', edit_file: 'edit', remember: 'edit',
     search_code: 'search', search_files: 'search', find_files: 'search', lsp_symbol: 'search',
-    run_terminal: 'execute', app: 'execute', debug: 'execute', get_diagnostics: 'execute', update_todo: 'think',
+    run_terminal: 'execute', background_command: 'execute', app: 'execute', debug: 'execute', get_diagnostics: 'execute', update_todo: 'think',
 };
 const content = (text: string): ACP.ToolCallContent => ({ type: 'content', content: { type: 'text', text } });
 

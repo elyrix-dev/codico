@@ -274,7 +274,7 @@ const CLAUDE_TOOLS: Record<string, string[]> = {
     webfetch: ['fetch_url'], websearch: ['web_search'], todowrite: ['update_todo'], todoread: ['update_todo'], task: ['delegate'],
 };
 /** The tools that run a command: Bash, in Claude Code's words. */
-const COMMAND_TOOLS = ['run_terminal', 'app', 'get_diagnostics', 'debug'];
+const COMMAND_TOOLS = ['run_terminal', 'background_command', 'app', 'get_diagnostics', 'debug'];
 
 /** A Bash(…) limit as Codico's rule: `git add:*` and `git add *` are `git add *`, anything else the command itself. */
 function commandRule(inner: string): string | undefined {
@@ -295,7 +295,7 @@ export function toolLimit(list: readonly string[], known: ReadonlySet<string>): 
         const lower = name.toLowerCase();
         if (lower === 'bash' || lower === 'run_terminal') {
             const rule = inner === undefined ? undefined : commandRule(inner);
-            if (rule) { rules.push(rule); limit.tools.add('run_terminal'); }
+            if (rule) { rules.push(rule); limit.tools.add('run_terminal'); limit.tools.add('background_command'); }
             else { anyCommand = true; for (const tool of COMMAND_TOOLS) { limit.tools.add(tool); } }
             continue;
         }

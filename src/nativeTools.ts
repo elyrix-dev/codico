@@ -4,6 +4,7 @@ import {
     UpdateTodoTool,
     lspToolFromArgs,
     desktopToolFromArgs,
+    backgroundToolFromArgs,
     chatCommandToolFromArgs,
 } from './toolParser';
 import { TEAM_ACTIONS, TEAM_TOOL_DESCRIPTION, teamToolFromArgs } from './teamTools';
@@ -661,7 +662,7 @@ export function nativeToolCallToToolCall(call: NativeToolCall): ToolCall | null 
         case 'run_terminal': {
             const command = stringArg(args, 'command');
             const verifies = criterionIds(Array.isArray(args.verifies) ? args.verifies.filter(item => typeof item === 'string').join(' ') : typeof args.verifies === 'string' ? args.verifies : '');
-            return command ? { type: 'run_terminal', command, ...(verifies.length ? { verifies } : {}) } : null;
+            return command ? { type: 'run_terminal', command, ...(verifies.length ? { verifies } : {}), ...(args.background === true || args.background === 'true' ? { background: true } : {}) } : null;
         }
         case 'search_files': {
             const pattern = stringArg(args, 'pattern');
@@ -757,6 +758,8 @@ export function nativeToolCallToToolCall(call: NativeToolCall): ToolCall | null 
             return desktopToolFromArgs(args);
         case 'chat_command':
             return chatCommandToolFromArgs(args);
+        case 'background_command':
+            return backgroundToolFromArgs(args);
         case 'debug_get_variables': {
             const raw = args.frame_id;
             return { type: 'debug_get_variables', frameId: typeof raw === 'number' && Number.isInteger(raw) ? raw : undefined };

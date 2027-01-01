@@ -17,9 +17,11 @@ export function steerText(text: string): string {
  * tool results that are about to be sent, so that no provider sees two user turns in a row
  * or a user turn between a tool call and its result.
  */
-export function addSteer(history: ChatMessage[], text: string): void {
+export function addSteer(history: ChatMessage[], text: string): void { addToLast(history, steerText(text)); }
+
+/** The same for something that happened meanwhile, which is not the user's words. */
+export function addToLast(history: ChatMessage[], steer: string): void {
     const last = history[history.length - 1];
-    const steer = steerText(text);
     if (last && (last.role === 'tool' || last.role === 'user') && typeof last.content === 'string') {
         last.content += '\n\n' + steer;
     } else {

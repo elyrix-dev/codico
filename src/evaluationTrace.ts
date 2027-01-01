@@ -65,6 +65,8 @@ export function evaluationToolTarget(tool: ToolCall): string {
             return clip(`${tool.action} ${tool.element ?? ''} ${tool.window ?? tool.launch ?? ''}`.replace(/\s+/g, ' ').trim());
         case 'chat_command':
             return clip(tool.command);
+        case 'background_command':
+            return `${tool.action} ${tool.id ?? ''}`.trim();
         case 'debug_get_variables':
             return `frame ${tool.frameId ?? 0}`;
         case 'debug_get_callstack':
