@@ -8,7 +8,7 @@ import { streamDirect, parseDirectModelId } from '../directProviderClient';
 import { streamLocalOpenAICompat } from '../directProviderClient';
 import { getNativeToolDefinitions, NativeToolDefinition, NativeToolCall, nativeToolCallToToolCall } from '../nativeTools';
 import { appendAssistantIteration } from '../agentHistory';
-import { ToolCall, UpdateTodoTool } from '../toolParser';
+import { DESKTOP_USAGE, ToolCall, UpdateTodoTool } from '../toolParser';
 import { openWrittenCallStart, partialCallOpenerLength, writtenToolCalls } from '../xmlToolCalls';
 import { scanToolFences } from '../toolParser';
 import { NodeWorkspace, CliApproval, CliPermission, CliReview } from './nodeWorkspace';
@@ -94,15 +94,18 @@ const DESKTOP_DEFINITION: NativeToolDefinition = {
     description: 'Read and use the windows of other applications on this computer, through the accessibility interface: by what the controls are and what they are called, not by pixels. '
         + '"windows" lists the open windows; "read" lists the elements of one (each with a [path], its role, name, value, states and actions); '
         + '"click", "type" (replaces a field\'s text), "focus" and "toggle" act on one element, named by its [path] from read or by its name; '
+        + '"key" presses keys in the window (on the element, when one is named): a key or a combination, such as enter, escape, tab or ctrl+enter, several with spaces between them. '
         + '"open" starts a program (the app you are testing) without waiting for it, and gives its window. '
+        + 'A browser builds what its page holds once asked: when a read shows only its own bar and tabs, read it again. '
         + 'Read the window again after acting to see the effect. Act only on windows the user asked you to use or the program you started; the user approves each step.',
     inputSchema: {
         type: 'object',
         properties: {
-            action: { type: 'string', enum: ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'open'] },
+            action: { type: 'string', enum: ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'key', 'open'] },
             window: { type: 'string', description: 'The window: its id from "windows", its title, or its application\'s name.' },
             element: { type: 'string', description: 'The element: its [path] from "read" (such as 0/1), or its name.' },
             text: { type: 'string', description: 'type: the text the field should hold.' },
+            keys: { type: 'string', description: 'key: the keys to press, such as enter, ctrl+enter, shift+tab or "tab tab enter".' },
             command: { type: 'string', description: 'open: the command that starts the program.' },
         },
         required: ['action'],
@@ -1199,7 +1202,9 @@ export class StandaloneAgent {
             // No more calls written in the text than a reply may write (the batch runs a read written twice once)
             const requests = calls.length ? calls.map(call => {
                 const tool = nativeToolCallToToolCall(call);
-                return tool && available.has(tool.type) ? tool : `Tool '${call.name}' is unavailable or invalid`;
+                if (tool && available.has(tool.type)) { return tool; }
+                // What a desktop call needs, rather than a guess at it
+                return call.name === 'desktop' && available.has('desktop') ? `[desktop] Not run: its arguments could not be used. ${DESKTOP_USAGE}` : `Tool '${call.name}' is unavailable or invalid`;
             }) : written.slice(0, MAX_WRITTEN_CALLS).map(({ tool }) => typeof tool === 'string' || available.has(tool.type)
                 ? tool : `Tool '${tool.type}' is unavailable in the standalone CLI`);
             if (!requests.length) {
@@ -1515,7 +1520,8 @@ export class StandaloneAgent {
                 result = await guarded(() => this.workspace.execute(tool, signal, text => this.emit({ type: 'toolOutput', callId, tool: tool.type, text })));
             }
         } catch (error) { result = error instanceof HookDenied ? error.message : `Tool error: ${error instanceof Error ? error.message : String(error)}`; }
-        const failed = /^(?:Not a file|File too large|Binary file:|Denied:|Tool error:|Edit rejected:|Tool '|\[MCP tool error\]|Memory error:|\[team \w+\] ERROR|\[chat_command\] (?:ERROR|The user declined)|Stopped(?:$|\s)|\[\w+\] Refused by the project's)/.test(result);
+        // A desktop step that could not be done says so after [desktop]: what it did starts otherwise (Clicked, Window…)
+        const failed = /^(?:Not a file|File too large|Binary file:|Denied:|Tool error:|Edit rejected:|Tool '|\[MCP tool error\]|Memory error:|\[team \w+\] ERROR|\[chat_command\] (?:ERROR|The user declined)|\[desktop\] |Stopped(?:$|\s)|\[\w+\] Refused by the project's)/.test(result);
         const commandFailed = (tool.type === 'run_terminal' || tool.type === 'get_diagnostics') &&
             (!/^Exit code: 0(?:\s|$)/.test(result) || /\((?:timed out|stopped)\)/.test(result));
         const ok = !failed && !commandFailed;

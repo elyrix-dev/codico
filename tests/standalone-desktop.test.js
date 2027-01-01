@@ -46,6 +46,206 @@ test('the desktop tool is read from the model with what each action needs', () =
   assert.equal(call({ action: 'type', window: 'w', element: 'e' }), null, 'typing needs the text');
   assert.equal(call({ action: 'drag', window: 'w' }), null);
   assert.deepEqual(m.parseToolCalls('```desktop\naction: read\nwindow: Codico desktop test\n```'), [{ type: 'desktop', action: 'read', window: 'Codico desktop test' }]);
+  // Keys: in keys, or where a model puts them
+  assert.deepEqual(call({ action: 'key', window: 'Gmail', keys: 'ctrl+enter' }), { type: 'desktop', action: 'key', window: 'Gmail', keys: 'ctrl+enter' });
+  assert.deepEqual(call({ action: 'key', window: 'Gmail', key: 'enter', element: 'To' }), { type: 'desktop', action: 'key', window: 'Gmail', element: 'To', keys: 'enter' });
+  assert.deepEqual(call({ action: 'KEY', window: 'Gmail', text: 'escape' }), { type: 'desktop', action: 'key', window: 'Gmail', keys: 'escape' });
+  assert.equal(call({ action: 'key', window: 'Gmail' }), null, 'keys need the keys');
+  assert.equal(call({ action: 'key', keys: 'enter' }), null, 'and the window');
+  assert.deepEqual(m.parseToolCalls('```desktop\naction: key\nwindow: Gmail\nkeys: ctrl+enter\n```'), [{ type: 'desktop', action: 'key', window: 'Gmail', keys: 'ctrl+enter' }]);
+});
+
+test('keys: a key or a combination, several with spaces between them; anything else is no key', () => {
+  assert.deepEqual(m.parseKeys('ctrl+enter'), [{ key: 'enter', modifiers: ['ctrl'] }]);
+  assert.deepEqual(m.parseKeys(' Ctrl+Shift+T '), [{ key: 't', modifiers: ['ctrl', 'shift'] }]);
+  assert.deepEqual(m.parseKeys('tab tab Return'), [{ key: 'tab', modifiers: [] }, { key: 'tab', modifiers: [] }, { key: 'enter', modifiers: [] }]);
+  assert.deepEqual(m.parseKeys('cmd+a esc f5 ctrl++ ArrowDown'), [{ key: 'a', modifiers: ['meta'] }, { key: 'escape', modifiers: [] }, { key: 'f5', modifiers: [] }, { key: '+', modifiers: ['ctrl'] }, { key: 'down', modifiers: [] }]);
+  for (const wrong of ['', 'hyper+x', 'shift+a+b', 'f13', 'enterr', 'ctrl+']) { assert.equal(m.parseKeys(wrong), undefined, wrong); }
+  assert.equal(m.keysLine(m.parseKeys('Control+Enter tab')), 'ctrl+enter tab');
+});
+
+test('keys are asked first, then pressed in the window (on its element when one is named); a browser\'s first read is said to lack its page', async () => {
+  const asked = [];
+  const requests = [];
+  const page = [{ path: '0', role: 'document', name: 'Mail', states: [], actions: [] }, { path: '0/0', role: 'edit', name: 'To', value: '', states: [], actions: ['type'] }];
+  let built = false;
+  const desktop = new m.CliDesktop(async (kind, description) => { asked.push(description); return true; }, 'win32', async request => {
+    requests.push(request);
+    if (request.op === 'windows') { return [{ id: '9:0', app: 'chrome', title: 'Mail - Google Chrome', pid: 9 }]; }
+    if (request.op === 'read') { return { elements: built ? page : [{ path: '0', role: 'tool bar', name: 'Address bar', states: [], actions: [] }], more: 0 }; }
+    if (request.op === 'keys') { return request.path ? { ok: true, element: page[1] } : { ok: true }; }
+    return { error: 'unknown', detail: '?' };
+  });
+  const run = tool => desktop.run({ type: 'desktop', ...tool }, signal());
+  assert.match(await run({ action: 'read', window: 'Mail' }), /The page itself is not in what this browser shows yet: it builds it once asked\. Read the window again in a moment\.$/);
+  built = true;
+  assert.doesNotMatch(await run({ action: 'read', window: 'Mail' }), /not in what this browser shows/);
+  assert.equal(await run({ action: 'key', window: 'Mail', keys: 'Ctrl+Enter' }), 'Pressed ctrl+enter in "Mail - Google Chrome".\nRead the window again to see what it did.');
+  assert.match(await run({ action: 'key', window: 'Mail', element: 'To', keys: 'tab tab' }), /^Pressed tab tab in "Mail - Google Chrome" on the edit "To"\.\nNow: \[0\/0\] edit "To"/);
+  assert.deepEqual(requests.filter(request => request.op === 'keys').map(({ op, path, keys }) => ({ op, path, keys })), [
+    { op: 'keys', path: '', keys: [{ key: 'enter', modifiers: ['ctrl'] }] },
+    { op: 'keys', path: '0/0', keys: [{ key: 'tab', modifiers: [] }, { key: 'tab', modifiers: [] }] },
+  ]);
+  assert.deepEqual(asked.slice(-2), ['Desktop: press ctrl+enter in "Mail - Google Chrome"', 'Desktop: press tab tab in "Mail - Google Chrome" on the edit "To"']);
+  assert.equal(m.approvalKind('command', asked.at(-1)), 'desktop');
+  const before = requests.length;
+  assert.match(await run({ action: 'key', window: 'Mail', keys: 'hyper+x' }), /^\[desktop\] "hyper\+x" is not keys to press: give a key or a combination/);
+  assert.equal(requests.filter(request => request.op === 'keys').length, 2, 'nothing pressed');
+  assert.ok(requests.length >= before);
+});
+
+test('what a Gmail run stumbled on: marks not seen in names, a path written as shown, a window that changed its id, calls written another way', async () => {
+  assert.equal(m.plain('Envoyer \u202A(Ctrl-Enter)\u202C'), 'Envoyer (Ctrl-Enter)');
+  const send = [{ path: '1/0/3', role: 'button', name: 'Envoyer (Ctrl-Enter)', states: [], actions: ['click'] }];
+  assert.equal(m.matchElement(send, '[1/0/3]').path, '1/0/3', 'a path as read shows it');
+  assert.equal(m.matchElement(send, 'Envoyer \u202A(Ctrl-Enter)\u202C').path, '1/0/3');
+  // The ways models write a call: what they mean is done; what cannot be read says what the tool needs
+  assert.deepEqual(call({ action: 'list' }), { type: 'desktop', action: 'windows' });
+  assert.deepEqual(call({ action: 'press', window: 'Gmail', keys: 'ctrl+enter' }), { type: 'desktop', action: 'key', window: 'Gmail', keys: 'ctrl+enter' });
+  assert.deepEqual(call({ action: 'open', program: 'chrome', args: '"https://mail.google.com"' }), { type: 'desktop', action: 'open', command: 'chrome "https://mail.google.com"' });
+  assert.deepEqual(call({ action: 'launch', program: 'C:\\Program Files\\App\\app.exe' }), { type: 'desktop', action: 'open', command: '"C:\\Program Files\\App\\app.exe"' });
+  assert.deepEqual(m.parseToolCalls('```desktop\naction: open\nprogram: chrome\nargs: "https://mail.google.com"\n```'), [{ type: 'desktop', action: 'open', command: 'chrome "https://mail.google.com"' }]);
+  assert.match(m.unreadableFenceResult('desktop'), /^\[desktop\] Not run: this block could not be read\. desktop takes action: windows, read, click, type, focus, toggle, key or open\. [\s\S]*open needs command: \(the whole command line\)\.$/);
+
+  // A window that has another id by the time it is read is found again, by its program and title, and acted on there
+  let moved = false;
+  const requests = [];
+  const button = { role: 'button', name: 'Envoyer \u202A(Ctrl-Enter)\u202C', states: [], actions: ['click'] };
+  const desktop = new m.CliDesktop(async () => true, 'darwin', async request => {
+    requests.push(request);
+    if (request.op === 'windows') { return [{ id: moved ? '9:1' : '9:0', app: 'Google Chrome', title: 'Nouveau message \u2014 Gmail', pid: 9 }]; }
+    if (request.op === 'read') {
+      if (request.window === '9:0') { moved = true; return { error: 'gone', detail: 'the window is not open any more' }; }
+      return { elements: [{ path: '0', ...button }], more: 0 };
+    }
+    if (request.op === 'act') { return { ok: true, element: { path: request.path, ...button } }; }
+    return { error: 'unknown', detail: '?' };
+  });
+  const run = tool => desktop.run({ type: 'desktop', ...tool }, signal());
+  const read = await run({ action: 'read', window: 'Gmail' });
+  assert.match(read, /^Window "Nouveau message — Gmail" \(Google Chrome, 9:1\): 1 element\.[\s\S]*\[0\] button "Envoyer \(Ctrl-Enter\)" · click/, read);
+  moved = false;
+  assert.match(await run({ action: 'click', window: 'Gmail', element: '[0]' }), /^Clicked the button "Envoyer \(Ctrl-Enter\)" in "Nouveau message — Gmail"\.\nNow: \[0\] button "Envoyer \(Ctrl-Enter\)"/);
+  assert.equal(requests.filter(request => request.op === 'act').at(-1).window, '9:1', 'where the window is now');
+});
+
+test('a desktop step that could not be done is a failed step, for the transcript and the hooks', async t => {
+  const { fakeModel, tempDir } = require('./helpers/terminalSession.js');
+  const { url } = await fakeModel(t, ({ steps }) => steps ? { text: 'Done.' } : { tool: ['desktop', { action: 'read', window: 'Nowhere' }] });
+  const results = [];
+  const desktop = new m.CliDesktop(async () => true, 'linux', async request => request.op === 'windows' ? [] : { error: 'unknown', detail: '?' });
+  const agent = new m.StandaloneAgent({ cwd: tempDir(t, 'codico-desktop-agent-'), model: 'ollama/test-model', ollamaUrl: url, desktop,
+    onEvent: event => { if (event.type === 'toolResult') { results.push(event); } } });
+  assert.equal(await agent.run('read the Nowhere window'), 'Done.');
+  assert.equal(results.length, 1);
+  assert.match(results[0].text, /^\[desktop\] No open window is called "Nowhere"/);
+  assert.equal(results[0].ok, false);
+});
+
+test('a program named without its folder is found where Windows\' own start finds it; a browser given only web addresses is told apart', () => {
+  const find = { onPath: name => (name === 'notepad' ? 'C:\\Windows\\notepad.exe' : undefined), appPath: name => (name === 'chrome' ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' : undefined) };
+  assert.deepEqual(m.resolveProgram('chrome "https://mail.google.com/?a=1&b=2"', 'C:\\work', 'win32', find),
+    { line: '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" "https://mail.google.com/?a=1&b=2"', program: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', rest: ' "https://mail.google.com/?a=1&b=2"' });
+  assert.equal(m.resolveProgram('notepad notes.txt', 'C:\\work', 'win32', find).program, 'C:\\Windows\\notepad.exe', 'the PATH first');
+  assert.equal(m.resolveProgram('chrome https://a.b', '/work', 'linux', find).program, undefined, 'App Paths are Windows\'');
+  assert.equal(m.resolveProgram('"C:\\Tools\\chrome.exe" https://a.b', 'C:\\work', 'win32', find).program, undefined, 'a program with its folder is not looked for');
+  assert.equal(m.resolveProgram('start "" chrome https://a.b', 'C:\\work', 'win32', find).program, undefined);
+
+  assert.deepEqual(m.addressesFor('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', ' "https://mail.google.com/?a=1&b=2" mailto:ada@example.com'),
+    { program: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', addresses: ['https://mail.google.com/?a=1&b=2', 'mailto:ada@example.com'] });
+  assert.equal(m.addressesFor('/usr/bin/firefox', ' https://example.com').addresses[0], 'https://example.com');
+  for (const [program, rest] of [['C:\\x\\chrome.exe', ' --remote-debugging-port=9222 https://a.b'], ['C:\\x\\chrome.exe', ''], ['C:\\x\\chrome.exe', ' file:///C:/secret.html'],
+    ['C:\\x\\chrome.cmd', ' https://a.b'], ['C:\\x\\powershell.exe', ' https://a.b']]) {
+    assert.equal(m.addressesFor(program, rest), undefined, `${program}${rest}`);
+  }
+});
+
+test('starting a program is asked, even in Auto mode: all but a browser given only web addresses, where that is allowed', async t => {
+  // A "browser" of the test's own, on the PATH: node, under the name chrome (it ends at once, as there is no such script)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codico-browser-'));
+  const fake = path.join(dir, process.platform === 'win32' ? 'chrome.exe' : 'chrome');
+  fs.copyFileSync(process.execPath, fake);
+  fs.chmodSync(fake, 0o755);
+  const before = process.env.PATH;
+  process.env.PATH = `${dir}${path.delimiter}${before}`;
+  t.after(() => { process.env.PATH = before; fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); });
+  const asked = [];
+  const desktop = new m.CliDesktop(async (kind, description, always) => { asked.push([description.split('\n')[0], !!always]); return true; }, process.platform,
+    async request => (request.op === 'windows' ? [] : { error: 'unknown', detail: '?' }));
+  t.after(() => desktop.stopAll());
+  const run = tool => desktop.run({ type: 'desktop', ...tool }, signal());
+  desktop.startsUnasked = () => true;
+  await run({ action: 'open', command: 'chrome https://example.com/?a=1&b=2' });
+  assert.deepEqual(asked, [], 'a browser opening a web address, where that is allowed: not asked');
+  await run({ action: 'open', command: 'chrome --remote-debugging-port=9222 https://example.com' });
+  assert.deepEqual(asked, [['Desktop: start the program chrome --remote-debugging-port=9222 https://example.com', true]], 'with an option: asked, every time');
+  asked.length = 0;
+  await run({ action: 'open', command: `"${process.execPath}" -e "process.exit(3)"` });
+  assert.equal(asked.length, 1, 'another program: asked');
+  asked.length = 0;
+  desktop.startsUnasked = () => false;
+  await run({ action: 'open', command: 'chrome https://example.com' });
+  assert.equal(asked.length, 1, 'where it is not allowed (a sandbox confines commands): asked');
+});
+
+test('a program that hands its work to one already running (a browser): the window that opened or changed is said', async t => {
+  let calls = 0;
+  const desktop = new m.CliDesktop(async () => true, process.platform, async request => {
+    if (request.op !== 'windows') { return { error: 'unknown', detail: '?' }; }
+    calls++;
+    return [{ id: '9:77', app: 'chrome', title: calls === 1 ? 'Inbox - Gmail - Google Chrome' : 'New message - Gmail - Google Chrome', pid: 9 }];
+  });
+  t.after(() => desktop.stopAll());
+  const started = await desktop.run({ type: 'desktop', action: 'open', command: `"${process.execPath}" -e "process.exit(0)"` }, signal());
+  assert.match(started, /^It handed its work to the program already running, and ended\. New or changed window: 9:77 "New message - Gmail - Google Chrome" \(chrome\)\. Read it with desktop read\.$/, started);
+  const failed = await desktop.run({ type: 'desktop', action: 'open', command: `"${process.execPath}" -e "process.exit(4)"` }, signal());
+  assert.equal(failed, '[desktop] It ended at once (exit code 4).');
+});
+
+test('the windows are listed once for a step and the next, and again after an action or when the one named is not there', async () => {
+  const requests = [];
+  let extra = false;
+  const desktop = new m.CliDesktop(async () => true, 'linux', async request => {
+    requests.push(request.op);
+    if (request.op === 'windows') { return [{ id: '1:0', app: 'gedit', title: 'notes.txt', pid: 1 }, ...(extra ? [{ id: '2:0', app: 'gedit', title: 'todo.txt', pid: 2 }] : [])]; }
+    if (request.op === 'read') { return { elements: [{ path: '0', role: 'button', name: 'Save', states: [], actions: ['click'] }], more: 0 }; }
+    if (request.op === 'act') { return { ok: true }; }
+    return { error: 'unknown', detail: '?' };
+  });
+  const run = tool => desktop.run({ type: 'desktop', ...tool }, signal());
+  await run({ action: 'read', window: 'notes' });
+  await run({ action: 'click', window: 'notes', element: 'Save' });
+  assert.deepEqual(requests, ['windows', 'read', 'read', 'act'], 'the list of a moment ago, for the click');
+  requests.length = 0;
+  await run({ action: 'read', window: 'notes' });
+  assert.deepEqual(requests, ['windows', 'read'], 'listed again after the click');
+  requests.length = 0;
+  extra = true;
+  assert.match(await run({ action: 'read', window: 'todo' }), /^Window "todo\.txt"/, 'a window that opened since the list is found');
+  assert.deepEqual(requests, ['windows', 'read']);
+  requests.length = 0;
+  await run({ action: 'windows' });
+  assert.deepEqual(requests, ['windows'], 'asked for, the list is always made anew');
+});
+
+test('on Windows, one helper answers the steps of a session; closed or stopped, the next step starts another', { skip: process.platform !== 'win32' && 'not Windows' }, async () => {
+  const run = m.bridgeRunner('win32');
+  try {
+    const first = Date.now();
+    assert.ok(Array.isArray(await run({ op: 'windows' })));
+    const started = Date.now() - first;
+    const again = Date.now();
+    for (let i = 0; i < 3; i++) { assert.ok(Array.isArray(await run({ op: 'windows' }))); }
+    const each = (Date.now() - again) / 3;
+    assert.ok(each < started, `a step once it runs (${each} ms) is quicker than its start (${started} ms)`);
+    assert.deepEqual(await run({ op: 'nothing' }), { error: 'unknown', detail: 'unknown request nothing' });
+    run.close();
+    assert.ok(Array.isArray(await run({ op: 'windows' })), 'closed: started again');
+    const stopped = new AbortController();
+    stopped.abort();
+    await assert.rejects(run({ op: 'windows' }, stopped.signal), /stopped/);
+    assert.ok(Array.isArray(await run({ op: 'windows' })), 'after a step that was stopped');
+  } finally { run.close(); }
 });
 
 test('windows and elements are found by their names, and a tie goes to the one that can be used', () => {
@@ -113,7 +313,8 @@ test('what the system cannot do is explained: no accessibility library, no permi
 
 test('the helpers of the three systems are valid programs', { skip: false }, t => {
   const python = cp.spawnSync('python3', ['-c', 'import ast, sys; ast.parse(sys.stdin.read())'], { input: m.LINUX_BRIDGE, encoding: 'utf8' });
-  if (python.error) { t.diagnostic('no python3 here'); } else { assert.equal(python.status, 0, python.stderr); }
+  // Windows answers python3 with the Microsoft Store's placeholder when no Python has that name
+  if (python.error || /Python was not found/.test(`${python.stdout}${python.stderr}`)) { t.diagnostic('no python3 here'); } else { assert.equal(python.status, 0, python.stderr); }
   if (process.platform === 'darwin') {
     const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'codico-jxa-')), 'bridge.scpt');
     const compiled = cp.spawnSync('osacompile', ['-l', 'JavaScript', '-o', out, '-e', m.MAC_BRIDGE], { encoding: 'utf8' });
@@ -153,12 +354,17 @@ test('a real window on Windows: a form read, typed in and clicked through UI Aut
   const form = path.join(dir, 'form.ps1');
   fs.writeFileSync(form, [
     'Add-Type -AssemblyName System.Windows.Forms',
-    '$form = New-Object System.Windows.Forms.Form; $form.Text = "Codico desktop test"; $form.Width = 320; $form.Height = 200',
+    // Built from character codes: Windows PowerShell reads a script without a byte order mark in the old code page
+    '$form = New-Object System.Windows.Forms.Form; $form.Text = "Codico desktop test " + [char]0x2014 + " " + [char]0x00E9 + "t" + [char]0x00E9; $form.Width = 320; $form.Height = 220',
     '$box = New-Object System.Windows.Forms.TextBox; $box.AccessibleName = "Name"; $box.Top = 10; $box.Left = 10',
     '$button = New-Object System.Windows.Forms.Button; $button.Text = "Greet"; $button.Top = 40; $button.Left = 10',
     '$label = New-Object System.Windows.Forms.Label; $label.Text = "Nobody yet"; $label.Top = 80; $label.Left = 10; $label.Width = 250',
     '$button.Add_Click({ $label.Text = "Hello, " + $box.Text })',
-    '$form.Controls.AddRange(@($box, $button, $label))',
+    // As Gmail names its Send button: marks that are not seen around the shortcut
+    '$send = New-Object System.Windows.Forms.Button; $send.Text = "Envoyer " + [char]0x202A + "(Ctrl-Enter)" + [char]0x202C; $send.Top = 110; $send.Left = 10; $send.Width = 200',
+    '$send.Add_Click({ $label.Text = "Envoy" + [char]0x00E9 + " " + [char]0x00E0 + " " + $box.Text })',
+    '$form.AcceptButton = $button',
+    '$form.Controls.AddRange(@($box, $button, $label, $send))',
     '[System.Windows.Forms.Application]::Run($form)',
   ].join('\r\n'));
   const desktop = new m.CliDesktop(async () => true);
@@ -174,4 +380,39 @@ test('a real window on Windows: a form read, typed in and clicked through UI Aut
   assert.match(await run({ action: 'type', window: 'Codico desktop test', element: 'Name', text: 'Ada' }), /^Typed into the edit "Name"/);
   assert.match(await run({ action: 'click', window: 'Codico desktop test', element: 'Greet' }), /^Clicked the button "Greet"/);
   assert.match(await run({ action: 'read', window: 'Codico desktop test' }), /text "Hello, Ada"/);
+  // Enter in the field: the form's default button, pressed in the window brought to the front
+  assert.match(await run({ action: 'type', window: 'Codico desktop test', element: 'Name', text: 'Bob' }), /^Typed into the edit "Name"/);
+  const pressed = await run({ action: 'key', window: 'Codico desktop test', element: 'Name', keys: 'enter' });
+  assert.match(pressed, /^Pressed enter in "Codico desktop test — été" on the edit "Name"\./, pressed);
+  assert.match(await run({ action: 'read', window: 'Codico desktop test' }), /text "Hello, Bob"/);
+  // Accents come through as they are, and the marks that are not seen are left out of names
+  assert.match(await run({ action: 'windows' }), /"Codico desktop test — été"/);
+  assert.match(await run({ action: 'click', window: 'Codico desktop test', element: 'Envoyer (Ctrl-Enter)' }), /^Clicked the button "Envoyer \(Ctrl-Enter\)"/);
+  assert.match(await run({ action: 'read', window: 'Codico desktop test' }), /text "Envoyé à Bob"/);
+});
+
+/** Chrome, where it is installed the usual way on Windows. */
+function chromeOnWindows() {
+  if (process.platform !== 'win32') { return undefined; }
+  return [path.join(process.env.ProgramFiles ?? '', 'Google', 'Chrome', 'Application', 'chrome.exe'), path.join(process.env['ProgramFiles(x86)'] ?? '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(process.env.LOCALAPPDATA ?? '', 'Google', 'Chrome', 'Application', 'chrome.exe')].find(file => fs.existsSync(file));
+}
+
+test('a browser on Windows: its page is in the first read of its window, though Chrome builds it only once asked', { skip: !chromeOnWindows() && 'no Chrome on Windows here' }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codico-chrome-'));
+  const page = path.join(dir, 'mail.html');
+  fs.writeFileSync(page, '<!doctype html><title>Codico mail test</title><label>To <input aria-label="To"></label><button>Send</button>');
+  const desktop = new m.CliDesktop(async () => true);
+  t.after(() => { desktop.stopAll(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); });
+  const run = tool => desktop.run({ type: 'desktop', ...tool }, signal());
+  t.diagnostic(await run({ action: 'open', command: `"${chromeOnWindows()}" --user-data-dir="${path.join(dir, 'profile')}" --no-first-run --no-default-browser-check --new-window "file:///${page.replace(/\\/g, '/')}"` }));
+  // Until the page's title is the window's, its window is not there to read
+  let read = '';
+  for (let i = 0; i < 40 && /No open window|matches/.test(read || 'No open window'); i++) {
+    read = await run({ action: 'read', window: 'Codico mail test' });
+    if (/No open window|matches/.test(read)) { await new Promise(resolve => setTimeout(resolve, 500)); }
+  }
+  assert.match(read, /button "Send"/, read);
+  assert.match(read, /edit "To"/);
+  assert.doesNotMatch(read, /not in what this browser shows yet/);
 });

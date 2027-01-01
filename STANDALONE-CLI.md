@@ -1518,22 +1518,34 @@ system's accessibility interface, which is how screen readers see them:
 - `desktop windows` lists the open windows;
 - `desktop read` lists the elements of one, each with a path (such as `0/1`), its role, name, value, states and actions;
 - `click`, `type` (replaces a field's text), `focus` and `toggle` act on one element, named by its path or its name;
+- `key` presses keys in a window, or on one of its elements: a key or a combination (`enter`, `escape`, `ctrl+enter`),
+  several with spaces between them (`tab tab enter`). Keys go to the window in front, so Codico brings the window to the
+  front first, and presses nothing if it cannot. Under Wayland, no program can press keys;
 - `desktop open` starts the program under test without waiting for it, and gives its window.
 
 It works by what the controls are and what they are called, not by pixels, so it also works with models that read only
 text, and under Wayland. Each step is asked first, because what a window shows goes to the model; `a` allows desktop
-actions for the session. Starting a program is always asked: it runs as you, outside the sandbox, until Codico ends. In
-Auto mode, the other steps run without asking.
+actions for the session. In Auto mode, the other steps run without asking.
+
+Starting a program (`desktop open`) asks every time, in Auto mode too, because it runs as you, outside the sandbox, until
+Codico ends. There is one exception: a browser given only web addresses, on a system where no sandbox confines commands
+(Windows). Auto mode starts it without asking, as it already runs a command that opens a link. Codico then starts it
+directly, without a shell, so the `&` in an address cannot start another command. On Windows, a program named without
+its folder is also found where Windows' own `start` finds it, so `chrome` works although Chrome is not on the PATH.
+When the program hands its work to a copy already running (Chrome opening a tab), Codico says which window opened or
+changed.
 
 | System | How | What it needs |
 | --- | --- | --- |
 | Linux | AT-SPI | `python3-gi` and `gir1.2-atspi-2.0` (installed with GNOME and KDE) |
 | macOS | System Events | The Accessibility permission for the terminal (System Settings → Privacy & Security) |
-| Windows | UI Automation | Nothing more (PowerShell) |
+| Windows | UI Automation | Nothing more (PowerShell, started once per session) |
 
 A program shows its controls only if it supports accessibility. GTK, Qt, Windows Forms, WPF and Cocoa apps do. Programs
 started from an editor may have it turned off (VS Code sets `NO_AT_BRIDGE=1`); `desktop open` turns it back on for what it
-starts. Electron apps need `--force-renderer-accessibility`. `codico doctor` says whether desktop control works here.
+starts. Chrome, Edge and Electron apps build what their page holds only once something asks for it. On Windows,
+`desktop read` waits for the page. On other systems, start them with `--force-renderer-accessibility` if their pages stay
+empty. `codico doctor` says whether desktop control works here.
 
 **Visual regressions.** With the browser, the agent can save the look of a page and compare later versions with it.
 `browser_screenshot` with a `baseline` name saves the whole page (or one element, with `selector`) as

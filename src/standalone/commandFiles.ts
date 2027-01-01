@@ -252,7 +252,7 @@ export function commandOutput(result: string): string {
     const extra = ran[2].replace(/\s*\(sandboxed\)/, '').trim();
     const status = ran[1] !== '0' || extra ? ` [exit code ${ran[1]}${extra ? ` ${extra}` : ''}]` : '';
     if (!output) { return `(no output)${status}`; }
-    return output.includes('\n') ? `\n\`\`\`\n${output.replace(/```/g, '`​``')}\n\`\`\`${status}\n` : `${output}${status}`;
+    return output.includes('\n') ? `\n\`\`\`\n${output.replace(/```/g, '`\u200B``')}\n\`\`\`${status}\n` : `${output}${status}`;
 }
 
 /** The text with each command's output in its place. */

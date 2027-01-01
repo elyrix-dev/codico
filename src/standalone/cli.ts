@@ -1191,10 +1191,14 @@ export async function main(argv:string[]):Promise<number> {
     /** Why commands cannot be confined on this computer (undefined: they can); found once, while Codico starts. */
     let sandboxProblem:string|undefined;
     const sandboxKnown=sandboxMissing().then(problem=>{sandboxProblem=problem;});
+    /** Whether commands Auto mode runs unasked are confined: until that is known, they are taken to be. */
+    let sandboxChecked=false;
+    void sandboxKnown.then(()=>{sandboxChecked=true;});
+    const commandsConfined=():boolean=>(config.sandbox??'unattended')!=='off'&&(!sandboxChecked||!sandboxProblem);
     /** What is said when Codico starts to work without asking. */
     const autoWarning=():string=>`  ! Auto mode: Routine edits and checks run without asking. High-risk actions need approval. `+((config.sandbox??'unattended')==='off'?'Commands run with your account\'s full rights.'
         :sandboxProblem?`Commands run with your account's full rights: ${sandboxProblem}.`:'Commands run in a sandbox: they write only in this folder, package caches and temporary folders.')
-        +(opts.allowDesktop?' Desktop control is on: it reads other windows and clicks and types in them without asking (starting a program still asks).':'');
+        +(opts.allowDesktop?` Desktop control is on: it reads other windows and clicks and types in them without asking (starting a program still asks${commandsConfined()?'':', but for a browser opening a web address'}).`:'');
     /**
      * Language servers: started when the agent first changes or asks about a file of their language. A server
      * reads the project and may run its tools (such as the project's own TypeScript), so it is asked once a
@@ -1747,7 +1751,13 @@ export async function main(argv:string[]):Promise<number> {
             const engine=opts.browserEngine??'chromium';
             browser=new CliBrowser(approve,{engine,executablePath:opts.browserPath??browserExecutable(engine)},opts.browserLocal,opts.cwd,policy);
         }
-        if(opts.allowDesktop){desktop=new CliDesktop(approve);process.once('exit',()=>desktop?.stopAll());}
+        if(opts.allowDesktop){
+            desktop=new CliDesktop(approve);
+            // A browser opening web addresses does what a click on a link does: it starts unasked in Auto mode, where no
+            // sandbox confines commands (Windows). Where one does, a program started outside it is always asked.
+            desktop.startsUnasked=()=>(opts.auto||!!opts.yes)&&!commandsConfined();
+            process.once('exit',()=>desktop?.stopAll());
+        }
         if(opts.allowWeb){web=new CliWeb(approve,webChoice,policy);}
         // Other agents, led by this one (/team, --team): each that writes works in a copy of the project.
         let teaming=opts.mode==='agent'&&opts.team;

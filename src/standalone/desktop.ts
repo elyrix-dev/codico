@@ -5,10 +5,11 @@
  * Wayland. It can also start the program it tests. Every action is asked first: what a window shows
  * goes to the model.
  */
-import { ChildProcess, execFile, spawn } from 'node:child_process';
+import { ChildProcess, execFile, spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import type { DesktopTool } from '../toolParser';
 import { killWindowsTree } from '../terminalProcess';
+import { findProgram } from './lsp';
 import { LINUX_BRIDGE, MAC_BRIDGE, WINDOWS_BRIDGE } from './desktopBridges';
 import type { CliApproval } from './nodeWorkspace';
 
@@ -16,13 +17,75 @@ export interface DesktopWindow { id: string; app: string; title: string; pid: nu
 export interface DesktopElement { path: string; role: string; name: string; value?: string; states: string[]; actions: string[] }
 type Answer<T> = T | { error: string; detail: string };
 
-/** Runs the bridge of this system with one request; gives its JSON answer. Tests give their own. */
-export type BridgeRunner = (request: object, signal?: AbortSignal) => Promise<unknown>;
+/** Runs the bridge of this system with one request; gives its JSON answer. Tests give their own. `close` ends a helper kept running. */
+export type BridgeRunner = ((request: object, signal?: AbortSignal) => Promise<unknown>) & { close?: () => void };
+
+/**
+ * On Windows, one PowerShell for the session, which answers one request a line: starting PowerShell and loading UI
+ * Automation take most of a second, which each step of a task paid two or three times. Requests go one at a time; one
+ * stopped (Esc) or unanswered after 60 seconds ends the helper, and the next request starts another. It never keeps
+ * Codico from ending.
+ */
+function windowsHelper(): BridgeRunner {
+    let child: ChildProcess | undefined;
+    let buffer = '';
+    /** The request being answered, and the helper it went to: one that was closed settles nothing of the next one's. */
+    let waiting: { helper: ChildProcess; resolve: (value: unknown) => void; reject: (error: Error) => void } | undefined;
+    let queue: Promise<unknown> = Promise.resolve();
+    const stop = (): void => { const running = child; child = undefined; buffer = ''; if (running && running.exitCode === null) { running.kill(); } };
+    const start = (): ChildProcess => {
+        const script = Buffer.from(`& { ${WINDOWS_BRIDGE} }`, 'utf16le').toString('base64');
+        const started = spawn('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', script], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+        started.stdout!.setEncoding('utf8');
+        started.stdout!.on('data', (chunk: string) => {
+            buffer += chunk;
+            for (let end = buffer.indexOf('\n'); end >= 0; end = buffer.indexOf('\n')) {
+                const line = buffer.slice(0, end).replace(/^\uFEFF/, '').trim();
+                buffer = buffer.slice(end + 1);
+                const answer = waiting;
+                if (!line || !answer || answer.helper !== started) { continue; }
+                waiting = undefined;
+                try { answer.resolve(JSON.parse(line)); } catch { answer.reject(new Error('the accessibility helper gave an answer that is not JSON')); }
+            }
+        });
+        const ended = (error: Error): void => {
+            if (child === started) { child = undefined; }
+            if (waiting?.helper === started) { const answer = waiting; waiting = undefined; answer.reject(error); }
+        };
+        started.on('exit', () => ended(new Error('the accessibility helper stopped')));
+        started.on('error', error => ended(error));
+        // A helper that ended while a request was written to it: that request fails, Codico goes on
+        started.stdin!.on('error', error => ended(error));
+        // Idle, it keeps nothing running: a one-shot run ends when its work does
+        started.unref();
+        (started.stdin as unknown as { unref?: () => void }).unref?.();
+        (started.stdout as unknown as { unref?: () => void }).unref?.();
+        return started;
+    };
+    const runner: BridgeRunner = (request, signal) => {
+        const next = queue.then(() => new Promise<unknown>((resolve, reject) => {
+            if (signal?.aborted) { reject(new Error('stopped')); return; }
+            const helper = child ?? (child = start());
+            // While it waits, the timer keeps Codico running
+            const timer = setTimeout(() => { stop(); waiting = undefined; reject(new Error('the accessibility helper did not answer within 60 seconds')); }, 60_000);
+            const onAbort = (): void => { clearTimeout(timer); waiting = undefined; stop(); reject(new Error('stopped')); };
+            signal?.addEventListener('abort', onAbort, { once: true });
+            const done = (): void => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
+            waiting = { helper, resolve: value => { done(); resolve(value); }, reject: error => { done(); reject(error); } };
+            helper.stdin!.write(Buffer.from(JSON.stringify(request), 'utf8').toString('base64') + '\n');
+        }));
+        queue = next.catch(() => undefined);
+        return next;
+    };
+    runner.close = stop;
+    return runner;
+}
 
 export function bridgeRunner(platform: NodeJS.Platform = process.platform): BridgeRunner {
+    if (platform === 'win32' && process.platform === 'win32') { return windowsHelper(); }
     const run = (file: string, args: string[], signal?: AbortSignal): Promise<unknown> => new Promise((resolve, reject) => {
         execFile(file, args, { timeout: 60_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, signal }, (error, stdout) => {
-            const text = String(stdout).trim();
+            const text = String(stdout).replace(/^\uFEFF/, '').trim();
             if (text) { try { resolve(JSON.parse(text)); return; } catch { /* not JSON: the error says more */ } }
             reject(new Error(error ? `${error.message.split('\n')[0]}` : 'the accessibility helper gave no answer'));
         });
@@ -45,6 +108,12 @@ function explain(answer: { error: string; detail: string }, platform: NodeJS.Pla
 
 const isError = (value: unknown): value is { error: string; detail: string } => !!value && typeof value === 'object' && 'error' in value;
 
+/** A name without the marks that are not seen: direction marks (Gmail's "Envoyer \u202A(Ctrl-Enter)\u202C"), zero-width spaces. */
+export const plain = (text: string): string => text.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '');
+const plainWindow = (window: DesktopWindow): DesktopWindow => ({ ...window, title: plain(window.title ?? ''), app: plain(window.app ?? '') });
+const plainElement = (element: DesktopElement): DesktopElement =>
+    ({ ...element, name: plain(element.name ?? ''), ...(element.value !== undefined ? { value: plain(String(element.value)) } : {}) });
+
 /** The window a name stands for: an id from `windows`, else a title or an application's name, whole or in part. */
 export function matchWindow(windows: DesktopWindow[], wanted: string): DesktopWindow | string {
     const exact = windows.find(window => window.id === wanted);
@@ -58,14 +127,108 @@ export function matchWindow(windows: DesktopWindow[], wanted: string): DesktopWi
     return `No open window is called "${wanted}". Open ones: ${windows.slice(0, 15).map(w => `"${w.title || '(no title)'}" (${w.app})`).join(', ') || 'none'}.`;
 }
 
+/** One key press: a key, with the keys held down while it is pressed. */
+export interface KeyPress { key: string; modifiers: ('ctrl' | 'shift' | 'alt' | 'meta')[] }
+
+const KEY_NAMES: Record<string, string> = {
+    enter: 'enter', return: 'enter', tab: 'tab', escape: 'escape', esc: 'escape', space: 'space', backspace: 'backspace', delete: 'delete', del: 'delete',
+    up: 'up', down: 'down', left: 'left', right: 'right', arrowup: 'up', arrowdown: 'down', arrowleft: 'left', arrowright: 'right',
+    home: 'home', end: 'end', pageup: 'pageup', pagedown: 'pagedown', pgup: 'pageup', pgdn: 'pagedown',
+};
+const MODIFIER_NAMES: Record<string, KeyPress['modifiers'][number]> = {
+    ctrl: 'ctrl', control: 'ctrl', shift: 'shift', alt: 'alt', option: 'alt', opt: 'alt', cmd: 'meta', command: 'meta', meta: 'meta', win: 'meta', super: 'meta',
+};
+
+/**
+ * Keys as the model writes them: a key or a combination (enter, ctrl+enter, shift+tab, cmd+a), several with spaces between
+ * them (tab tab enter). Undefined when one of them is no key.
+ */
+export function parseKeys(text: string): KeyPress[] | undefined {
+    const presses: KeyPress[] = [];
+    for (const combination of text.trim().split(/\s+/).filter(Boolean)) {
+        // The modifiers, then the key, which may itself be + (ctrl++)
+        const match = /^((?:[a-z]+\+)*)(.+)$/i.exec(combination);
+        if (!match) { return undefined; }
+        const modifiers: KeyPress['modifiers'] = [];
+        for (const name of match[1].split('+').filter(Boolean)) {
+            const modifier = MODIFIER_NAMES[name.toLowerCase()];
+            if (!modifier) { return undefined; }
+            if (!modifiers.includes(modifier)) { modifiers.push(modifier); }
+        }
+        const lower = match[2].toLowerCase();
+        const key = KEY_NAMES[lower] ?? (/^f(?:[1-9]|1[0-2])$/.test(lower) ? lower : [...match[2]].length === 1 ? lower : undefined);
+        if (!key) { return undefined; }
+        presses.push({ key, modifiers });
+    }
+    return presses.length && presses.length <= 20 ? presses : undefined;
+}
+
+/** Keys as a person reads them: ctrl+enter, tab tab. */
+export const keysLine = (presses: readonly KeyPress[]): string => presses.map(press => [...press.modifiers, press.key].join('+')).join(' ');
+
+/** Windows of a browser: they show their page once asked, and the model is told when it is not there yet. */
+const BROWSERS = /chrome|chromium|msedge|edge|brave|vivaldi|opera|firefox|safari|arc\b/i;
+
+/** How long the list of windows is used again before it is asked for anew (one step lists them, the next reads one). */
+const LISTED_MS = 3000;
+
+/** A command line's program and the rest: "C:\Program Files\App\app.exe" --flag, or chrome https://… */
+function splitCommand(command: string): { program: string; rest: string } | undefined {
+    const trimmed = command.trim();
+    const match = /^"([^"]+)"([\s\S]*)$/.exec(trimmed) ?? /^(\S+)([\s\S]*)$/.exec(trimmed);
+    return match ? { program: match[1], rest: match[2] } : undefined;
+}
+
+/** Where Windows' own "start" finds a program named without its folder (App Paths): Chrome is there, not on the PATH. */
+function appPath(name: string): string | undefined {
+    const exe = /\.exe$/i.test(name) ? name : `${name}.exe`;
+    for (const hive of ['HKCU', 'HKLM']) {
+        const answer = spawnSync('reg', ['query', `${hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${exe}`, '/ve'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+        const value = answer.status === 0 ? /REG_(?:EXPAND_)?SZ\s+(.+)$/m.exec(answer.stdout ?? '')?.[1]?.trim().replace(/^"(.*)"$/, '$1') : undefined;
+        if (value) { return value.replace(/%([^%]+)%/g, (all: string, key: string) => process.env[key] ?? all); }
+    }
+    return undefined;
+}
+
+export interface ResolvedProgram {
+    /** The command line to run, its program written where it was found. */
+    line: string;
+    /** Where a program named without its folder was found: on the PATH, not in the project; on Windows, also in App Paths. */
+    program?: string;
+    /** What follows the program. */
+    rest: string;
+}
+
+/** The command line with its program found, as a shell would not (App Paths) and as it must (not in the project). */
+export function resolveProgram(command: string, project: string, platform: NodeJS.Platform = process.platform,
+    find: { onPath(name: string): string | undefined; appPath(name: string): string | undefined } = { onPath: name => findProgram(name, project, process.env, platform), appPath }): ResolvedProgram {
+    const parts = splitCommand(command);
+    if (!parts) { return { line: command, rest: '' }; }
+    if (!/^[\w.-]+$/.test(parts.program)) { return { line: command, rest: parts.rest }; }
+    const program = find.onPath(parts.program) ?? (platform === 'win32' ? find.appPath(parts.program) : undefined);
+    return program ? { line: `"${program}"${parts.rest}`, program, rest: parts.rest } : { line: command, rest: parts.rest };
+}
+
+/** Browsers, by their program's name: a program itself, not a script that may run anything (chrome.cmd). */
+const BROWSER_PROGRAMS = /^(?:chrome|msedge|firefox|brave|opera|vivaldi|chromium|chromium-browser|google-chrome(?:-stable)?|microsoft-edge(?:-stable)?)(?:\.exe)?$/i;
+
+/** A browser given only web addresses (http, https, mailto): the addresses, to start it with and no shell; undefined for anything else. */
+export function addressesFor(program: string, rest: string): { program: string; addresses: string[] } | undefined {
+    if (!BROWSER_PROGRAMS.test(program.split(/[\\/]/).pop() ?? '')) { return undefined; }
+    const words = [...rest.matchAll(/"([^"]*)"|(\S+)/g)].map(match => match[1] ?? match[2]);
+    return words.length && words.every(word => /^(?:https?:\/\/|mailto:)[^\s"]+$/i.test(word)) ? { program, addresses: words } : undefined;
+}
+
 /** Actions that do something to an element, not to its text (GTK gives labels clipboard and menu actions). */
 const doing = (element: DesktopElement): string[] => element.actions.filter(action => !/^(?:clipboard|selection|link|menu)\./.test(action));
 
 /** The element a name stands for: a path from `read`, else a name; when several have it, the one that can be used. */
-export function matchElement(elements: DesktopElement[], wanted: string): DesktopElement | string {
-    const byPath = elements.find(element => element.path === wanted.trim());
+export function matchElement(elements: DesktopElement[], typed: string): DesktopElement | string {
+    // A path as read shows it, [0/1], is the path 0/1
+    const wanted = plain(typed).trim().replace(/^\[([\d/]+)\]$/, '$1');
+    const byPath = elements.find(element => element.path === wanted);
     if (byPath) { return byPath; }
-    const lower = wanted.toLowerCase().trim();
+    const lower = wanted.toLowerCase();
     const named = elements.filter(element => element.name.toLowerCase() === lower || (element.value ?? '').toLowerCase() === lower);
     const usable = named.filter(element => doing(element).length);
     const shown = usable.filter(element => !element.states.includes('hidden'));
@@ -91,6 +254,11 @@ const HOLDERS = new Set(['panel', 'filler', 'grouping', 'section', 'pane', 'grou
 
 export class CliDesktop {
     private readonly started = new Set<ChildProcess>();
+    /**
+     * Whether a program may start without asking: a browser given only web addresses, where Auto mode lets commands
+     * run unasked and no sandbox confines them (see open). Unset: starting a program always asks.
+     */
+    startsUnasked?: () => boolean;
 
     constructor(private readonly approve: CliApproval, private readonly platform: NodeJS.Platform = process.platform,
         private readonly bridge: BridgeRunner = bridgeRunner(platform), private readonly env: NodeJS.ProcessEnv = process.env) { }
@@ -100,28 +268,55 @@ export class CliDesktop {
         catch (error) { return { error: 'failed', detail: (error as Error).message }; }
     }
 
-    private async windows(signal: AbortSignal): Promise<DesktopWindow[] | string> {
+    /** The windows listed a moment ago: each step named its window by listing them all again. */
+    private listed: { at: number; windows: DesktopWindow[] } | undefined;
+
+    /** The open windows; `fresh`: listed now, not the list of a moment ago. */
+    private async windows(signal: AbortSignal, fresh = false): Promise<DesktopWindow[] | string> {
+        if (!fresh && this.listed && Date.now() - this.listed.at < LISTED_MS) { return this.listed.windows; }
         const listed = await this.ask<DesktopWindow[]>({ op: 'windows' }, signal);
-        if (isError(listed)) { return explain(listed, this.platform); }
-        return Array.isArray(listed) ? listed : [];
+        if (isError(listed)) { this.listed = undefined; return explain(listed, this.platform); }
+        const windows = Array.isArray(listed) ? listed.map(plainWindow) : [];
+        this.listed = { at: Date.now(), windows };
+        return windows;
     }
 
     private async window(wanted: string | undefined, signal: AbortSignal): Promise<DesktopWindow | string> {
         if (!wanted) { return 'Name the window: its title, its application, or its id from desktop windows.'; }
+        const recent = !!this.listed && Date.now() - this.listed.at < LISTED_MS;
         const windows = await this.windows(signal);
-        return typeof windows === 'string' ? windows : matchWindow(windows, wanted);
+        const found = typeof windows === 'string' ? windows : matchWindow(windows, wanted);
+        // Not among the windows of a moment ago: it may have opened since
+        if (typeof found === 'string' && recent) {
+            const now = await this.windows(signal, true);
+            return typeof now === 'string' ? now : matchWindow(now, wanted);
+        }
+        return found;
     }
 
+    /**
+     * What a window shows. A window said to be gone may only have another id now (on macOS and Linux, its place in a
+     * list, which changes as windows come and go): it is looked for again by its program and title, and `window`
+     * takes its new id, for what is done next.
+     */
     private async read(window: DesktopWindow, limit: number, signal: AbortSignal): Promise<{ elements: DesktopElement[]; more: number } | string> {
-        const read = await this.ask<{ elements: DesktopElement[]; more: number }>({ op: 'read', window: window.id, limit }, signal);
-        return isError(read) ? explain(read, this.platform) : { elements: read.elements ?? [], more: read.more ?? 0 };
+        let read = await this.ask<{ elements: DesktopElement[]; more: number }>({ op: 'read', window: window.id, limit }, signal);
+        if (isError(read) && read.error === 'gone') {
+            const now = await this.windows(signal, true);
+            const same = typeof now === 'string' ? [] : now.filter(other => other.pid === window.pid && other.title === window.title);
+            if (same.length === 1 && same[0].id !== window.id) {
+                window.id = same[0].id;
+                read = await this.ask<{ elements: DesktopElement[]; more: number }>({ op: 'read', window: window.id, limit }, signal);
+            }
+        }
+        return isError(read) ? explain(read, this.platform) : { elements: (read.elements ?? []).map(plainElement), more: read.more ?? 0 };
     }
 
     async run(tool: DesktopTool, signal: AbortSignal): Promise<string> {
         if (tool.action === 'open') { return this.open(tool.command ?? '', signal); }
         if (tool.action === 'windows') {
             if (!await this.approve('command', 'Desktop: list the open windows (their titles go to the model)')) { return 'Denied: the user did not approve listing the windows'; }
-            const windows = await this.windows(signal);
+            const windows = await this.windows(signal, true);
             if (typeof windows === 'string') { return `[desktop] ${windows}`; }
             return windows.length ? `${windows.length} open window${windows.length === 1 ? '' : 's'}:\n${windows.map(w => `- ${w.id} "${w.title || '(no title)'}" · ${w.app || 'unknown app'}`).join('\n')}`
                 : 'No window is open that the accessibility interface can see.';
@@ -134,9 +329,13 @@ export class CliDesktop {
             const read = await this.read(window, 400, signal);
             if (typeof read === 'string') { return `[desktop] ${read}`; }
             const lines = read.elements.filter(e => !(HOLDERS.has(e.role) && !e.name && e.value === undefined && !doing(e).length)).map(elementLine);
+            // A browser builds what its page holds only once something asks: the first read can have its own bar and tabs only
+            const noPage = BROWSERS.test(window.app) && !read.more && !read.elements.some(e => /document|web area/.test(e.role));
             return [`Window ${shown} (${window.app}, ${window.id}): ${lines.length} element${lines.length === 1 ? '' : 's'}. Act on one by its [path] or its name.`, ...lines,
-                ...(read.more ? [`… ${read.more} more not read`] : [])].join('\n');
+                ...(read.more ? [`… ${read.more} more not read`] : []),
+                ...(noPage ? ['The page itself is not in what this browser shows yet: it builds it once asked. Read the window again in a moment.'] : [])].join('\n');
         }
+        if (tool.action === 'key') { return this.press(window, tool, signal); }
         if (!tool.element) { return '[desktop] Name the element: its [path] from desktop read, or its name.'; }
         const read = await this.read(window, 2000, signal);
         if (typeof read === 'string') { return `[desktop] ${read}`; }
@@ -146,40 +345,90 @@ export class CliDesktop {
         const description = tool.action === 'type' ? `Desktop: type "${(tool.text ?? '').slice(0, 200)}" into the ${what} in ${shown}` : `Desktop: ${tool.action} the ${what} in ${shown}`;
         if (!await this.approve('command', description)) { return `Denied: the user did not approve the desktop action`; }
         const done = await this.ask<{ ok: boolean; element?: DesktopElement }>({ op: 'act', window: window.id, path: element.path, action: tool.action, text: tool.text ?? '' }, signal);
+        // A click can open or close a window (Send closes Gmail's compose window): the next step lists them again
+        this.listed = undefined;
         if (isError(done)) { return `[desktop] Could not ${tool.action} the ${what}: ${explain(done, this.platform)}`; }
-        const after = done.element ? `\nNow: ${elementLine({ ...done.element, path: element.path }).trim()}` : '';
+        const after = done.element ? `\nNow: ${elementLine({ ...plainElement(done.element), path: element.path }).trim()}` : '';
         const verb = { click: 'Clicked', type: 'Typed into', focus: 'Focused', toggle: 'Toggled' }[tool.action as 'click' | 'type' | 'focus' | 'toggle'];
         return `${verb} the ${what} in ${shown}.${after}\nRead the window again to see what else changed.`;
     }
 
-    /** Starts the program to test, without waiting for it; it ends with Codico. Accessibility is on for it. */
+    /**
+     * Presses keys in a window (a shortcut, Enter to send, Escape to close), on an element of it when one is named. Keys go
+     * to the window in front: the helper brings this one to the front first, and presses nothing when it cannot.
+     */
+    private async press(window: DesktopWindow, tool: DesktopTool, signal: AbortSignal): Promise<string> {
+        const keys = parseKeys(tool.keys ?? '');
+        if (!keys) {
+            return `[desktop] "${(tool.keys ?? '').slice(0, 60)}" is not keys to press: give a key or a combination, such as enter, tab, escape, ctrl+enter or shift+tab, several with spaces between them (tab tab enter).`;
+        }
+        let element: DesktopElement | undefined;
+        if (tool.element) {
+            const read = await this.read(window, 2000, signal);
+            if (typeof read === 'string') { return `[desktop] ${read}`; }
+            const found = matchElement(read.elements, tool.element);
+            if (typeof found === 'string') { return `[desktop] ${found}`; }
+            element = found;
+        }
+        const shown = `"${window.title || window.app}"`;
+        const where = element ? ` on the ${element.role}${element.name ? ` "${element.name}"` : ''}` : '';
+        const pressed = keysLine(keys);
+        if (!await this.approve('command', `Desktop: press ${pressed} in ${shown}${where}`)) { return 'Denied: the user did not approve the desktop action'; }
+        const done = await this.ask<{ ok: boolean; element?: DesktopElement }>({ op: 'keys', window: window.id, path: element?.path ?? '', keys }, signal);
+        this.listed = undefined;
+        if (isError(done)) { return `[desktop] Could not press ${pressed}: ${explain(done, this.platform)}`; }
+        const after = element && done.element ? `\nNow: ${elementLine({ ...plainElement(done.element), path: element.path }).trim()}` : '';
+        return `Pressed ${pressed} in ${shown}${where}.${after}\nRead the window again to see what it did.`;
+    }
+
+    /**
+     * Starts the program to test, without waiting for it; it ends with Codico. Accessibility is on for it. It runs as the
+     * person, outside the sandbox, so it is asked first: all but a browser given only web addresses, which opens them as a
+     * click on a link would, and starts unasked where startsUnasked says so. That one is started directly, without a
+     * shell, which would read the & of an address as the start of another command.
+     */
     private async open(command: string, signal: AbortSignal): Promise<string> {
         if (!command.trim()) { return '[desktop] Give the command that starts the program.'; }
-        // Always asked: a program started this way runs outside the sandbox, with the person's rights.
-        if (!await this.approve('command', `Desktop: start the program ${command}\nIt runs as you, outside the sandbox, until Codico ends.`, true)) { return 'Denied: the user did not approve starting the program'; }
+        const resolved = resolveProgram(command, process.cwd(), this.platform);
+        const browsing = resolved.program ? addressesFor(resolved.program, resolved.rest) : undefined;
+        const description = `Desktop: start the program ${command}\nIt runs as you, outside the sandbox, until Codico ends.`;
+        if (!(browsing && this.startsUnasked?.()) && !await this.approve('command', description, true)) { return 'Denied: the user did not approve starting the program'; }
         const env: NodeJS.ProcessEnv = { ...this.env, QT_LINUX_ACCESSIBILITY_ALWAYS_ON: '1', QT_ACCESSIBILITY: '1' };
         // Editors and terminals turn accessibility off for what they start (VS Code: NO_AT_BRIDGE=1).
         delete env.NO_AT_BRIDGE;
         if (env.GTK_A11Y === 'none') { delete env.GTK_A11Y; }
-        const child = spawn(command, { shell: true, cwd: process.cwd(), env, stdio: 'ignore', windowsHide: false, detached: this.platform !== 'win32' });
+        // What was open before: a program already running (a browser, an editor) may take the work of the one started
+        const before = await this.windows(signal, true);
+        const options = { cwd: process.cwd(), env, stdio: 'ignore' as const, windowsHide: false, detached: this.platform !== 'win32' };
+        const child = browsing ? spawn(browsing.program, browsing.addresses, options) : spawn(resolved.line, { ...options, shell: true });
         this.started.add(child);
+        this.listed = undefined;
         child.on('exit', () => this.started.delete(child));
         const failed = await new Promise<string | undefined>(resolve => { child.once('error', error => resolve(error.message)); setTimeout(() => resolve(undefined), 300); });
         if (failed) { return `[desktop] Could not start it: ${failed}`; }
         // Its windows, once it shows them (a few seconds at most).
         for (let waited = 0; waited < 8000 && !signal.aborted; waited += 500) {
             await new Promise(resolve => setTimeout(resolve, 500));
-            if (child.exitCode !== null) { return `[desktop] It ended at once (exit code ${child.exitCode}).`; }
-            const windows = await this.windows(signal);
+            const windows = await this.windows(signal, true);
             if (typeof windows === 'string') { return `Started it (process ${child.pid}), but its windows cannot be seen: ${windows}`; }
             const own = windows.filter(window => window.pid === child.pid || (child.pid !== undefined && descendantOf(window.pid, child.pid)));
             if (own.length) { return `Started it (process ${child.pid}). Its window${own.length === 1 ? '' : 's'}: ${own.map(w => `${w.id} "${w.title || '(no title)'}"`).join(', ')}. Read it with desktop read.`; }
+            if (child.exitCode !== null && child.exitCode !== 0) { return `[desktop] It ended at once (exit code ${child.exitCode}).`; }
+            if (child.exitCode === 0) {
+                // Ended at once without a fault: the program already running took it, in a window that opened or changed
+                const changed = typeof before === 'string' ? [] : windows.filter(window => !before.some(old => old.id === window.id && old.title === window.title));
+                if (changed.length) {
+                    return `It handed its work to the program already running, and ended. New or changed window${changed.length === 1 ? '' : 's'}: ${changed.slice(0, 5).map(w => `${w.id} "${w.title || '(no title)'}" (${w.app})`).join(', ')}. Read it with desktop read.`;
+                }
+            }
         }
+        if (child.exitCode === 0) { return 'It ended at once without a fault: a program already running may have taken its work. List the windows with desktop windows to find it.'; }
         return `Started it (process ${child.pid}); no window of it can be seen yet. List the windows with desktop windows in a moment.`;
     }
 
-    /** The programs it started end, as Codico does. */
+    /** The programs it started end, as Codico does, and so does the helper kept running. */
     stopAll(): void {
+        this.bridge.close?.();
         for (const child of this.started) {
             if (child.exitCode !== null || !child.pid) { continue; }
             if (this.platform === 'win32') { killWindowsTree(child.pid, true); }

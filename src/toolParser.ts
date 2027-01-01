@@ -138,10 +138,12 @@ export interface LspSymbolTool {
  */
 export interface DesktopTool {
     type: 'desktop';
-    action: 'windows' | 'read' | 'click' | 'type' | 'focus' | 'toggle' | 'open';
+    action: 'windows' | 'read' | 'click' | 'type' | 'focus' | 'toggle' | 'key' | 'open';
     window?: string;
     element?: string;
     text?: string;
+    /** key: the keys to press (enter, ctrl+enter, shift+tab…). */
+    keys?: string;
     command?: string;
 }
 
@@ -518,7 +520,8 @@ export function parseToolBody(toolType: string, body: string): ToolCall[] {
             break;
         }
         case 'desktop': {
-            const tool = desktopToolFromArgs({ action: extractField(body, 'action'), window: extractField(body, 'window'), element: extractField(body, 'element'), text: extractField(body, 'text'), command: extractField(body, 'command') });
+            const tool = desktopToolFromArgs({ action: extractField(body, 'action'), window: extractField(body, 'window'), element: extractField(body, 'element'), text: extractField(body, 'text'), keys: extractField(body, 'keys') ?? extractField(body, 'key'),
+                command: extractField(body, 'command'), program: extractField(body, 'program'), args: extractField(body, 'args') ?? extractField(body, 'arguments') });
             if (tool) { tools.push(tool); }
             break;
         }
@@ -575,22 +578,40 @@ export function chatCommandToolFromArgs(args: Record<string, unknown>): ChatComm
     return { type: 'chat_command', command, ...(args.create === true ? { create: true } : {}), ...(goOn === false ? { goOn: false } : {}) };
 }
 
-const DESKTOP_ACTIONS = ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'open'] as const;
+const DESKTOP_ACTIONS = ['windows', 'read', 'click', 'type', 'focus', 'toggle', 'key', 'open'] as const;
+/** The names models give the actions (list the windows, press a key, launch a program). */
+const DESKTOP_ALIASES: Record<string, DesktopTool['action']> = {
+    list: 'windows', list_windows: 'windows', 'list-windows': 'windows', press: 'key', keys: 'key', hotkey: 'key', shortcut: 'key', launch: 'open', start: 'open',
+};
+
+/** What a desktop call needs, said when one cannot be used: the model otherwise guesses. */
+export const DESKTOP_USAGE = 'desktop takes action: windows, read, click, type, focus, toggle, key or open. All but windows and open need window: (its id, its title or its application). '
+    + 'click, type, focus and toggle need element: (its path from read, or its name); type needs text:, key needs keys: (such as enter, ctrl+enter, or tab tab enter), '
+    + 'and open needs command: (the whole command line).';
 
 /** A desktop call from the model's arguments, or null when it lacks what its action needs. */
 export function desktopToolFromArgs(args: Record<string, unknown>): DesktopTool | null {
     const text = (key: string): string | undefined => typeof args[key] === 'string' && (args[key] as string).trim() ? (args[key] as string).trim() : undefined;
-    const action = text('action')?.toLowerCase() as DesktopTool['action'] | undefined;
+    const named = text('action')?.toLowerCase();
+    const action = (named && (DESKTOP_ALIASES[named] ?? named)) as DesktopTool['action'] | undefined;
     if (!action || !(DESKTOP_ACTIONS as readonly string[]).includes(action)) { return null; }
     const window = text('window');
     const element = text('element');
-    const command = text('command');
+    // open: the command line, or a program with its arguments (quoted when its path has spaces)
+    const program = text('program');
+    const quoted = program && /\s/.test(program) && !/^".*"$/.test(program) ? `"${program}"` : program;
+    const command = text('command') ?? (quoted ? [quoted, text('args') ?? text('arguments')].filter(Boolean).join(' ') : undefined);
     // What is typed is kept as it is, spaces too.
     const typed = typeof args.text === 'string' ? args.text : undefined;
     if (action === 'open' && !command) { return null; }
     if (action !== 'open' && action !== 'windows' && !window) { return null; }
     if (['click', 'type', 'focus', 'toggle'].includes(action) && !element) { return null; }
     if (action === 'type' && typed === undefined) { return null; }
+    if (action === 'key') {
+        // The keys: in keys, or where a model puts them (key, text)
+        const keys = text('keys') ?? text('key') ?? typed?.trim();
+        return keys ? { type: 'desktop', action, window, ...(element ? { element } : {}), keys } : null;
+    }
     return { type: 'desktop', action, ...(window ? { window } : {}), ...(element ? { element } : {}), ...(typed !== undefined ? { text: typed } : {}), ...(command ? { command } : {}) };
 }
 
@@ -811,5 +832,6 @@ function parseMcpCallBlock(body: string): McpCallTool | null {
  * `filepath:`). Dropping it silently left the model believing it had run, or guessing at what went wrong.
  */
 export function unreadableFenceResult(type: string): string {
+    if (type === 'desktop') { return `[desktop] Not run: this block could not be read. ${DESKTOP_USAGE}`; }
     return `[${type}] Not run: this block could not be read. A required field is missing or empty (for example \`filepath:\` for write_file and edit_file, \`command:\` for run_terminal). Write the block again, complete, in the format from the instructions.`;
 }
