@@ -27,6 +27,9 @@ class Lines {
     }
 }
 
+/** A cell of a table row: a | in it is not the end of the cell. Backslashes are left as they are (a path), but for those beside a |. */
+const escapeCell = (text: string): string => text.replace(/[\\|]+/g, run => run.includes('|') ? run.replace(/[\\|]/g, '\\$&') : run);
+
 /** Where a part's relations lead: id → { the part, its kind }. */
 function relations(zip: Zip, part: string): Map<string, { target: string; kind: string }> {
     const folder = path.posix.dirname(part);
@@ -114,7 +117,7 @@ function paragraphs(xml: string, emit: (line: string, heading?: string) => void,
             else if (name === 'tr') {
                 const row = tables.at(-1)?.row;
                 if (!row) { return; }
-                const line = `| ${row.map(cell => cell.replace(/\|/g, '\\|')).join(' | ')} |`;
+                const line = `| ${row.map(cell => escapeCell(cell)).join(' | ')} |`;
                 if (tables.length > 1) { tables.at(-2)!.cell.push(row.join(', ')); } else { emit((label ?? '') + line); }
             } else if (name === 'tbl') { tables.pop(); if (!tables.length) { emit(''); } }
         },
@@ -284,7 +287,7 @@ function workbook(zip: Zip, main: string): DocumentText {
                     const shown = cell.type === 's' ? shared[Number(cell.value)] ?? '' : cell.type === 'b' ? (cell.value === '1' ? 'TRUE' : 'FALSE')
                         : cell.type === 'n' ? shownNumber(cell.value, cell.kind, from1904) : cell.value;
                     const said = shown.replace(/\s*\n\s*/g, ' ').trim() + (cell.formula ? `${shown ? ' ' : ''}(=${cell.formula.replace(/\s+/g, ' ')})` : '');
-                    if (said) { row.push([cell.column, said.replace(/\|/g, '\\|')]); }
+                    if (said) { row.push([cell.column, escapeCell(said)]); }
                 } else if (name === 'row' && row.length && size < MAX_TEXT) {
                     // A few empty cells are shown empty; after many, the next one says its column
                     let next = 0;

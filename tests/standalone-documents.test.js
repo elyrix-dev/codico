@@ -48,6 +48,12 @@ test('Word: headings by their style, lists, tables, links, notes and comments; n
     '[image: a > b]', '', '── Notes ──', '[note 2]: See annex', '', '── Comments ──', '[comment 0, Lea]: Sure?']);
 });
 
+test('a | in a table cell is told from the end of the cell, whatever is before it; a path keeps its backslashes', () => {
+  const cell = text => `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+  const lines = linesOf(word(`<w:tbl><w:tr>${cell('a|b')}${cell('a\\|b')}${cell('C:\\new\\x')}</w:tr></w:tbl>`));
+  assert.equal(lines[0], '| a\\|b | a\\\\\\|b | C:\\new\\x |');
+});
+
 test('Excel: every sheet, cells by row and column, formulas with their results, dates and percentages as they show', () => {
   const sheet = rows => `<worksheet><sheetData>${rows}</sheetData></worksheet>`;
   const lines = linesOf({ ...root('xl/workbook.xml'),
