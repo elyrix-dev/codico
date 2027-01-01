@@ -22,7 +22,7 @@ Submit is read-only by default. Use --allow-edits or --allow-commands to request
 Use --json for machine-readable results. Use codico jobs show <job> for output.
 `;
 
-export type Prepare = (args: string[]) => { task: string; flags: string[]; resume?: string; worktree: boolean };
+export type Prepare = (args: string[], cwd: string) => { task: string; flags: string[]; resume?: string; worktree: boolean };
 
 function overview(job: Job) {
     const { id, pid, task, cwd, started, schedule, worktree } = job;
@@ -32,7 +32,7 @@ function overview(job: Job) {
 
 async function submit({ args, cwd, filter }: Request, prepare: Prepare) {
     if (!fs.statSync(cwd).isDirectory() || (!filter && isSystemFolder(cwd))) { throw new Error('Choose a project with --cwd'); }
-    const { task, flags, worktree, resume } = prepare(args);
+    const { task, flags, worktree, resume } = prepare(args, cwd);
     const command = ['agent', ...flags];
     if (resume) {
         if (worktree) { throw new Error('Resume a session in its own workspace'); }

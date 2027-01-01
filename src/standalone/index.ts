@@ -12,6 +12,7 @@ export { CliDesktop, matchWindow, matchElement, elementLine, bridgeRunner } from
 export { LINUX_BRIDGE, MAC_BRIDGE, WINDOWS_BRIDGE } from './desktopBridges';
 export { nativeToolCallToToolCall } from '../nativeTools';
 export { parseToolCalls } from '../toolParser';
+export type { JsonSchema, JsonValue } from './structuredOutput';
 export type { StandaloneConfig, StandaloneEvent } from './agent';
 export type { CliOptions } from './cli';
 export type { SavedSession } from './sessions';

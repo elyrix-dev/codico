@@ -814,7 +814,7 @@
     "check": "npm test",
     "eval:runtime": "node scripts/eval/runtime.js",
     "eval:coding": "node scripts/eval/run.js",
-    "test:cli": "node --test tests/standalone.test.js tests/standalone-acp.test.js tests/standalone-plugins.test.js tests/standalone-lifecycle.test.js tests/standalone-risk.test.js tests/standalone-daemon.test.js tests/standalone-web-dashboard.test.js tests/standalone-tui.test.js tests/standalone-ux.test.js tests/standalone-power.test.js tests/standalone-control.test.js tests/agentRuntime.test.js",
+    "test:cli": "node --test tests/standalone.test.js tests/standalone-acp.test.js tests/standalone-plugins.test.js tests/standalone-lifecycle.test.js tests/standalone-risk.test.js tests/standalone-daemon.test.js tests/standalone-structured-output.test.js tests/standalone-web-dashboard.test.js tests/standalone-tui.test.js tests/standalone-ux.test.js tests/standalone-power.test.js tests/standalone-control.test.js tests/agentRuntime.test.js",
     "package:cli": "npm run compile && node scripts/prepare-cli-package.js && npm pack ./packages/cli",
     "package:cli:check": "node scripts/prepare-cli-package.js && node packages/cli/bin/codico.js --help && npm pack ./packages/cli --dry-run"
   },
@@ -823,6 +823,8 @@
     "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0",
     "@types/node": "^18.19.0",
     "@types/vscode": "^1.85.0",
+    "ajv": "8.21.0",
+    "ajv-formats": "3.0.1",
     "esbuild": "0.25.12",
     "quickjs-emscripten-core": "0.32.0",
     "typescript": "^5.3.3",

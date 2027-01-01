@@ -11,8 +11,9 @@ if (!fs.existsSync(source)) {
 fs.mkdirSync(path.join(cli, 'dist'), { recursive: true });
 fs.copyFileSync(source, path.join(cli, 'dist', 'standalone.js'));
 // Bundled dependencies travel with their license notices.
-const notices = ['@agentclientprotocol/sdk', 'zod', 'quickjs-emscripten-core', '@jitl/quickjs-singlefile-cjs-release-sync', '@jitl/quickjs-ffi-types'].map(name =>
-  name + '\n' + fs.readFileSync(path.join(root, 'node_modules', name, 'LICENSE'), 'utf8'));
+const notices = ['@agentclientprotocol/sdk', 'zod', 'quickjs-emscripten-core', '@jitl/quickjs-singlefile-cjs-release-sync', '@jitl/quickjs-ffi-types',
+  'ajv', 'ajv-formats', 'fast-deep-equal', 'fast-uri', 'json-schema-traverse', 'require-from-string'].map(name =>
+  name + '\n' + fs.readFileSync(path.join(root, 'node_modules', name, name === 'require-from-string' ? 'license' : 'LICENSE'), 'utf8'));
 fs.writeFileSync(path.join(cli, 'dist', 'THIRD-PARTY-NOTICES.txt'), notices.join('\n\n'));
 // The package ships the repository's license, and carries the version of the release it is built
 // from: `codico --version` reports the version in the package's own package.json.

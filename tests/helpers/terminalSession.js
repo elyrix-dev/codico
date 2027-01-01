@@ -74,7 +74,7 @@ async function fakeModel(t, script, models = ['test-model']) {
         : { role: 'assistant', content: reply.text };
       response.setHeader('content-type', 'text/event-stream');
       response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta }] })}\n\n`);
-      response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: reply.tool ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 10 } })}\n\n`);
+      response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: reply.tool ? 'tool_calls' : 'stop' }], usage: reply.usage ?? { prompt_tokens: 100, completion_tokens: 10 } })}\n\n`);
       response.end('data: [DONE]\n\n');
     });
   });
