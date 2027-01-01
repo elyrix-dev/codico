@@ -20,6 +20,7 @@ const HELP = `Usage: codico                      Interactive standalone agent (N
        codico chat [options]       Standalone terminal chat
        codico agent "<task>"       Standalone one-shot coding task
        codico agent "<task>" --json-schema <json|@file>   Print a validated JSON answer
+       codico browser install <engine>   Install chromium, firefox or webkit for --allow-browser
        codico doctor               Check models, keys and tools the standalone CLI needs
        codico config [set|get|unset] <key> [value]   Standalone CLI defaults
        codico run "<task>" [options]

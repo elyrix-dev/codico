@@ -47,7 +47,7 @@ export async function runDoctor(model: string, ollamaUrl: string, cwd: string): 
     checks.push({ name: 'Node.js', status: major >= 20 ? 'ok' : 'fail', detail: `v${process.versions.node}${major >= 20 ? '' : ' (20 or newer required)'}` });
     checks.push({ name: 'Platform', status: 'ok', detail: `${process.platform} ${process.arch}` });
     checks.push({ name: 'Workspace', status: fs.existsSync(cwd) ? 'ok' : 'fail', detail: cwd });
-    const { warning } = loadUserConfig();
+    const { config, warning } = loadUserConfig();
     checks.push({ name: 'Config', status: warning ? 'warn' : 'ok', detail: warning ?? configFile() + (fs.existsSync(configFile()) ? '' : ' (not created; defaults in use)') });
     const git = spawnSync('git', ['--version'], { encoding: 'utf8', timeout: 4000, windowsHide: true });
     checks.push({ name: 'git', status: git.status === 0 ? 'ok' : 'warn', detail: git.status === 0 ? git.stdout.trim() : 'not found (/diff and checkpoints need git)' });
@@ -95,11 +95,11 @@ export async function runDoctor(model: string, ollamaUrl: string, cwd: string): 
     const keys = ['OPENROUTER_API_KEY', ...Object.values(KEY_FOR_PROVIDER)].filter(k => process.env[k]);
     checks.push({ name: 'API keys', status: 'ok', detail: keys.length ? keys.join(', ') : 'none set (local Ollama or CLI logins only)' });
     // ACCO in front of the providers, when it is on: is it answering, which version, for which project
-    const acco = await accoCheck(loadUserConfig().config, cwd);
+    const acco = await accoCheck(config, cwd);
     if (acco) { checks.push({ name: 'ACCO', ...acco }); }
     let playwright = false;
     try { require.resolve('playwright-core'); playwright = true; } catch { /* optional */ }
-    checks.push({ name: 'Browser tools', status: playwright ? 'ok' : 'warn', detail: playwright ? 'playwright-core available (--allow-browser)' : 'playwright-core not installed; --allow-browser unavailable' });
+    checks.push({ name: 'Browser tools', status: playwright ? 'ok' : 'warn', detail: playwright ? 'playwright-core available · default ' + (config.browserEngine ?? 'chromium') + ' · codico browser install <engine>' : 'playwright-core not installed; --allow-browser unavailable' });
     return checks;
 }
 

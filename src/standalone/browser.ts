@@ -1,10 +1,11 @@
-/** Optional browser automation for Codico CLI via the installed Chromium/Playwright runtime. */
+/** Optional browser automation for Codico CLI through Playwright. */
 import type { PermissionPolicy } from './risk';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { chromium, Browser, Page } from 'playwright-core';
+import { chromium, firefox, webkit, type Browser, type Page } from 'playwright-core';
+import { browserEngine, type BrowserEngine } from './browserEngine';
 import { wrapUntrusted } from '../untrustedContent';
 import { assertBrowserRequestAllowed } from '../browserNetworkPolicy';
 import type { DialogAnswer, ToolCall } from '../toolParser';
@@ -12,7 +13,14 @@ import type { BrowserExpectTool } from '../verifyTools';
 import { expectOnPage } from '../pageExpect';
 import type { CliApproval } from './nodeWorkspace';
 
+export interface BrowserOptions {
+    engine?: BrowserEngine;
+    executablePath?: string;
+}
+
 export class CliBrowser {
+    readonly engine: BrowserEngine;
+    private readonly executablePath?: string;
     private browser?: Browser;
     private page?: Page;
     /** What the page reported as wrong since it was opened (console errors, uncaught exceptions); `told`: how many the model has seen. */
@@ -28,19 +36,29 @@ export class CliBrowser {
 
     private async allowed(url: string): Promise<void> {
         this.policy?.assertUrl(url);
-        try { if (this.local.has(new URL(url).origin)) { return; } } catch { /* not a URL: the policy refuses it */ }
-        await assertBrowserRequestAllowed(url, this.allowPrivateNetwork);
+        // An app origin permits only the private address. URL scheme and credential checks still apply.
+        await assertBrowserRequestAllowed(url, this.allowPrivateNetwork || this.local.has(new URL(url).origin));
     }
     /** `folder`: the project, where the looks of pages are saved (.codico/visual). */
-    constructor(private readonly approve: CliApproval, private readonly executablePath?: string,
-        private readonly allowPrivateNetwork = false, private readonly folder = process.cwd(), private readonly policy?: PermissionPolicy) {}
+    constructor(private readonly approve: CliApproval, options: string | BrowserOptions = {},
+        private readonly allowPrivateNetwork = false, private readonly folder = process.cwd(), private readonly policy?: PermissionPolicy) {
+        // A string is the original Chromium executable argument of the SDK.
+        const config = typeof options === 'string' ? { executablePath: options } : options;
+        this.engine = browserEngine(config.engine ?? 'chromium');
+        this.executablePath = config.executablePath;
+    }
 
     private async getPage(): Promise<Page> {
-        if (!this.browser) {
-            this.browser = await chromium.launch({
-                headless: true,
-                ...(this.executablePath ? { executablePath: this.executablePath } : {}),
-            });
+        if (!this.browser?.isConnected()) {
+            const driver = { chromium, firefox, webkit }[this.engine];
+            try {
+                this.browser = await driver.launch({ headless: true, executablePath: this.executablePath });
+                this.page = undefined;
+            } catch (error) {
+                const hint = this.executablePath ? 'Check the Playwright-compatible executable at ' + this.executablePath
+                    : 'Install the matching build with codico browser install ' + this.engine;
+                throw new Error('Cannot launch ' + this.engine + '. ' + hint + '.\n' + (error as Error).message);
+            }
         }
         if (!this.page || this.page.isClosed()) {
             const restricted=this.policy?.restricted;
@@ -50,7 +68,7 @@ export class CliBrowser {
                 try {
                     await this.allowed(route.request().url());
                     if(!restricted){await route.continue();return;}
-                    // Chromium can follow a redirect without another route event. Never delegate a redirect.
+                    // A browser can follow a redirect without another route event. Never delegate a redirect.
                     const response=await route.fetch({maxRedirects:0});
                     try {
                         if([301,302,303,307,308].includes(response.status())){await route.abort();return;}
@@ -93,6 +111,9 @@ export class CliBrowser {
             });
         }
         if (tool.type === 'browser_expect') { return this.expect(tool); }
+        if (tool.type === 'browser_screenshot' && tool.baseline && !/^[\w.-]{1,60}$/.test(tool.baseline)) {
+            return 'Denied: invalid browser baseline name';
+        }
         const page=await this.getPage();
         if (tool.type === 'browser_click') {
             if (!await this.approve('command','Click browser selector '+tool.selector)) { return 'Denied: browser click not approved'; }
@@ -116,7 +137,7 @@ export class CliBrowser {
             });
         }
         if (tool.type === 'browser_screenshot') {
-            const dir=path.join(os.tmpdir(),'codico-browser');
+            const dir=path.join(os.tmpdir(),'codico-browser',this.engine);
             fs.mkdirSync(dir,{recursive:true,mode:0o700});
             if (tool.baseline) { return this.compare(page, tool.baseline, !!tool.update, tool.selector, dir); }
             const file=path.join(dir,randomUUID()+'.png');
@@ -133,7 +154,8 @@ export class CliBrowser {
     private async compare(page: Page, name: string, update: boolean, selector: string | undefined, dir: string): Promise<string> {
         const shot = selector ? await page.locator(selector).first().screenshot({ timeout: 15_000 }) : await page.screenshot({ fullPage: true, timeout: 15_000 });
         const size = pngSize(shot);
-        const folder = path.join(this.folder, '.codico', 'visual');
+        // Keep existing Chromium baselines readable. Different rendering engines need independent references.
+        const folder = path.join(this.folder, '.codico', 'visual', this.engine === 'chromium' ? '' : this.engine);
         const saved = path.join(folder, name + '.png');
         const shown = path.relative(this.folder, saved).split(path.sep).join('/');
         if (update || !fs.existsSync(saved)) {
@@ -143,7 +165,7 @@ export class CliBrowser {
             return `${update ? 'Replaced' : 'Saved'} the baseline ${name}: ${shown} (${size.width}×${size.height}). Compare the page with it later: browser_screenshot with baseline "${name}".`;
         }
         const before = fs.readFileSync(saved);
-        // Chromium compares them, in a page of its own: no image library is needed.
+        // The selected engine compares them, in a page of its own: no image library is needed.
         const scratch = await this.browser!.newPage();
         let result: Comparison;
         try { result = await scratch.evaluate(comparePixels, { a: 'data:image/png;base64,' + before.toString('base64'), b: 'data:image/png;base64,' + shot.toString('base64'), threshold: 24, cell: 32 }); }
@@ -243,12 +265,12 @@ export function pngSize(png: Buffer): { width: number; height: number } {
 interface Comparison { width: number; height: number; before: [number, number]; after: [number, number]; differ: number; areas: [number, number, number, number][]; diff: string }
 
 /**
- * Runs in Chromium: two PNGs drawn on canvases and compared pixel by pixel (a channel that moved more than
+ * Runs in the browser: two PNGs drawn on canvases and compared pixel by pixel (a channel that moved more than
  * `threshold` of 255 is a difference). The differences, gathered by cells of `cell` pixels into areas, the
  * largest first; and an image of the page with them in red.
  */
 async function comparePixels({ a, b, threshold, cell }: { a: string; b: string; threshold: number; cell: number }): Promise<Comparison> {
-    // The page's own objects (this runs in Chromium, which has them; Node's types do not).
+    // The page's own objects (this runs in a browser, which has them; Node's types do not).
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const page = globalThis as any;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
