@@ -129,7 +129,11 @@ function start(t, { url, cwd, home, args, env = {}, columns = 80, rows = 24, bac
       }
     },
     /** Send keys as one piece of input (a key, or pasted text). */
-    async send(keys) { child.stdin.write(keys); await pause(keys === KEYS.esc ? 150 : 60); },
+    async send(keys) {
+      child.stdin.write(keys);
+      // Esc and a key that reach a busy machine together are read as one key (alt and that key)
+      await pause(keys === KEYS.esc ? process.env.CI ? 500 : 150 : 60);
+    },
     /** Type text one key at a time, then a key such as enter. */
     async type(text, last) {
       for (const char of text) { child.stdin.write(char); await pause(2); }
