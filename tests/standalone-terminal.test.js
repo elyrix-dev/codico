@@ -378,8 +378,11 @@ test('the chat in a terminal', { concurrency: 4 }, async t => {
       await session.until(/Conversation · 1 request[\s\S]*search ❯/, 'the conversation');
       await session.type('SHORT', KEYS.enter);
       await session.until(/"short" 1 of 1/, 'what was found');
+      // One after the other: two that come at the same moment are read as one key
       await session.send(KEYS.esc);
+      await session.shows(/\/ search · ←→ messages/, 'the conversation, without the search');
       await session.send(KEYS.esc);
+      await session.shows(/Ask Codico to do something/, 'the chat again');
       await session.type('/settings maxSteps', KEYS.enter);
       await session.until(/maxSteps \(now 50/, 'the question for the value');
       await session.type('70', KEYS.enter);
