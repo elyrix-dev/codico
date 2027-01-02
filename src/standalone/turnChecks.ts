@@ -21,6 +21,7 @@ export function changedCode(tool: ToolCall, output: string): boolean {
 export class TurnChecks {
     private readonly files = new Set<string>();
     private readonly checks = new Map<string, CheckReport['checks'][number]>();
+    private readonly failedCommands = new Set<string>();
     private readonly needsRerun = new Map<string, CheckKind>();
     private readonly prompted = new Set<CheckReport['status']>();
     private denied = false;
@@ -66,9 +67,19 @@ export class TurnChecks {
         const exit = /^Exit code: (-?\d+)((?: \([a-z ]+\))*)\r?$/.exec(output.split('\n', 1)[0]);
         const finished = !!exit && !/\((?:timed out|stopped)\)/.test(exit[2]);
         const verdict = assessCheck(command, kind, finished ? Number(exit[1]) : null, output);
-        if (verdict.outcome === 'failed') { this.needsRerun.set(command, kind); }
+        if (verdict.outcome === 'failed') { this.needsRerun.set(command, kind); this.failedCommands.add(command); }
         if (verdict.outcome === 'passed') { this.needsRerun.delete(command); }
         this.checks.set(command, { kind, ...verdict });
+    }
+
+    /** Commands with positive evidence since the most recent code edit. Never include browser labels. */
+    passedCommands(): string[] {
+        return [...this.checks].filter(([key, result]) => !key.startsWith('browser: ') && result.outcome === 'passed').map(([key]) => key);
+    }
+
+    /** Reproduced failures that now pass on the final edit. */
+    repairedCommands(): string[] {
+        return this.passedCommands().filter(command => this.failedCommands.has(command));
     }
 
     report(): CheckReport | undefined {

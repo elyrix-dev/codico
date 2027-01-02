@@ -61,6 +61,7 @@ import { historyCommand } from './commands/history';
 import { clientProblem, configPath as mcpConfigPath, mcpCommand, MCP_CATALOG } from './commands/mcpCommand';
 import { authCommand, applyCredentials, PROVIDER_KEYS, SERVICE_KEYS } from './commands/auth';
 import { localCommand } from './commands/local';
+import { knowledgeCommand } from './commands/knowledge';
 import { skillCommand } from './commands/skills';
 import { DAEMON_HELP, daemonCommand } from './commands/daemon';
 import { announceAgents } from './daemonPresence';
@@ -151,6 +152,8 @@ export const HELP = [
 '                                    Write the GitHub Actions workflow that runs codico automate on GitHub\'s events',
 '  codico local [list|recommend|bench|pull|rm|use]   Models on this computer (Ollama)',
 '  codico setup                      Choose how Codico runs: an API key, a local model, a login',
+'  codico learn on|off|list|show|approve|reject|rollback|forget   Review verified project procedures',
+'  codico memory list|search|add|replace|forget    Manage personal notes for every project',
 '  codico skill [list|add|remove]    Install skills from a git repository (owner/repo)',
 '  codico permissions --help         Manage risk rules and network domains for this workspace',
 '  codico plugin --help              Install and grant workspace plugins (tools, providers, commands, hooks, integrations)',
@@ -233,7 +236,7 @@ export const HELP = [
 ].join('\n');
 
 /** Commands that take their own arguments: they get them as given, after the global options. */
-export const SUBCOMMANDS=['browser','history','plugin','permissions','daemon','mcp','auth','local','skill','jobs','schedule','update','pr','automate','marketplace','package','registry','index','commit','coverage','dashboard'] as const;
+export const SUBCOMMANDS=['browser','history','plugin','permissions','daemon','mcp','auth','local','skill','learn','memory','jobs','schedule','update','pr','automate','marketplace','package','registry','index','commit','coverage','dashboard'] as const;
 export type Subcommand=typeof SUBCOMMANDS[number];
 
 export interface CliOptions {
@@ -960,6 +963,7 @@ export async function main(argv:string[]):Promise<number> {
                 case 'history':return await historyCommand(opts.args,ctx);
                 case 'mcp':return await mcpCommand(opts.args,ctx);
                 case 'local':return await localCommand(opts.args,ctx);
+                case 'learn':case 'memory':return await knowledgeCommand(opts.mode as 'learn'|'memory',opts.args,ctx,askLine);
                 case 'skill':return await skillCommand(opts.args,ctx);
                 case 'daemon':return await daemonCommand(opts.args,ctx,!!opts.cwdExplicit,(args,cwd)=>{
                     const task=parseCliArgs(['agent',...args]);
@@ -2122,7 +2126,7 @@ export async function main(argv:string[]):Promise<number> {
             freeReading();
             const instance=new StandaloneAgent({
                 cwd:opts.cwd,model:currentModel(),plugins,lifecycle,permissions:opts.permissions,approve,review,requestOptimizer:requestOptimizer(),holdEdits,
-                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,commandFiles:true,reservedCommands:OWN_COMMANDS,role:opts.assistant?assistantPrompt(opts.cwd):undefined,mcp,mcpOffer:offeredMcp,recall,browser,web,desktop,apps,background:laterCommands,debugging,onEvent:event,
+                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,learning:!opts.noSession&&!opts.assistant,commandFiles:true,reservedCommands:OWN_COMMANDS,role:opts.assistant?assistantPrompt(opts.cwd):undefined,mcp,mcpOffer:offeredMcp,recall,browser,web,desktop,apps,background:laterCommands,debugging,onEvent:event,
                 extraInstructions:opts.system,outputSchema,compaction:opts.compaction,canAsk:interactive,chatCommand:interactive?chatCommand:undefined,movedFrom:session?.movedFrom,
                 commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,

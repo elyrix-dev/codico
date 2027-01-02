@@ -77,7 +77,7 @@ export function changeMemory(current: string, request: { note?: string; topic?: 
     if (!note && !replaces) { return { ok: false, error: 'Give a note to remember (one short fact), or "replaces" with the words of a note to remove.' }; }
     if (note.length > MAX_NOTE_CHARS) { return { ok: false, error: `A note is one short fact: at most ${MAX_NOTE_CHARS} characters (this one has ${note.length}). Save the one thing a later session needs, and leave the detail to the code.` }; }
     // Checked as written, before tidying: a key's own dashes must not be what hides it
-    if (looksLikeSecret(request.note ?? '') || looksLikeSecret(note)) { return { ok: false, error: 'Not saved: this looks like a key, token or password. Memory is a file in the project and is sent to the model with every message; secrets must not go into it.' }; }
+    if (looksLikeSecret(request.topic ?? '') || looksLikeSecret(request.note ?? '') || looksLikeSecret(note)) { return { ok: false, error: 'Not saved: this looks like a key, token or password. Memory is a file in the project and is sent to the model with every message; secrets must not go into it.' }; }
     const topics = parseMemory(current);
     let said = '';
     if (replaces) {

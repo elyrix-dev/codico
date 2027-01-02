@@ -29,6 +29,7 @@ import { normalizeFinishReason, stoppedEarly } from '../streamCompletion';
 import { buildCompactedHistory, messageText, planCompaction, summarizerPrompt, summaryProblem } from '../historyCompaction';
 import { StableHistoryProjector, stableSlackBudget, toolResultBudget } from '../contextProjection';
 import { ToolBatch } from './toolBatch';
+import { learningTurn } from './learning';
 import type { CheckReport } from './turnChecks';
 import { computeLineDiff } from '../lineDiff';
 import { attachMentions, findMentions } from './tui/input';
@@ -495,6 +496,8 @@ export interface StandaloneConfig {
     onEvent?: (event: StandaloneEvent) => void;
     /** The project's instructions, skills and agents; with it, a message can call a command file (/name, see commandFiles). */
     project?: ProjectContext;
+    /** Lead CLI turns only. Learning also needs explicit per-folder opt-in. */
+    learning?: boolean;
     /**
      * Whether a request may call a command file (/name …): one a person typed, in the chat, a one-shot run or an editor;
      * never an agent's task, which a model wrote.
@@ -611,6 +614,8 @@ export class StandaloneAgent {
     readonly history: ChatMessage[] = [];
     /** Evidence from the last completed user request in this session. */
     lastVerification?: CheckReport;
+    private lesson?: ReturnType<typeof learningTurn>;
+    private reviewOutstanding = false;
     /** Parsed answer of the last successful structured turn. A JSON null is a valid result. */
     lastStructuredOutput?: JsonValue;
     private readonly schema?: OutputSchema;
@@ -822,7 +827,7 @@ export class StandaloneAgent {
                 this.emit({ type: 'rule', text: rule.name, argument: rule.matched });
             }
         }
-        const project = context?.preamble ?? '';
+        const project = [context?.preamble, this.lesson?.hint].filter(Boolean).join('\n\n');
         const mcp = [this.config.mcp?.prompt, this.config.mcpOffer?.()].filter(Boolean).join('\n\n');
         const available = this.available();
         const enabled = [...available].join(', ');
@@ -1062,6 +1067,8 @@ export class StandaloneAgent {
         this.lastSteps = 0;
         this.changes = 0;
         this.lastVerification = undefined;
+        this.lesson = undefined;
+        this.reviewOutstanding = false;
         Object.assign(this.spent, { tokens: 0, costUsd: 0 });
         let status: HookStatus = 'error';
         try {
@@ -1073,12 +1080,23 @@ export class StandaloneAgent {
                 this.limit = command.limit;
                 if (command.model) { this.config.model = command.model; }
             }
+            if (this.config.learning && !command && this.config.permissions === 'all' && !this.config.holdEdits) {
+                try { this.lesson = learningTurn(this.workspace.cwd, prompt); }
+                catch { this.emit({ type: 'thinking', text: 'Could not load learned skills. Check codico learn list.' }); }
+            }
             const answer = await this.request(command?.text ?? prompt, signal, command ? [...images, ...command.images] : images, context);
             signal.throwIfAborted();
             await this.fire({ event: 'afterPrompt', subject: 'prompt', output: answer.slice(-8000) }, signal);
             if (answer && this.config.permissions === 'all') {
                 await this.config.plugins?.turnEnd({ model: this.config.model, steps: this.lastSteps, changes: this.changes },
                     signal, text => this.emit({ type: 'thinking', text }));
+            }
+            signal.throwIfAborted();
+            if (this.lesson && this.lastVerification && !this.reviewOutstanding && this.changes) {
+                try {
+                    const notice = this.lesson.finish(this.lastVerification, this.checks?.passedCommands() ?? [], this.checks?.repairedCommands());
+                    if (notice) { this.emit({ type: 'thinking', text: notice }); }
+                } catch { this.emit({ type: 'thinking', text: 'Could not save this learning result. Check codico learn list.' }); }
             }
             status = 'success';
             return answer;
@@ -1093,7 +1111,7 @@ export class StandaloneAgent {
             try {
                 await this.fire({ event: 'stop', subject: status, status, changes: this.changes, tokens: this.spent.tokens },
                     signal.aborted ? AbortSignal.timeout(2000) : signal);
-            } finally { this.turn = undefined; this.config.model = chosen; this.limit = undefined; }
+            } finally { this.lesson = undefined; this.turn = undefined; this.config.model = chosen; this.limit = undefined; }
         }
     }
 
@@ -1489,6 +1507,7 @@ export class StandaloneAgent {
                     remaining = findings ?? remaining;
                 }
                 const reviewed = remaining.length ? `\n\nA review of the change still finds:\n${remaining.map(item => `- ${item}`).join('\n')}` : '';
+                this.reviewOutstanding = remaining.length > 0;
                 this.lastVerification = report;
                 if (report) { this.emit({ type: 'verification', ok: report.status === 'passed', text: report.note, report }); }
                 const answer = this.schema ? await this.validateAnswer(visible, this.schema, maxSteps, signal)

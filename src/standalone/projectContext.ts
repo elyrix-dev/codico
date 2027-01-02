@@ -1,6 +1,7 @@
 /** Project instructions and custom agent/skill files without a VS Code dependency. */
 import * as fs from 'node:fs';
-import * as os from 'node:os';
+import { codicoHome, personalMemorySection } from '../personalMemory';
+export { codicoHome } from '../personalMemory';
 import * as path from 'node:path';
 import { globToRegex } from '../ignorePattern';
 import {
@@ -25,11 +26,6 @@ function regularFile(root: string, relative: string): string | undefined {
         if (!stat.isFile() || stat.size > MAX_SOURCE) { return undefined; }
         return fs.readFileSync(file, 'utf8');
     } catch { return undefined; }
-}
-
-/** Codico's folder in the user's home (follows CODICO_CONFIG, like the rest of the user settings). */
-export function codicoHome(): string {
-    return path.dirname(process.env.CODICO_CONFIG || path.join(os.homedir(), '.codico', 'config.json'));
 }
 
 /** The instruction files Codico's VS Code extension reads, so a project set up for it has the same instructions here. */
@@ -159,8 +155,8 @@ export class ProjectContext {
                 sections.push(`[${rule.paths ? 'Rule for the files being worked on' : 'Rule'}: ${rule.name}]\n${rule.text}`);
             }
         }
-        const personal = regularFile(codicoHome(), 'memory.md');
-        if (personal) { sections.push(memoryPromptSection(personal, true)); }
+        const personal = personalMemorySection();
+        if (personal) { sections.push(personal); }
         const memory = path.resolve(this.workspace, '.codico') === path.resolve(codicoHome()) ? undefined : regularFile(this.workspace, '.codico/memory.md');
         if (memory) { sections.push(memoryPromptSection(memory)); }
         const catalog = skillsPromptSection(this.extensions.skills);

@@ -305,6 +305,12 @@ The agent has a ranked search of the whole repository, `search_code`. It describ
 This is separate from the optional embeddings index used by `@workspace` (**Codico: Index Workspace**), which sends code to an embeddings API and is limited to 600 files.
 
 ### Project Memory
+
+In the standalone CLI, [learning from verified changes](STANDALONE-CLI.md#learning-from-verified-changes) is optional.
+Run `codico learn on` to propose project procedures from passing checks. Review the versions with `codico learn list`
+and approve one before it can guide another turn. For preferences shared across projects, use
+[`codico memory`](STANDALONE-CLI.md#what-codico-remembers). The extension can read those notes in trusted workspaces
+when you enable `codico.personalMemory` in your user settings.
 Codico can keep what it learns about a project for the next session: the command that really runs the tests, a convention, where something non-obvious lives, a mistake it made and should not repeat.
 
 - **Where it is kept.** In `.codico/memory.md`, a plain Markdown file in the project: short notes under headings such as *Conventions*, *Where things live*, *Commands* and *Mistakes to avoid*. Read it, edit it, delete lines; commit it to share it with your team, or add it to `.gitignore` to keep it yours. **Codico: Open Project Memory** opens it.
