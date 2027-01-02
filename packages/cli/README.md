@@ -54,6 +54,7 @@ You need Node.js 20 or later. You don't need an editor or a Codico account. To t
 | **Checks its work** | After a change, Codico tells you whether the project's tests or checks passed, or that nothing was verified. With the browser on, it starts your dev server and checks the page itself: what it shows, its errors, its dialogs. A reviewer model then reads each change and Codico fixes what it finds (`autoReview`, on by default). |
 | **Uses your apps** | With `--allow-desktop`, Codico can use the windows of your apps: read them, click, type, press keys, scroll, and check what each step changed (Linux, macOS, Windows; most complete on Windows). On Windows it can also work from a picture, for what has no controls to read. You approve each step, or let Auto mode go on: a step that looks as if it sends, pays or deletes still asks. |
 | **Knows your code** | With a language server installed (TypeScript, Python, Go, Rust, C/C++), Codico finds definitions and uses as your editor does, renames across files, and sees the errors each of its edits brings, so it fixes them right away. |
+| **Reads your documents and mail** | Ask about a PDF, Word, Excel or PowerPoint file: it is read on your computer, and the model gets its text. Connect Gmail with `codico mcp add gmail` to search, draft and send; you see each email before it goes. |
 | **Works in scripts** | Pipe text in, get JSON out, and run tasks in the background or on a schedule. |
 
 ## Choose a model

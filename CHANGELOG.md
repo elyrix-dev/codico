@@ -4,6 +4,8 @@ All notable changes to Codico will be documented in this file.
 
 ## Unreleased
 
+## 0.23.0 - 2027-01-02
+
 ### Added
 
 - **Standalone CLI: long commands run in the background.** Codico starts a long build, a big test suite or a watcher, goes on working, and reads the result when it ends. Before, a command was stopped after two minutes unless `commandTimeout` was raised, and Codico waited for it meanwhile. You approve it like any command. In the chat it can run on after the reply: the status line counts what runs, the chat tells you when one ends, and `/running` shows the output or stops one. A test run in the background counts as a check of the change only when no code changed after it started.
