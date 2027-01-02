@@ -5,6 +5,7 @@ import {
     lspToolFromArgs,
     desktopToolFromArgs,
     backgroundToolFromArgs,
+    readRange,
     chatCommandToolFromArgs,
 } from './toolParser';
 import { TEAM_ACTIONS, TEAM_TOOL_DESCRIPTION, teamToolFromArgs } from './teamTools';
@@ -625,11 +626,6 @@ export function nativeToolsForAgentPhase(
     return tools;
 }
 
-function positiveIntArg(args: Record<string, unknown>, key: string): number | undefined {
-    const value = args[key];
-    return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
-}
-
 function stringArg(args: Record<string, unknown>, key: string, allowEmpty = false): string | undefined {
     const value = args[key];
     if (typeof value !== 'string') { return undefined; }
@@ -663,8 +659,7 @@ export function nativeToolCallToToolCall(call: NativeToolCall): ToolCall | null 
             return filepath ? {
                 type: 'read_file',
                 filepath,
-                startLine: positiveIntArg(args, 'start_line'),
-                endLine: positiveIntArg(args, 'end_line'),
+                ...readRange(args),
             } : null;
         }
         case 'list_directory': {
