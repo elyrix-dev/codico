@@ -8,7 +8,7 @@ import { isUtf8 } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { buildTerminalEnvironment, clipTerminalOutput, runTerminalProcess, type TerminalProcessResult } from '../terminalProcess';
 import type { BackgroundCommands } from './backgroundCommands';
-import type { ToolCall } from '../toolParser';
+import { ignoredNote, type ToolCall } from '../toolParser';
 import { buildLocalInvariantAudit } from '../localInvariantAudit';
 import { extractSymbols } from '../codeSearch';
 import { makeEdits, editedLines, editProblems, editsOf } from '../severalEdits';
@@ -509,7 +509,7 @@ export class NodeWorkspace {
                     this.taken.push({ url: shown.url, what: shown.what });
                     return `[read_file: ${tool.filepath}] The image follows, ${shown.size}.`;
                 }
-                if (isDocument(absolute)) { return await this.readDocument(tool.filepath, absolute, tool.startLine, tool.endLine, signal); }
+                if (isDocument(absolute)) { return await this.readDocument(tool.filepath, absolute, tool.startLine, tool.endLine, signal) + ignoredNote(tool); }
                 if (betterFormat(absolute) && await startsBinary(absolute)) {
                     return `Binary file: ${tool.filepath} is in a format Codico does not read. Save or convert it as ${betterFormat(absolute)} or pdf.`;
                 }
@@ -526,7 +526,7 @@ export class NodeWorkspace {
                 const header = `[read_file: ${tool.filepath} lines ${view.startLine}–${end} of ${view.totalLines}${clipped}]`;
                 const outline = large ? extractSymbols(content.split('\n'), path.extname(absolute))
                     .slice(0, 60).map(symbol => `${symbol.line + 1} ${symbol.name}`).join(', ').slice(0, 1500) : '';
-                return header + '\n' + visible + (outline ? '\n[Outline, use start_line and end_line for details] ' + outline : '');
+                return header + '\n' + visible + (outline ? '\n[Outline, use start_line and end_line for details] ' + outline : '') + ignoredNote(tool);
             }
             case 'list_directory': {
                 const absolute = this.resolve(tool.dirpath || '.');

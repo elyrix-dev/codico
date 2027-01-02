@@ -15,6 +15,8 @@ export interface ReadFileTool {
     filepath: string;
     startLine?: number;
     endLine?: number;
+    /** What the call asked that read_file does not have: said with the result, rather than left out in silence. */
+    ignored?: string[];
 }
 
 export interface ListDirectoryTool {
@@ -393,17 +395,8 @@ export function parseToolBody(toolType: string, body: string): ToolCall[] {
         case 'read_file': {
             const fp = extractField(body, 'filepath');
             if (fp) {
-                const startRaw = extractField(body, 'start_line');
-                const endRaw = extractField(body, 'end_line');
-                const startLine = startRaw ? parseInt(startRaw, 10) : undefined;
-                const endLine = endRaw ? parseInt(endRaw, 10) : undefined;
-                const tool: ReadFileTool = {
-                    type: 'read_file',
-                    filepath: fp,
-                };
-                if (startLine && startLine > 0) { tool.startLine = startLine; }
-                if (endLine && endLine > 0) { tool.endLine = endLine; }
-                tools.push(tool);
+                const fields = [...body.matchAll(/^([A-Za-z_]+):[ \t]*(.*)$/gm)].map(field => [field[1], field[2].trim()]);
+                tools.push({ type: 'read_file', filepath: fp, ...readRange(Object.fromEntries(fields.filter(([, value]) => value && !/^<.*>$/.test(value)))) });
             }
             break;
         }
@@ -600,6 +593,34 @@ export function parseToolBody(toolType: string, body: string): ToolCall[] {
 
     return tools;
 }
+
+/**
+ * The lines a read asks for. Besides start_line and end_line, the names other tools give them: offset and limit (the
+ * first line and how many, as in Claude Code), and view_range or lines (160-190). Anything else is named as ignored.
+ */
+export function readRange(args: Record<string, unknown>): Pick<ReadFileTool, 'startLine' | 'endLine' | 'ignored'> {
+    const ignored: string[] = [];
+    const given: Record<string, number | undefined> = {};
+    const line = (value: unknown): number | undefined => {
+        const number = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : NaN;
+        return Number.isInteger(number) && number >= 0 ? number : undefined;
+    };
+    for (const [name, value] of Object.entries(args)) {
+        const key = name.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+        if (key === 'filepath' || value === undefined || value === null || value === '') { continue; }
+        if (['start_line', 'end_line', 'offset', 'limit'].includes(key) && line(value) !== undefined) { given[key] = line(value); continue; }
+        const pair = key === 'view_range' || key === 'lines' ? /^\[?\s*(\d+)\s*(?:[-–:,]|to)\s*(-1|\d+)\s*\]?$/.exec(Array.isArray(value) ? value.join(',') : String(value)) : null;
+        if (pair) { given.start_line = Number(pair[1]); if (pair[2] !== '-1') { given.end_line = Number(pair[2]); } continue; }
+        ignored.push(`${name}: ${typeof value === 'string' ? value : JSON.stringify(value)}`.slice(0, 80));
+    }
+    const startLine = (given.start_line ?? given.offset) || undefined;
+    const endLine = (given.end_line ?? (given.limit ? (startLine ?? 1) + given.limit - 1 : undefined)) || undefined;
+    return { ...(startLine ? { startLine } : {}), ...(endLine ? { endLine } : {}), ...(ignored.length ? { ignored: ignored.slice(0, 5) } : {}) };
+}
+
+/** Told with the result of a read that asked for something read_file does not have. */
+export const ignoredNote = (tool: ReadFileTool): string => tool.ignored?.length
+    ? `\n[Not used: ${tool.ignored.join(', ')}. read_file takes filepath, start_line and end_line.]` : '';
 
 /** A chat command from the model's arguments, or null when it names none (a command starts with /). */
 export function chatCommandToolFromArgs(args: Record<string, unknown>): ChatCommandTool | null {

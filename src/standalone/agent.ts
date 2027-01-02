@@ -284,6 +284,8 @@ Make focused changes, with all the changes to one file in one edit_file call, th
 If the model supports native tool calling, prefer native tools. Otherwise use fenced tool calls in this exact format (several are allowed):
 \`\`\`read_file
 filepath: package.json
+start_line: <optional first line>
+end_line: <optional last line>
 \`\`\`
 \`\`\`list_directory
 dirpath: .

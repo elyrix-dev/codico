@@ -1,4 +1,5 @@
 import type { ChatMessage } from './openRouterClient';
+import { readRange } from './toolParser';
 
 /** Allow tool output about 35% of the window, estimating three code characters per token. */
 export function toolResultBudget(contextTokens?: number): number | undefined {
@@ -58,18 +59,12 @@ function stringArg(args: Record<string, unknown>, key: string): string | undefin
     return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function numberArg(args: Record<string, unknown>, key: string): number | undefined {
-    const value = args[key];
-    return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
 function nativeCallTarget(name: string, args: Record<string, unknown>): string | null {
     switch (name) {
         case 'read_file': {
             const filepath = stringArg(args, 'filepath');
             if (!filepath) { return null; }
-            const start = numberArg(args, 'start_line');
-            const end = numberArg(args, 'end_line');
+            const { startLine: start, endLine: end } = readRange(args);
             const range = start || end ? `:${start ?? 1}-${end ?? '*'}` : '';
             return `read_file:${filepath}${range}`;
         }

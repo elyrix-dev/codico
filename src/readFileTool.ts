@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { toolRelativePath } from './toolRoot';
 import { ChatMessage } from './openRouterClient';
-import { ReadFileTool } from './toolParser';
+import { ignoredNote, type ReadFileTool } from './toolParser';
 import { fileOutlineSymbols } from './fileOutline';
 import { formatOutline, numberLines, OUTLINE_HEAD_LINES, OUTLINE_MIN_LINES, sliceFileByLines } from './fileReadWindow';
 import { alreadyDeclined, knownLines, notRepeatedText, partialBody, splitWindow } from './readDedup';
@@ -58,7 +58,7 @@ export async function readFileTool(tool: ReadFileTool, seen: readonly ChatMessag
         }
         report({ label, success: true });
         // Numbered like `cat -n`: the numbers are what start_line/end_line and the next search need
-        return `[read_file: ${tool.filepath} lines ${window.startLine}–${window.endLine} of ${window.totalLines}; each line is shown as <number><tab><text>, and the number is not part of the file${note}]\n${outlineText}\`\`\`\n${body}\n\`\`\`${continuation}`;
+        return `[read_file: ${tool.filepath} lines ${window.startLine}–${window.endLine} of ${window.totalLines}; each line is shown as <number><tab><text>, and the number is not part of the file${note}]\n${outlineText}\`\`\`\n${body}\n\`\`\`${continuation}${ignoredNote(tool)}`;
     } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         report({ label: tool.filepath, success: false, error: message });

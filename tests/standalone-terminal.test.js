@@ -76,6 +76,8 @@ test('the chat in a terminal', { concurrency: 4 }, async t => {
       await session.type('do three things', KEYS.enter);
       await session.until(/Allow this command\?[\s\S]*enter approve/, 'the first approval');
       await session.send(KEYS.enter);
+      // Two keys that come at the same moment are read as pasted text, which answers nothing
+      await session.until(/approved/, 'the approval taken');
       await session.send(ctrl('o'));
       await session.until(/▸ \S+ Read\(readme\.txt\)[\s\S]*▾ … Bash\([\s\S]*no output yet/, 'the view, while the command runs');
       await session.send('a');
@@ -414,6 +416,7 @@ test('the chat in a terminal', { concurrency: 4 }, async t => {
       await session.type('do three things', KEYS.enter);
       await session.until(/Allow this command\?[\s\S]*enter approve/, 'the first approval');
       await session.send(KEYS.enter);
+      await session.until(/approved/, 'the approval taken');
       await session.send(ctrl('p'));
       await session.until(/type to filter/, 'the menu, while the command runs');
       const from = session.text().length;
