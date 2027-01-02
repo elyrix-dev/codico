@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { personalMemorySection } from './personalMemory';
 import { toolFolders } from './toolRoot';
 import { changeMemory, MEMORY_FILE, memoryPromptSection } from './projectMemory';
 import { RememberTool } from './toolParser';
@@ -15,7 +16,9 @@ async function currentMemory(): Promise<string> {
 
 /** The notes of earlier sessions, for the system prompt of this turn. Empty in an untrusted folder or when memory is off. */
 export async function projectMemorySection(): Promise<string> {
-    return enabled() ? memoryPromptSection(await currentMemory()) : '';
+    if (!enabled()) { return ''; }
+    const includePersonal = vscode.workspace.getConfiguration('codico').get<boolean>('personalMemory', false);
+    return [includePersonal ? personalMemorySection() : '', memoryPromptSection(await currentMemory())].filter(Boolean).join('\n\n');
 }
 
 /**
@@ -25,6 +28,7 @@ export async function projectMemorySection(): Promise<string> {
  */
 export async function rememberTool(tool: RememberTool, write: (content: string) => Promise<string>): Promise<string> {
     if (!enabled()) { return '[remember] Project memory is turned off (the codico.memory setting) or this folder is not trusted. Carry on without saving the note.'; }
+    if (tool.everywhere) { return '[remember] Manage personal notes with codico memory in the CLI. No note was added to this project.'; }
     if (!memoryUri()) { return '[remember] No workspace folder is open, so there is nowhere to keep notes.'; }
     const change = changeMemory(await currentMemory(), tool);
     if (!change.ok) { return `[remember] Not saved. ${change.error}`; }

@@ -13,7 +13,7 @@ const vscodeStub = {
     get workspaceFolders() { return env.folder ? [{ uri: uri('/ws') }] : undefined; },
     get isTrusted() { return env.trusted; },
     textDocuments: [],
-    getConfiguration: () => ({ get: (key, fallback) => key === 'memory' ? env.enabled : fallback }),
+    getConfiguration: () => ({ get: (key, fallback) => key === 'memory' ? env.enabled : key === 'personalMemory' ? env.personal : fallback }),
     fs: {
       readFile: async (u) => { if (!files.has(u.path)) { throw new FileSystemError('FileNotFound'); } return new TextEncoder().encode(files.get(u.path)); },
       writeFile: async (u, bytes) => { files.set(u.path, new TextDecoder().decode(bytes)); },
@@ -149,4 +149,28 @@ test('the tool is known in both formats, kept out of read-only modes and subagen
   assert.ok(SYSTEM_PROMPT.includes(MEMORY_RULE) && SYSTEM_PROMPT.includes('```remember\nnote: '));
   assert.ok(!CHAT_SYSTEM_PROMPT.includes('```remember'));
   assert.equal(MEMORY_FILE, '.codico/memory.md');
+});
+
+test('CLI personal memory in the editor is opt-in, read-only and trust gated', async t => {
+  const fs = require('node:fs'), path = require('node:path');
+  const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'codico-personal-'));
+  const previous = process.env.CODICO_CONFIG;
+  t.after(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.CODICO_CONFIG; else process.env.CODICO_CONFIG = previous;
+    Object.assign(env, { trusted: true, personal: false, enabled: true });
+  });
+  process.env.CODICO_CONFIG = path.join(home, 'config.json');
+  fs.writeFileSync(path.join(home, 'memory.md'), '- Prefer French responses');
+  files.clear();
+  Object.assign(env, { trusted: true, enabled: true, folder: true, personal: false });
+  assert.equal(await projectMemorySection(), '');
+  env.personal = true;
+  assert.match(await projectMemorySection(), /About the user[\s\S]*Prefer French/);
+  assert.match(await rememberTool({ type: 'remember', everywhere: true, note: 'Personal' }, () => assert.fail()), /No note was added/);
+  env.trusted = false;
+  assert.equal(await projectMemorySection(), '');
+  env.trusted = true;
+  env.enabled = false;
+  assert.equal(await projectMemorySection(), '');
 });

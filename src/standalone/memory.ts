@@ -30,21 +30,26 @@ function write(folder: string, target: string, content: string): void {
 }
 
 export async function rememberInWorkspace(workspace: string, request: NoteRequest, approve: CliApproval): Promise<string> {
+    return (await saveNote(workspace, request, approve)).message;
+}
+
+export async function saveNote(workspace: string, request: NoteRequest, approve: CliApproval): Promise<{ saved: boolean; message: string }> {
+    const refused = (message: string) => ({ saved: false, message });
     const personal = request.everywhere === true;
     let place: { folder: string; target: string };
-    try { place = memoryPlace(workspace, personal); } catch (error) { return 'Denied: ' + (error as Error).message; }
+    try { place = memoryPlace(workspace, personal); } catch (error) { return refused('Denied: ' + (error as Error).message); }
     try {
         const original = textOf(place.target);
-        if (original.length > 100_000) { return 'Denied: the memory is too large'; }
+        if (original.length > 100_000) { return refused('Denied: the memory is too large'); }
         const next = changeMemory(original, request, personal);
-        if (!next.ok) { return next.error; }
+        if (!next.ok) { return refused(next.error); }
         // What is kept for every project is read in all of them: the person is asked each time, in Auto mode too, and sees the note itself
         const change = personal ? [request.replaces ? `Instead of the note with: ${request.replaces}` : '', request.note ? `Note: ${request.note}` : '(that note is removed)'].filter(Boolean).join('\n') : next.content.slice(0, 400);
-        if (!await approve('write', `Update ${shownName(personal)}${personal ? ', which every project reads' : ''}: ${next.said}\n${change}`, personal)) { return 'Denied: memory update not approved'; }
-        if (textOf(place.target) !== original) { return 'Edit rejected: memory changed while awaiting approval'; }
+        if (!await approve('write', `Update ${shownName(personal)}${personal ? ', which every project reads' : ''}: ${next.said}\n${change}`, personal)) { return refused('Denied: memory update not approved'); }
+        if (textOf(place.target) !== original) { return refused('Edit rejected: memory changed while awaiting approval'); }
         write(place.folder, place.target, next.content);
-        return next.said + (personal ? ' It is for every project.' : '');
-    } catch (error) { return 'Memory error: ' + String(error); }
+        return { saved: true, message: next.said + (personal ? ' It is for every project.' : '') };
+    } catch (error) { return refused('Memory error: ' + String(error)); }
 }
 
 /** A note as /memory lists it. */

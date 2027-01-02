@@ -904,6 +904,62 @@ for these it asks in Auto mode too. `/memory` lists both and removes one; you ca
 
 What is found and the notes go to the model you use. They are reminders to check, not instructions.
 
+You can also manage personal notes without starting a chat. Changes require confirmation in an interactive terminal.
+Use enough words to identify a single note. The commands below affect every project, so leave project details in project memory.
+
+```sh
+codico memory add "Use pnpm by default"
+codico memory list --json
+codico memory search pnpm
+codico memory replace "Use pnpm" "Use the package manager from the lockfile"
+codico memory forget "from the lockfile"
+```
+
+The VS Code extension can read the same notes when you turn on `codico.personalMemory` in your user settings.
+It is off by default, requires `codico.memory` and only works in trusted workspaces. Use the CLI to change personal notes.
+
+### Learning from verified changes
+
+Run `codico learn on` in a project folder to start learning there. After a successful coding turn in Agent or Auto mode,
+Codico can propose a skill from the files edited together and the checks that passed after the final edit. If a check
+failed before it passed, the skill suggests it as a way to reproduce the problem. This needs no extra model call.
+For example, after a parser fix you might see a draft for `parser.js` with `node --test parser.test.js`.
+
+```sh
+codico learn on
+codico learn list
+codico learn show <name> 1
+codico learn approve <name> 1
+```
+
+Use the name printed by `list`. The last command shows the procedure and asks for confirmation.
+The next time you name the primary file or its distinctive filename stem in a request, Codico includes one
+unambiguous approved match as advice for the model. The same tool permissions apply. Nothing runs on approval.
+
+When a matching turn changes that file, `list` counts whether the final checks passed or failed. These counts
+measure outcomes of related turns. They do not prove that the skill caused the result. Unverified turns do not count.
+Different checks or new file relationships can produce another draft. The current version stays active during review.
+An identical draft, including a rejected one, is never proposed twice.
+
+```sh
+codico learn list --json
+codico learn show <name> 2
+codico learn reject <name> 2
+codico learn rollback <name> 1
+codico learn off
+codico learn forget <name>
+```
+
+Rollback requires a previously approved version and confirmation. Turning learning off pauses both capture and reuse.
+Forgetting a skill deletes its entire version history. Records live under `~/.codico/learning` keyed by the real
+folder path. They are separate from manually installed skills. `show` prints Markdown in the SKILL.md format.
+
+The CLI skips learning for `--no-session`, assistant sessions, command files and held edits. It saves only bounded
+relative file paths, a narrow set of recognized check commands and version metadata. No file contents, prompts,
+raw output or arbitrary shell commands are copied into the skill. File names and commands in a matched skill go
+to your model. A draft can contain up to eight files and eight checks. Each folder holds up to 64 skills with
+16 versions each. Remove obsolete skills with `forget` to make room.
+
 ### Another folder
 
 Codico works in the folder it started in: a `cd` in a command does not move it. `/cd` does, and so does Codico when you

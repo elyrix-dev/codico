@@ -6,6 +6,9 @@ All notable changes to Codico will be documented in this file.
 
 ### Added
 
+- **Learned skills in the standalone CLI.** Turn on `codico learn on` per project to draft procedures from verified changes. Review, approve, reject or roll back versions and see the outcomes of later related checks.
+- **Personal memory controls.** Use `codico memory` to search, list, add, replace and forget shared preferences. The optional VS Code setting `codico.personalMemory` reads approved notes in trusted workspaces.
+
 - **Standalone CLI: Codico looks in your earlier conversations.** "As last time" or "what did we decide about X?" now works: it searches the conversations of the folder and reads the one that matters. It asks before it looks in those of other projects, and never gives a project what you said to your assistant.
 - **Standalone CLI: notes for every project.** What you tell Codico about how you like to work can be kept for all your projects, once you approve the note. `/memory` lists the notes and removes one.
 - **Standalone CLI: a personal assistant.** `codico assistant` starts a chat about your own things, with your mail, calendar, contacts and files connected from the start. Looking there does not ask; sending, inviting, changing or deleting always does. It has its own folder, conversations and memory, apart from your projects.
