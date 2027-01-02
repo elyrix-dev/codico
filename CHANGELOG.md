@@ -4,6 +4,17 @@ All notable changes to Codico will be documented in this file.
 
 ## Unreleased
 
+### Added
+
+- **Standalone CLI: a personal assistant.** `codico assistant` starts a chat about your own things, with your mail, calendar, contacts and files connected from the start. Looking there does not ask; sending, inviting, changing or deleting always does. It has its own folder, conversations and memory, apart from your projects.
+- **Standalone CLI: Codico proposes the service your request needs.** Asked about your calendar in a chat started without `--allow-mcp`, it did not know that it could be connected, and wrote a calendar file instead. Now it asks to connect it, and goes on with the task once you agree. `/mcp <name>` connects one yourself.
+- **Standalone CLI: Google Calendar, Drive and Contacts**, next to Gmail: `codico mcp add google-calendar` (or `google-drive`, `google-contacts`), then `codico mcp login` with the same name. Codico can find a free time, create and answer events, read the files of your Drive and create new ones, and look up an address. The client ID you made for Gmail serves them all. Each asks for its own access, no wider than it needs: in Drive it can change only the files it created, and contacts are only read.
+- **Standalone CLI: Outlook**, for a Microsoft account: `codico mcp add outlook`, then `codico mcp login outlook`. One sign-in covers mail, calendar, contacts and OneDrive. Codico can search and read mail and attachments, draft, send and sort, find your free times, create and change events, answer invitations, add contacts, and read your files. Every call asks first: an email is sent only from the text and the addresses you approved, and an event with guests is changed only once their number is confirmed.
+
+### Fixed
+
+- Standalone CLI: late in the evening or early in the morning, the model was told the date of another time zone.
+
 ## 0.23.0 - 2027-01-02
 
 ### Added

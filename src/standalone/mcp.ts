@@ -13,6 +13,7 @@ import { mcpArguments } from '../toolParser';
 import type { CliApproval } from './nodeWorkspace';
 import { McpAuthRequired, accessToken, refreshAccess, signIn, SignInOptions } from './mcpAuth';
 import { knownRemote } from './mcpKnown';
+import { OutlookSignedOut, type Outlook } from './outlook';
 import { AskForm, McpFormAnswer, inputSignature, parseForm } from './mcpForm';
 
 /** How a configured server is doing, for /mcp. */
@@ -132,6 +133,9 @@ class Connection {
         if (msg.error) { pending.reject(new Error('MCP response error: ' + JSON.stringify(msg.error).slice(0,600))); }
         else { pending.resolve(msg.result); }
     }
+    /** The tools Codico gives itself for this address (Outlook). */
+    private builtIn: Outlook | undefined;
+
     /** Session id a streamable-HTTP server gave at initialization. */
     private session: string | undefined;
     /** The server speaks the protocol without a session. */
@@ -237,6 +241,13 @@ class Connection {
         if (this.cfg.url) {
             // Some list their tools to anyone, and would only refuse the first call.
             if (knownRemote(this.cfg.url)?.signIn&&!this.ownAuthorization&&!await accessToken(this.cfg.url)) { throw new McpAuthRequired(this.cfg.name,''); }
+            const known=knownRemote(this.cfg.url)?.builtIn;
+            if (known) {
+                const url=this.cfg.url;
+                this.builtIn=known.open(url,()=>accessToken(url),this.restricted);
+                this.tools=known.tools.map(tool=>({server:this.cfg.name,name:tool.name,description:tool.description,inputSchema:tool.inputSchema,...(tool.readOnly?{readOnly:true}:{})}));
+                return;
+            }
             if (await this.discover(signal)) { await this.listTools(signal); return; }
             const init=await this.request('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'codico-cli',version:'1.0.0'}},signal);
             if (!init || typeof init !== 'object') { throw new Error('Invalid MCP initialization'); }
@@ -284,6 +295,16 @@ class Connection {
         }));
     }
     async call(name:string,args:Record<string,unknown>,signal?:AbortSignal):Promise<string> {
+        if (this.builtIn) {
+            const run=()=>this.builtIn!.call(name,args,signal);
+            const said=await run().catch(async error=>{
+                if (!(error instanceof OutlookSignedOut)) { throw error; }
+                // An expired token is refreshed once; otherwise the person signs in again
+                if (await refreshAccess(this.cfg.url!)) { return run(); }
+                throw new McpAuthRequired(this.cfg.name,'');
+            }).catch(error=>{ throw error instanceof OutlookSignedOut?new McpAuthRequired(this.cfg.name,''):error; });
+            return (said.failed?'[MCP tool error]\n':'')+wrapUntrusted('MCP '+this.cfg.name+'/'+name,said.text);
+        }
         type Answer={content?:Array<{type?:string;text?:string}>;structuredContent?:unknown;isError?:boolean;resultType?:string;inputRequests?:Record<string,unknown>;requestState?:unknown};
         let value=await this.request('tools/call',{name,arguments:args},signal) as Answer;
         // The server asks the person something first: the same call goes again, with their answers.
@@ -449,7 +470,7 @@ export class StdioMcp {
             if(!(error instanceof McpAuthRequired)){throw error;}
             const entry=this.servers.get(server);
             if(entry){entry.challenge=error.challenge;entry.status={...entry.status,state:'sign-in',error:'sign-in needed'};}
-            return '[MCP tool error]\n'+server+' needs the person to sign in (again): they type /mcp. Calling it before that fails the same way.';
+            return '[MCP tool error]\n'+server+' needs the person to sign in (again): call chat_command with /mcp '+server+' if you have it, else they type /mcp. Calling it before that fails the same way.';
         }
     }
     async close():Promise<void> {

@@ -13,7 +13,7 @@ import type { CliPermission, ReviewAnswer, ReviewRequest } from './nodeWorkspace
 import { COMMAND_TIMEOUT_SECONDS } from './nodeWorkspace';
 import { APPROVAL_KINDS, ApprovalKind, allowedBy, approvalKind, isApprovalKind } from './permissions';
 import { showNotification } from './notify';
-import { McpClientNeeded, openInBrowser, storedClient, storedToken, forgetToken, type OwnClient } from './mcpAuth';
+import { McpClientNeeded, openInBrowser, clientFrom, storedClient, storedToken, forgetToken, type OwnClient } from './mcpAuth';
 import { KNOWN_REMOTES, knownRemote, type KnownRemote } from './mcpKnown';
 import { readField, type AskForm } from './mcpForm';
 import { readableTurns } from './commands/history';
@@ -33,7 +33,9 @@ import { loadPolicy, type PermissionPolicy } from './risk';
 import { PERMISSIONS_HELP, permissionsCommand } from './commands/permissions';
 import { PLUGIN_HELP, pluginCommand } from './commands/plugins';
 import { runAcp } from './acp';
-import { StdioMcp, loadMcpConfig } from './mcp';
+import { StdioMcp, loadMcpConfig, type StdioServerConfig } from './mcp';
+import { mcpOffer } from './mcpOffer';
+import { assistantPrompt, openAssistantFolder, readsFreely, startsHow } from './assistant';
 import { CliBrowser } from './browser';
 import { BROWSER_ENGINES, browserEngine, browserExecutable, type BrowserEngine } from './browserEngine';
 import { browserCommand, BROWSER_HELP } from './commands/browser';
@@ -116,6 +118,7 @@ export const HELP = [
 '  codico                            Start an interactive terminal session',
 '  codico --acp [options]            Agent Client Protocol over stdio for editors (Ask, Plan, Agent)',
 '  codico chat [options]             Interactive agent',
+'  codico assistant [options]        A personal assistant: your mail, calendar, contacts and files, connected from the start',
 '  codico agent "<task>" [options]   One-shot agent task for CI/scripts',
 '  codico run "<task>" [options]     One-shot alias in the npm CLI',
 '  codico browser install <engine>   Install a matching Playwright browser (chromium, firefox or webkit)',
@@ -268,6 +271,8 @@ export interface CliOptions {
     help:boolean;
     resume?:string;
     noSession:boolean;
+    /** codico assistant: a chat about the person's own things, with their services (assistant.ts). */
+    assistant?:boolean;
     allowMcp:boolean;
     mcpConfig?:string;
     allowBrowser:boolean;
@@ -349,7 +354,7 @@ export function parseCliArgs(argv:string[],parse:{stdinPrompt?:boolean}={}):CliO
     // A pipeline runs as a one-shot run does, with its options: only its steps take the place of the task
     const mode:CliOptions['mode']=subcommand??(first==='agent'||first==='run'||first==='pipeline'?'agent':first==='doctor'?'doctor':first==='config'?'config'
         :first==='--version'||first==='-v'?'version':'chat');
-    if(['agent','chat','run','doctor','config','setup','pipeline',...SUBCOMMANDS].includes(first)){args.shift();}
+    if(['agent','chat','assistant','run','doctor','config','setup','pipeline',...SUBCOMMANDS].includes(first)){args.shift();}
     const opts:CliOptions={
         mode,prompt:'',cwd:process.cwd(),model:process.env.CODICO_MODEL||DEFAULT_MODEL,
         modelExplicit:!!process.env.CODICO_MODEL,planModelExplicit:false,permissions:'read',permissionsExplicit:false,auto:false,plan:false,yes:false,maxSteps:50,maxStepsExplicit:false,effort:'medium',effortExplicit:false,
@@ -358,6 +363,7 @@ export function parseCliArgs(argv:string[],parse:{stdinPrompt?:boolean}={}):CliO
         verbose:false,args:[],compaction:'auto',allowHooks:false,worktree:false,background:false,noStdin:false,team:false,
         setup:first==='setup',
     };
+    if(first==='assistant'){opts.assistant=opts.allowMcp=opts.allowWeb=true;}
     if(subcommand){
         // A subcommand parses its own arguments; only the global options are taken out here.
         for(let i=0;i<args.length;i++){
@@ -571,7 +577,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/status',description:'Show model, mode, session and token use'},
     {name:'/cost',description:'Show tokens used in this session'},
     {name:'/skills',description:'List this project\'s agents and skills, and your commands'},
-    {name:'/mcp',description:'MCP servers: status, tools, log, restart, sign in, on or off'},
+    {name:'/mcp',description:'MCP servers: status, tools, log, restart, sign in, on or off (/mcp <name> connects one, such as gmail)'},
     {name:'/overview',description:'Tasks, changed files, context and tokens at a glance'},
     {name:'/layout',description:'Tasks, changes and context beside the conversation, or not'},
     {name:'/theme',description:'Choose the colours'},
@@ -1034,6 +1040,12 @@ export async function main(argv:string[]):Promise<number> {
         }catch(error){stderr.write(`codico: pipeline: ${(error as Error).message}\n`);return 64;}
     }
 
+    // The assistant works in a folder of its own, wherever it is started, unless --cwd names one
+    if(opts.assistant&&!opts.permissionsExplicit){opts.permissions='all';opts.permissionsExplicit=true;}
+    if(opts.assistant&&!opts.cwdExplicit){
+        try{opts.cwd=openAssistantFolder();opts.cwdExplicit=true;}
+        catch(error){stderr.write(`codico: the assistant's folder could not be made: ${(error as Error).message}\n`);return 1;}
+    }
     // Started in a folder of the system (a terminal opened as administrator starts in C:\Windows\System32): the chat
     // asks where to work before anything is read there; a one-shot run changes nothing there unless --cwd names it.
     if(!opts.cwdExplicit&&(opts.mode==='chat'||opts.mode==='agent')&&!opts.setup&&isSystemFolder(nativeFolder(opts.cwd))){
@@ -1593,6 +1605,11 @@ export async function main(argv:string[]):Promise<number> {
     let mcp:StdioMcp|undefined;
     /** MCP tools that only read and no longer ask ("a" on their approval), by server/tool. */
     const readingTools=new Set<string>();
+    /** In the assistant, looking in the person's own services does not ask; what changes something always does. */
+    const freeReading=():void=>{
+        if(!opts.assistant||!mcp){return;}
+        try{for(const tool of readsFreely(mcp.tools,loadMcpConfig(opts.cwd,opts.mcpConfig))){readingTools.add(tool);}}catch{/* they ask, then */}
+    };
     /** What an MCP server asks in the middle of a call (Gmail, before an email goes to someone): the person answers, in every mode. */
     const askForm:AskForm=async(server,tool,form)=>{
         const signal=running?.signal;
@@ -1812,7 +1829,12 @@ export async function main(argv:string[]):Promise<number> {
         if(opts.allowMcp){
             // Servers turned off for this folder (/mcp) are listed but not started.
             mcp=new StdioMcp(opts.cwd,approve,new Set(workspaceSettings(opts.cwd).disabledMcp??[]),policy,true,canAnswer?askForm:undefined);
-            const issues=await mcp.connect(loadMcpConfig(opts.cwd,opts.mcpConfig));
+            const servers=loadMcpConfig(opts.cwd,opts.mcpConfig);
+            const off=new Set(workspaceSettings(opts.cwd).disabledMcp??[]);
+            const how=(one:StdioServerConfig):'now'|'later'|'ask'=>opts.assistant&&!off.has(one.name)?startsHow(one):'ask';
+            const started=await Promise.all(servers.filter(one=>how(one)==='now').map(one=>mcp!.connect([one],true)));
+            const issues=[...started.flat(),...await mcp.connect(servers.filter(one=>how(one)==='ask'))];
+            freeReading();
             for(const issue of issues){warn(pe.yellow('codico: '+issue));}
         }
         if(opts.allowBrowser){
@@ -2028,6 +2050,17 @@ export async function main(argv:string[]):Promise<number> {
         const modelCommands:{line:string;goOn:boolean}[]=[];
         /** What tells the model to go on with its task after such a command, or in the folder it moved the chat to. */
         let goOnNext:string|undefined=goOnHere&&resumed&&session?.movedFrom?`Codico now works in ${opts.cwd}, as you asked. Go on with the task.`:undefined;
+        /** Connecting a server, as the person is asked: what is started, and what is written. */
+        const mcpAsked=(one:StdioServerConfig|McpCatalogEntry|KnownRemote,name:string):string=>{
+            const known='id' in one?one:knownRemote(one.url);
+            return `Connect ${known?`${known.name} (${name})`:`the MCP server ${name}`}: ${'url' in one&&one.url?one.url:commandLine((one as StdioServerConfig).command,(one as StdioServerConfig).args)}`
+                +(known?`\n${known.description}`:'')+('id' in one?`\nIt is added to ${path.basename(mcpConfigPath(opts.cwd))} in this folder.`:'');
+        };
+        /** What the model is told of the servers that are not connected. */
+        const offeredMcp=():string=>{
+            try{return mcpOffer({configured:loadMcpConfig(opts.cwd,opts.mcpConfig),statuses:mcp?.statuses,disabled:workspaceSettings(opts.cwd).disabledMcp,canConnect:interactive});}
+            catch{return '';}
+        };
         /**
          * chat_command: the model asks to run one of the chat's commands. It must be one, the person is asked (in Auto
          * mode too: these are their settings), and a folder /cd moves to is looked at, and made if asked, first.
@@ -2052,6 +2085,14 @@ export async function main(argv:string[]):Promise<number> {
                 // The folder in full: as written it could be relative, or end with a \ that would wait for another line
                 line=`/cd ${folder}`;
             }
+            if(name==='/mcp'&&rest){
+                if(mcp?.statuses.some(one=>one.name===rest&&one.state==='connected')){return `[chat_command] ${rest} is connected already: call its tools with mcp_call.`;}
+                const {cfg,add}=namedMcp(rest);
+                if(!cfg&&!add){return `[chat_command] ERROR: there is no MCP server named ${truncate(rest,40)} here, nor in the catalog.`;}
+                if(!await approve('command',`${mcpAsked(cfg??add!,rest)}${tool.goOn===false?'':'\nThen Codico goes on with the task.'}`,true)){return `[chat_command] The user declined: ${rest} is not connected. Go on without it, and do not ask again.`;}
+                modelCommands.push({line,goOn:tool.goOn!==false});
+                return `[chat_command] Approved: ${rest} is connected when your reply ends${tool.goOn===false?'':', then you are asked to go on with the task, with its tools'}. End your reply now, in a sentence: do nothing more here.`;
+            }
             const asked=`Codico's own command, as you would type it: ${line}${make?`\n(the folder ${make} is created)`:''}${tool.goOn===false?'':'\nThen Codico goes on with the task.'}`;
             if(!await approve('command',asked,true)){return `[chat_command] The user declined: ${line} was not run. Go on without it, or ask them what to do.`;}
             if(make){
@@ -2073,9 +2114,10 @@ export async function main(argv:string[]):Promise<number> {
             return commandFilesRead.files;
         };
         const makeAgent=(history:ChatMessage[]):StandaloneAgent=>{
+            freeReading();
             const instance=new StandaloneAgent({
                 cwd:opts.cwd,model:currentModel(),plugins,lifecycle,permissions:opts.permissions,approve,review,requestOptimizer:requestOptimizer(),holdEdits,
-                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,commandFiles:true,reservedCommands:OWN_COMMANDS,mcp,browser,web,desktop,apps,background:laterCommands,debugging,onEvent:event,
+                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,commandFiles:true,reservedCommands:OWN_COMMANDS,role:opts.assistant?assistantPrompt(opts.cwd):undefined,mcp,mcpOffer:offeredMcp,browser,web,desktop,apps,background:laterCommands,debugging,onEvent:event,
                 extraInstructions:opts.system,outputSchema,compaction:opts.compaction,canAsk:interactive,chatCommand:interactive?chatCommand:undefined,movedFrom:session?.movedFrom,
                 commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,
@@ -2591,6 +2633,11 @@ export async function main(argv:string[]):Promise<number> {
         await lifecycle.start(session?.id,currentModel(),resumed?'resume':'new');
         footer.print(welcome(p,{version,model:shortModel(opts.model),local:opts.model.startsWith('ollama/'),mode:[MODE_NAME[modeOf(opts)],MODE_MEANS[modeOf(opts)]],
             auto:opts.auto,folder:tildify(opts.cwd),resumed},transcriptWidth(),!!problem||askMode));
+        if(opts.assistant&&!resumed){
+            const connected=(mcp?.statuses??[]).filter(one=>one.state==='connected').map(one=>knownRemote(one.target)?.name??one.name);
+            say(connected.length?`  ${p.green(SYMBOLS.check)} Your assistant · ${connected.join(', ')}`+p.gray(' · looking there does not ask, changes always do · /mcp connects others')
+                :`  ${p.accent('●')} Your assistant`+p.gray(' · no service connected yet: ask for what you need, such as "what is on my calendar today?", and Codico offers to connect it · /mcp shows all'));
+        }
         if(resumed&&session){showEarlier(session);await bringBackTeam();}
 
         /** After a failed turn: offer another model when the model is the problem, more steps when they ran out. */
@@ -3196,6 +3243,87 @@ export async function main(argv:string[]):Promise<number> {
             return list;
         };
 
+        /** The sign-in of a server, in the browser; gives what went wrong, which is said too. */
+        const signInTo=async(server:StdioMcp,name:string):Promise<string|undefined>=>{
+            // Where applications cannot register (Google), the person gives a client ID of their own, once.
+            const target=server.statuses.find(s=>s.name===name)!.target;
+            const askClient=async():Promise<OwnClient|undefined>=>{
+                const setup=knownRemote(target)?.signIn?.client;
+                say((setup?.steps??['This server lets no application register itself. Create an OAuth client (desktop application) with the service, and give it here.']).map(line=>'  '+line).join('\n'));
+                if(setup){say('\n  '+p.cyan(setup.page)+'\n');}
+                for(;;){
+                    const clientId=(await readLine(pe.yellow('client ID: '),'enter when done · esc stops'))?.trim();
+                    if(!clientId){return undefined;}
+                    const problem=clientProblem(target,clientId);
+                    if(problem){warn(pe.yellow('  '+problem));continue;}
+                    if(setup?.noSecret){return {clientId};}
+                    const clientSecret=await secret('Client secret (enter when there is none): ');
+                    return {clientId,...(clientSecret?{clientSecret}:{})};
+                }
+            };
+            let client:OwnClient|undefined;
+            const shared=clientFrom(target);
+            if(shared){say(p.gray(`  With the client ID you gave for ${shared.name}.`));}
+            if(knownRemote(target)?.signIn?.client&&!knownRemote(target)?.signIn?.clientId&&!storedClient(target)){client=await askClient();if(!client){return 'no client ID was given';}}
+            // The browser does the sign-in; esc (or ctrl+c) stops waiting for it.
+            const signInWith=async(client?:OwnClient):Promise<string|undefined>=>{
+                controller=new AbortController();
+                running=controller;
+                say(p.gray('  Opening the sign-in page in your browser… (esc stops waiting)'));
+                try{return await server.signIn(name,{open:openInBrowser,signal:controller.signal,client,
+                    onUrl:url=>say(p.gray('  If no browser opened, go to: ')+url)});}
+                finally{running=undefined;}
+            };
+            let controller=new AbortController();
+            try{
+                const issue=await signInWith(client).catch(async error=>{
+                    if(!(error instanceof McpClientNeeded)){throw error;}
+                    const given=await askClient();
+                    if(!given){controller.abort();throw new Error('no client ID');}
+                    return signInWith(given);
+                });
+                if(issue){warn(pe.yellow('  '+issue));return issue;}
+                say(`${p.green(SYMBOLS.check)} Signed in to ${name}`+p.gray(` · ${server.statuses.find(s=>s.name===name)?.tools??0} tools`));
+                return undefined;
+            }catch(error){
+                warn((controller.signal.aborted?pe.yellow('  Sign-in stopped'):pe.red(`  Sign-in failed: ${(error as Error).message}`)));
+                return controller.signal.aborted?'the sign-in was stopped':(error as Error).message;
+            }
+            finally{running=undefined;}
+        };
+        const startMcp=():StdioMcp=>mcp??=new StdioMcp(opts.cwd,approve,new Set(workspaceSettings(opts.cwd).disabledMcp??[]),policy,true,canAnswer?askForm:undefined);
+        /** The server `/mcp <name>` is for: of this folder, or one Codico knows, which is then added to it. */
+        const namedMcp=(name:string):{cfg?:StdioServerConfig;add?:McpCatalogEntry|KnownRemote}=>{
+            let cfg:StdioServerConfig|undefined;
+            try{cfg=loadMcpConfig(opts.cwd,opts.mcpConfig).find(one=>one.name===name);}catch{/* said when it is connected */}
+            return cfg?{cfg}:{add:[...MCP_CATALOG,...KNOWN_REMOTES].find(one=>one.id===name)};
+        };
+        /** /mcp <name>: connects one server, with its sign-in; gives what went wrong, which is said too. `approved`: the person was asked. */
+        const connectMcp=async(name:string,approved:boolean):Promise<string|undefined>=>{
+            const failed=(why:string):string=>{warn(pe.yellow(`  ${name}: ${why}`));return why;};
+            let {cfg}=namedMcp(name);
+            const {add}=namedMcp(name);
+            if(!cfg&&!add){return failed('there is no MCP server of that name here, nor in the catalog');}
+            if(!approved&&!await approve('command',mcpAsked(cfg??add!,name),true)){return 'not approved';}
+            if(!cfg){
+                const file=mcpConfigPath(opts.cwd);
+                let text:string|undefined;
+                try{text=fs.readFileSync(file,'utf8');}catch{/* none yet */}
+                try{fs.writeFileSync(file,addToMcpJson(text,add!));}catch(error){return failed(`${path.basename(file)} was not changed: ${(error as Error).message}`);}
+                say(`  ${p.green(SYMBOLS.check)} Added ${add!.name} to ${path.basename(file)}`);
+                try{cfg=loadMcpConfig(opts.cwd).find(one=>one.name===name);}catch(error){return failed((error as Error).message);}
+                if(!cfg){return failed('it could not be read back from the configuration');}
+            }
+            const server=startMcp();
+            say(p.gray(`  Connecting to ${name}…`));
+            let issue=(await server.connect([cfg],true))[0];
+            if(server.statuses.find(one=>one.name===name)?.state==='sign-in'){issue=await signInTo(server,name) as string;}
+            else if(issue){warn(pe.yellow('  '+issue));}
+            else{say(`${p.green(SYMBOLS.check)} ${name} connected`+p.gray(` · ${server.statuses.find(one=>one.name===name)?.tools??0} tools`));}
+            agent=makeAgent(agent!.history);
+            return issue;
+        };
+
         /** /mcp: each configured server, how it is doing, and what to do with it. */
         const mcpMenu=async():Promise<void>=>{
             let configs:ReturnType<typeof loadMcpConfig>;
@@ -3216,7 +3344,7 @@ export async function main(argv:string[]):Promise<number> {
                 const start=await pick({title:`${configs.length} MCP server${configs.length===1?' is':'s are'} configured here but not started. Start ${configs.length===1?'it':'them'}?`,
                     choices:[{value:true,label:'Yes, start them',hint:'each one asks first; those turned off here stay off'},{value:false,label:'No'}]});
                 if(!start){return;}
-                mcp=new StdioMcp(opts.cwd,approve,new Set(workspaceSettings(opts.cwd).disabledMcp??[]),policy,true,canAnswer?askForm:undefined);
+                mcp=startMcp();
                 say(p.gray('  Starting MCP servers…'));
                 for(const issue of await mcp.connect(configs)){warn(pe.yellow('  '+issue));}
                 refreshTools();
@@ -3267,44 +3395,7 @@ export async function main(argv:string[]):Promise<number> {
                     continue;
                 }
                 if(action==='signin'){
-                    // Where applications cannot register (Google), the person gives a client ID of their own, once.
-                    const target=status!.target;
-                    const askClient=async():Promise<OwnClient|undefined>=>{
-                        const setup=knownRemote(target)?.signIn?.client;
-                        say((setup?.steps??['This server lets no application register itself. Create an OAuth client (desktop application) with the service, and give it here.']).map(line=>'  '+line).join('\n'));
-                        if(setup){say('\n  '+p.cyan(setup.page)+'\n');}
-                        for(;;){
-                            const clientId=(await readLine(pe.yellow('client ID: '),'enter when done · esc stops'))?.trim();
-                            if(!clientId){return undefined;}
-                            const problem=clientProblem(target,clientId);
-                            if(problem){warn(pe.yellow('  '+problem));continue;}
-                            const clientSecret=await secret('Client secret (enter when there is none): ');
-                            return {clientId,...(clientSecret?{clientSecret}:{})};
-                        }
-                    };
-                    let client:OwnClient|undefined;
-                    if(knownRemote(target)?.signIn?.client&&!storedClient(target)){client=await askClient();if(!client){continue;}}
-                    // The browser does the sign-in; esc (or ctrl+c) stops waiting for it.
-                    const signInWith=async(client?:OwnClient):Promise<string|undefined>=>{
-                        controller=new AbortController();
-                        running=controller;
-                        say(p.gray('  Opening the sign-in page in your browser… (esc stops waiting)'));
-                        try{return await server.signIn(name,{open:openInBrowser,signal:controller.signal,client,
-                            onUrl:url=>say(p.gray('  If no browser opened, go to: ')+url)});}
-                        finally{running=undefined;}
-                    };
-                    let controller=new AbortController();
-                    try{
-                        const issue=await signInWith(client).catch(async error=>{
-                            if(!(error instanceof McpClientNeeded)){throw error;}
-                            const given=await askClient();
-                            if(!given){controller.abort();throw new Error('no client ID');}
-                            return signInWith(given);
-                        });
-                        if(issue){warn(pe.yellow('  '+issue));}
-                        else{say(`${p.green(SYMBOLS.check)} Signed in to ${name}`+p.gray(` · ${server.statuses.find(s=>s.name===name)?.tools??0} tools`));}
-                    }catch(error){warn((controller.signal.aborted?pe.yellow('  Sign-in stopped'):pe.red(`  Sign-in failed: ${(error as Error).message}`)));}
-                    finally{running=undefined;}
+                    await signInTo(server,name);
                     refreshTools();
                     continue;
                 }
@@ -4757,7 +4848,9 @@ export async function main(argv:string[]):Promise<number> {
                 continue;
             }
             if(command==='/mcp'){
-                await mcpMenu();
+                if(!rest){await mcpMenu();continue;}
+                const issue=await connectMcp(rest,!!fromModel);
+                if(goOnNext&&issue){goOnNext=`${rest} is not connected: ${issue}. Go on without it, or say what is needed.`;}
                 continue;
             }
             if(command==='/marketplace'){

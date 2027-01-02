@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import * as readline from 'node:readline/promises';
 import { CommandContext, takeOption } from './context';
 import { readHidden } from './auth';
-import { forgetToken, McpClientNeeded, openInBrowser, OwnClient, probeChallenge, signIn, storedClient, storedToken } from '../mcpAuth';
+import { forgetToken, McpClientNeeded, openInBrowser, OwnClient, probeChallenge, signIn, clientFrom, storedClient, storedToken } from '../mcpAuth';
 import { KNOWN_REMOTES, knownRemote } from '../mcpKnown';
 import { commandLine, McpCatalogEntry, parseCatalog } from '../../mcpCatalog';
 
@@ -83,6 +83,7 @@ async function askClient(url: string, ctx: CommandContext, ui: LoginUi): Promise
     if (!clientId) { throw new Error('No client ID given: not signed in'); }
     const problem = clientProblem(url, clientId);
     if (problem) { throw new Error(problem); }
+    if (client?.noSecret) { return { clientId }; }
     const clientSecret = (await ui.hidden('Client secret (not shown; enter when there is none): ')).trim();
     return { clientId, ...(clientSecret ? { clientSecret } : {}) };
 }
@@ -127,7 +128,7 @@ export async function mcpCommand(args: string[], ctx: CommandContext, ui?: Login
         }
         const known = knownRemote(url);
         // A known server may list its tools to anyone, and ask only when one is called.
-        const challenge = await probeChallenge(url) ?? (known?.signIn ? '' : undefined);
+        const challenge = (known?.builtIn ? '' : await probeChallenge(url)) ?? (known?.signIn ? '' : undefined);
         if (challenge === undefined) { out.write(p.gray(`${name} answered without asking for a sign-in: nothing to do.`) + '\n'); return 0; }
         const [again] = takeOption(rest, '--new-client', false);
         const talk = ui ?? terminalUi(ctx);
@@ -139,7 +140,9 @@ export async function mcpCommand(args: string[], ctx: CommandContext, ui?: Login
             if (!ctx.interactive) { throw new Error(`Signing in to ${name} needs a client ID of your own: run codico mcp login ${name} in a terminal`); }
             await login(await askClient(url, ctx, talk));
         };
-        if (again || (known?.signIn?.client && !storedClient(url))) { await give(); }
+        const shared = again ? undefined : clientFrom(url);
+        if (shared) { out.write(p.gray(`With the client ID you gave for ${shared.name}.`) + '\n'); }
+        if (again || (known?.signIn?.client && !known.signIn.clientId && !storedClient(url))) { await give(); }
         else {
             try { await login(); }
             catch (error) { if (!(error instanceof McpClientNeeded)) { throw error; } await give(); }
