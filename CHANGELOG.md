@@ -6,6 +6,8 @@ All notable changes to Codico will be documented in this file.
 
 ### Added
 
+- **Standalone CLI: Codico looks in your earlier conversations.** "As last time" or "what did we decide about X?" now works: it searches the conversations of the folder and reads the one that matters. It asks before it looks in those of other projects, and never gives a project what you said to your assistant.
+- **Standalone CLI: notes for every project.** What you tell Codico about how you like to work can be kept for all your projects, once you approve the note. `/memory` lists the notes and removes one.
 - **Standalone CLI: a personal assistant.** `codico assistant` starts a chat about your own things, with your mail, calendar, contacts and files connected from the start. Looking there does not ask; sending, inviting, changing or deleting always does. It has its own folder, conversations and memory, apart from your projects.
 - **Standalone CLI: Codico proposes the service your request needs.** Asked about your calendar in a chat started without `--allow-mcp`, it did not know that it could be connected, and wrote a calendar file instead. Now it asks to connect it, and goes on with the task once you agree. `/mcp <name>` connects one yourself.
 - **Standalone CLI: Google Calendar, Drive and Contacts**, next to Gmail: `codico mcp add google-calendar` (or `google-drive`, `google-contacts`), then `codico mcp login` with the same name. Codico can find a free time, create and answer events, read the files of your Drive and create new ones, and look up an address. The client ID you made for Gmail serves them all. Each asks for its own access, no wider than it needs: in Drive it can change only the files it created, and contacts are only read.
@@ -13,6 +15,7 @@ All notable changes to Codico will be documented in this file.
 
 ### Fixed
 
+- Standalone CLI: with a small context window (many local models), Codico summarised the conversation at nearly every message, as its instructions alone passed the limit. It now does so only when there is a conversation to shorten. Its instructions are also shorter for models that call tools natively.
 - Standalone CLI: late in the evening or early in the morning, the model was told the date of another time zone.
 
 ## 0.23.0 - 2027-01-02

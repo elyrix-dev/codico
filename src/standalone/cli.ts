@@ -35,7 +35,9 @@ import { PLUGIN_HELP, pluginCommand } from './commands/plugins';
 import { runAcp } from './acp';
 import { StdioMcp, loadMcpConfig, type StdioServerConfig } from './mcp';
 import { mcpOffer } from './mcpOffer';
-import { assistantPrompt, openAssistantFolder, readsFreely, startsHow } from './assistant';
+import { Recall } from './recall';
+import { forgetNote, keptNotes } from './memory';
+import { assistantFolder, assistantPrompt, openAssistantFolder, readsFreely, startsHow } from './assistant';
 import { CliBrowser } from './browser';
 import { BROWSER_ENGINES, browserEngine, browserExecutable, type BrowserEngine } from './browserEngine';
 import { browserCommand, BROWSER_HELP } from './commands/browser';
@@ -571,6 +573,7 @@ const COMMAND_INFO:{name:string;description:string;arg?:string}[]=[
     {name:'/rewind',description:'Go back to before an earlier request: files, conversation or both (esc esc)'},
     {name:'/timeline',description:'What each request did and how long each step took; go back to one (r)'},
     {name:'/permissions',description:'Choose what Codico may do without asking'},
+    {name:'/memory',description:'What Codico keeps in mind: about you, for every project, and about this one; remove a note'},
     {name:'/rules',description:'See the instruction and rule files, turn them on or off'},
     {name:'/newrule',description:'Turn a correction or a preference into a rule file'},
     {name:'/compact',description:'Summarise this conversation to free up context'},
@@ -2113,11 +2116,13 @@ export async function main(argv:string[]):Promise<number> {
             }
             return commandFilesRead.files;
         };
+        /** Earlier conversations, for the model: none when this one is not to be kept either. */
+        const recall=opts.noSession?undefined:new Recall({cwd:opts.cwd,current:()=>session?.id,ask:text=>approve('command',text,true),personal:assistantFolder()});
         const makeAgent=(history:ChatMessage[]):StandaloneAgent=>{
             freeReading();
             const instance=new StandaloneAgent({
                 cwd:opts.cwd,model:currentModel(),plugins,lifecycle,permissions:opts.permissions,approve,review,requestOptimizer:requestOptimizer(),holdEdits,
-                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,commandFiles:true,reservedCommands:OWN_COMMANDS,role:opts.assistant?assistantPrompt(opts.cwd):undefined,mcp,mcpOffer:offeredMcp,browser,web,desktop,apps,background:laterCommands,debugging,onEvent:event,
+                maxSteps:opts.maxSteps,effort:opts.effort,ollamaUrl:opts.ollamaUrl,project,commandFiles:true,reservedCommands:OWN_COMMANDS,role:opts.assistant?assistantPrompt(opts.cwd):undefined,mcp,mcpOffer:offeredMcp,recall,browser,web,desktop,apps,background:laterCommands,debugging,onEvent:event,
                 extraInstructions:opts.system,outputSchema,compaction:opts.compaction,canAsk:interactive,chatCommand:interactive?chatCommand:undefined,movedFrom:session?.movedFrom,
                 commandTimeoutSeconds:opts.commandTimeoutSeconds,hooks:hooks.hooks.length?hooks:undefined,
                 sandbox:sandboxChoice(),languageServers,
@@ -3322,6 +3327,23 @@ export async function main(argv:string[]):Promise<number> {
             else{say(`${p.green(SYMBOLS.check)} ${name} connected`+p.gray(` · ${server.statuses.find(one=>one.name===name)?.tools??0} tools`));}
             agent=makeAgent(agent!.history);
             return issue;
+        };
+
+        /** /memory: the notes that are kept, and one taken out. */
+        const memoryMenu=async():Promise<void>=>{
+            for(;;){
+                const notes=keptNotes(opts.cwd);
+                if(!notes.length){say(p.gray('  Nothing is kept yet. Tell Codico what to remember, such as "always use pnpm, in every project": it asks before it keeps a note.'));return;}
+                const chosen=await pick<(typeof notes)[number]|undefined>({title:`${notes.length} note${notes.length===1?'':'s'} Codico keeps in mind`,filter:true,maxVisible:12,footer:'enter for one of them · type to filter · esc when done',
+                    choices:notes.map(note=>({value:note,label:truncate(sanitize(note.note),90),hint:`${note.personal?'every project':'this project'} · ${note.topic}`}))});
+                if(!chosen){return;}
+                say(`  ${sanitize(chosen.note)}`+p.gray(`\n  ${chosen.personal?'for every project, in '+tildify(path.join(codicoHome(),'memory.md')):'for this project, in .codico/memory.md'}`));
+                const action=await pick<'remove'|'back'>({title:'This note',choices:[{value:'back',label:'Keep it'},{value:'remove',label:'Remove it',hint:'the next request no longer has it'}]});
+                if(action==='remove'){
+                    const problem=forgetNote(opts.cwd,chosen);
+                    if(problem){warn(pe.yellow('  '+problem));}else{say(`  ${p.green(SYMBOLS.check)} Removed`);}
+                }
+            }
         };
 
         /** /mcp: each configured server, how it is doing, and what to do with it. */
@@ -4847,6 +4869,7 @@ export async function main(argv:string[]):Promise<number> {
                 for(const problem of own.problems){say(p.yellow(`  ${problem.path}: ${problem.problem}`));}
                 continue;
             }
+            if(command==='/memory'){await memoryMenu();continue;}
             if(command==='/mcp'){
                 if(!rest){await mcpMenu();continue;}
                 const issue=await connectMcp(rest,!!fromModel);

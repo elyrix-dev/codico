@@ -5,6 +5,7 @@ import {
     lspToolFromArgs,
     desktopToolFromArgs,
     backgroundToolFromArgs,
+    recallToolFromArgs,
     readRange,
     chatCommandToolFromArgs,
 } from './toolParser';
@@ -725,7 +726,7 @@ export function nativeToolCallToToolCall(call: NativeToolCall): ToolCall | null 
         }
         case 'remember': {
             const note = stringArg(args, 'note'); const topic = stringArg(args, 'topic'); const replaces = stringArg(args, 'replaces');
-            return note || replaces ? { type: 'remember', ...(note ? { note } : {}), ...(topic ? { topic } : {}), ...(replaces ? { replaces } : {}) } : null;
+            return note || replaces ? { type: 'remember', ...(note ? { note } : {}), ...(topic ? { topic } : {}), ...(replaces ? { replaces } : {}), ...(args.everywhere === true || args.everywhere === 'true' ? { everywhere: true } : {}) } : null;
         }
         case 'browser_navigate': {
             const url = stringArg(args, 'url');
@@ -779,6 +780,8 @@ export function nativeToolCallToToolCall(call: NativeToolCall): ToolCall | null 
             return desktopToolFromArgs(args);
         case 'chat_command':
             return chatCommandToolFromArgs(args);
+        case 'recall':
+            return recallToolFromArgs(args);
         case 'background_command':
             return backgroundToolFromArgs(args);
         case 'debug_get_variables': {

@@ -20,6 +20,7 @@ import type { PluginHost } from './plugins/host';
 import { StdioMcp } from './mcp';
 import { CliBrowser } from './browser';
 import { rememberInWorkspace } from './memory';
+import type { Recall } from './recall';
 import { streamAuthenticatedCli } from './cliProviders';
 import { CliWeb } from './web';
 import { compactThreshold, compactionBudgets, isContextOverflow, probeLocalServer } from '../localServer';
@@ -52,6 +53,8 @@ import { isHomeFolder, isSystemFolder } from './folders';
 
 /** Characters per token when sizing text for a window (the editor agent's estimate). */
 const CHARS_PER_TOKEN = 3;
+/** A conversation that takes less than this part of the window is not worth a summary: that is a request, and saves next to nothing. */
+const MIN_TO_SUMMARISE = 0.15;
 /** Compact at this prompt size when the model's window is unknown (hosted models have large ones). */
 const DEFAULT_COMPACT_TOKENS = 100_000;
 /** Ollama's usual window for a model it has not loaded yet (it reports the real one once loaded). */
@@ -105,6 +108,32 @@ action: wait
 id: c1
 \`\`\`
 What a command prints is known only from a result: never write one yourself.`;
+
+/** Earlier conversations (recall.ts). */
+const RECALL_DEFINITION: NativeToolDefinition = {
+    name: 'recall',
+    description: 'Look in your earlier conversations with this user: what was asked, what you answered and did. Use it when they refer to one ("as last time", "what did we decide about…"), or when an earlier solution would help with the same problem. '
+        + '"search" finds the exchanges about some words: give several, also other words for the same thing. "read" gives one in full, by the id a search shows. What was true then may not be now.',
+    inputSchema: {
+        type: 'object',
+        properties: {
+            action: { type: 'string', enum: ['search', 'read'] },
+            words: { type: 'string', description: 'search: words that were probably used.' },
+            id: { type: 'string', description: 'read: the id of a conversation (1a2b3c4d), or of one exchange of it (1a2b3c4d#2).' },
+            since: { type: 'string', description: 'search: only after this date, such as 2027-01-05.' },
+            everywhere: { type: 'boolean', description: 'search: also in the conversations of other folders; the user is asked. Only when this folder has none about it.' },
+        },
+        required: ['action'],
+        additionalProperties: false,
+    },
+};
+const RECALL_PROMPT = `When the user refers to something you did or decided together before, look in your earlier conversations rather than ask or guess:
+\`\`\`recall
+action: search
+words: login timeout retry
+\`\`\`
+Then action: read with the id of one shows it in full. everywhere: true also looks in other folders (the user is asked).`;
+const EVERYWHERE_PROMPT = 'remember with everywhere: true keeps a note for every project: a lasting preference of the user or a fact about them that they told you ("always use pnpm", "answer in French"), not one about this project.';
 
 /** run_terminal where commands can run on in the background. */
 function runTerminalDefinition(tool: NativeToolDefinition, seconds: number): NativeToolDefinition {
@@ -171,6 +200,10 @@ const DESKTOP_DEFINITION: NativeToolDefinition = {
 function cliDefinition(tool: NativeToolDefinition): NativeToolDefinition {
     if (tool.name === 'browser_screenshot') { return BROWSER_SCREENSHOT_DEFINITION; }
     if (tool.name === 'read_file') { return { ...tool, description: `${tool.description} An image (png, jpg, gif, webp) is given to you to look at. A PDF, Word, Excel or PowerPoint file is given as its text, in numbered lines, and the pages of a PDF without text as pictures: no script is needed to read one.` }; }
+    if (tool.name === 'remember') {
+        const schema = tool.inputSchema as { properties?: Record<string, unknown> };
+        return { ...tool, inputSchema: { ...schema, properties: { ...schema.properties, everywhere: { type: 'boolean', description: 'Keep it for every project: a lasting preference of the user or a fact about them, which they told you. The user is asked.' } } } as NativeToolDefinition['inputSchema'] };
+    }
     if (tool.name === 'app') { return { ...tool, description: APP_DESCRIPTION }; }
     if (tool.name === 'browser_expect') { return { ...tool, description: BROWSER_EXPECT_CLI }; }
     if (tool.name === 'debug') { return { ...tool, description: `${tool.description} ${DEBUG_CLI}` }; }
@@ -470,6 +503,8 @@ export interface StandaloneConfig {
     /** Names the chat keeps for its own commands (/diff, /undo…): a command file cannot have them. */
     reservedCommands?: readonly string[];
     mcp?: StdioMcp;
+    /** Earlier conversations, for the recall tool. */
+    recall?: Recall;
     /** What the model is here, when it is not a coding agent on a project (assistant.ts). */
     role?: string;
     /** Servers that could be connected, as the model is told (mcpOffer.ts); asked for at each request. */
@@ -758,6 +793,7 @@ export class StandaloneAgent {
         if (this.config.mcp?.tools.length) { tools.add('mcp_call'); }
         if (this.config.browser) { for (const name of BROWSER_TOOLS) { tools.add(name); } }
         if (this.config.desktop) { tools.add('desktop'); }
+        if (this.config.recall) { tools.add('recall'); }
         // In every mode: each command is asked first, and a mode with more rights is the person's to give
         if (this.config.chatCommand) { tools.add('chat_command'); }
         // The host's own tools, those this tier may use: any that only looks, a file change once edits are allowed, the rest with commands
@@ -772,7 +808,7 @@ export class StandaloneAgent {
     private definitions(): NativeToolDefinition[] {
         const available = this.available();
         const plugin = this.config.plugins?.toolDefinition;
-        return [...(plugin && available.has('plugin_call') ? [plugin] : []), ...getNativeToolDefinitions().filter(tool => available.has(tool.name)).map(tool => tool.name === 'run_terminal' && available.has('background_command') ? runTerminalDefinition(tool, this.workspace.commandTimeoutMs / 1000) : cliDefinition(tool)), ...(available.has('background_command') ? [BACKGROUND_DEFINITION] : []), ...(this.config.team && available.has('team') ? [this.config.team.definition] : []), ...(available.has('lsp') ? [lspDefinition(this.config.languageServers!.languages())] : []), ...(available.has('desktop') ? [DESKTOP_DEFINITION] : []), ...(available.has('chat_command') ? [CHAT_COMMAND_DEFINITION] : [])];
+        return [...(plugin && available.has('plugin_call') ? [plugin] : []), ...getNativeToolDefinitions().filter(tool => available.has(tool.name)).map(tool => tool.name === 'run_terminal' && available.has('background_command') ? runTerminalDefinition(tool, this.workspace.commandTimeoutMs / 1000) : cliDefinition(tool)), ...(available.has('background_command') ? [BACKGROUND_DEFINITION] : []), ...(available.has('recall') ? [RECALL_DEFINITION] : []), ...(this.config.team && available.has('team') ? [this.config.team.definition] : []), ...(available.has('lsp') ? [lspDefinition(this.config.languageServers!.languages())] : []), ...(available.has('desktop') ? [DESKTOP_DEFINITION] : []), ...(available.has('chat_command') ? [CHAT_COMMAND_DEFINITION] : [])];
     }
 
     private systemPrompt(): string {
@@ -802,10 +838,13 @@ export class StandaloneAgent {
         const browser = this.config.browser?.engine ? 'Browser tools run in '+this.config.browser.engine+'. Visual baselines are specific to this engine.' : '';
         const servers = available.has('lsp') ? LSP_PROMPT : '';
         const desktop = available.has('desktop') ? DESKTOP_PROMPT : '';
-        const background = available.has('background_command') ? BACKGROUND_PROMPT : '';
+        // A model through a login gets no definitions of the tools, only these examples; the others have the definitions, which say it all
+        const writes = /^(?:claude-code|chatgpt)\//.test(this.config.model);
+        const background = writes && available.has('background_command') ? BACKGROUND_PROMPT : '';
+        const recall = !writes ? '' : [available.has('recall') ? RECALL_PROMPT : '', available.has('remember') && !this.config.hostTools?.names.includes('remember') ? EVERYWHERE_PROMPT : ''].filter(Boolean).join('\n');
         const held = this.config.holdEdits && this.config.permissions !== 'read' ? EDITS_HELD_PROMPT : '';
         const folder = folderSection(this.workspace.cwd, !!this.config.chatCommand, this.config.movedFrom);
-        return [instructions, this.config.role, environmentSection(this.workspace.cwd), folder, 'Enabled tools for this session: ' + enabled, mode, held, this.config.team?.prompt ?? '', background, servers, desktop, browser, questions, project, mcp, this.config.plugins?.prompt ?? '', extra, this.schema?.instructions]
+        return [instructions, this.config.role, environmentSection(this.workspace.cwd), folder, 'Enabled tools for this session: ' + enabled, mode, held, this.config.team?.prompt ?? '', background, recall, servers, desktop, browser, questions, project, mcp, this.config.plugins?.prompt ?? '', extra, this.schema?.instructions]
             .filter(Boolean).join('\n\n');
     }
 
@@ -893,6 +932,8 @@ export class StandaloneAgent {
         const window = await this.contextWindow();
         const outgoing = this.outgoingHistory(window);
         const estimate = Math.max(this.lastPromptTokens, this.estimateTokens(outgoing, overhead));
+        // With a small window the instructions alone can pass the threshold: a summary helps only when there is a conversation to shorten
+        if (window && estimate < window * 0.9 && this.estimateTokens(outgoing, 0) < window * MIN_TO_SUMMARISE) { return outgoing; }
         if (this.config.compaction === 'off' || estimate < compactThreshold(DEFAULT_COMPACT_TOKENS, window) || estimate < this.compactionFailedAt * 1.25) { return outgoing; }
         try {
             if (await this.compact(signal)) { this.compactionFailedAt = 0; return this.outgoingHistory(window); }
@@ -1061,7 +1102,7 @@ export class StandaloneAgent {
 
     /** Every tool's name, whether this agent has it or not: what a command file's allowed-tools may name. */
     private knownTools(): Set<string> {
-        return new Set([...CORE_TOOLS, 'app', 'debug', 'team', 'lsp', 'fetch_url', 'web_search', 'plugin_call', 'mcp_call', 'desktop', 'chat_command', 'background_command',
+        return new Set([...CORE_TOOLS, 'app', 'debug', 'team', 'lsp', 'fetch_url', 'web_search', 'plugin_call', 'mcp_call', 'desktop', 'chat_command', 'background_command', 'recall',
             ...BROWSER_TOOLS, ...(this.config.hostTools?.names ?? [])]);
     }
 
@@ -1733,6 +1774,8 @@ export class StandaloneAgent {
                 const ended = await this.endedCommands(signal);
                 endedBadly = ended.some(one => !one.ok) || said.startsWith('ERROR:');
                 result = [...ended.map(one => `${one.title}\n${one.result}`), ...(said ? [said] : [])].join('\n\n') || 'No command runs in the background.';
+            } else if (tool.type === 'recall' && this.config.recall) {
+                result = await this.config.recall.run(tool, signal);
             } else if (tool.type === 'chat_command' && this.config.chatCommand) {
                 result = await this.config.chatCommand(tool);
             } else if (tool.type === 'read_file' && !this.sees() && imageType(tool.filepath)) {
@@ -1748,7 +1791,7 @@ export class StandaloneAgent {
             } else if (tool.type === 'delegate' && this.config.allowDelegation !== false) {
                 const watch = this.config.onHelper?.(tool.task);
                 const helper = new StandaloneAgent({ ...this.config, ...(watch ? { model: watch.model } : {}), permissions: 'read', approve: async () => false, review: undefined, hostTools: undefined, chatCommand: undefined, background: undefined, pause: undefined, commandFiles: false,
-                    outputSchema: undefined, schemaRetries: undefined, allowDelegation: false, team: undefined, onHelper: undefined, plugins: undefined, hooks: undefined, lifecycle: undefined, mcp: undefined, mcpOffer: undefined, browser: undefined, web: undefined, onEvent: watch?.event, canAsk: false,
+                    outputSchema: undefined, schemaRetries: undefined, allowDelegation: false, team: undefined, onHelper: undefined, plugins: undefined, hooks: undefined, lifecycle: undefined, mcp: undefined, mcpOffer: undefined, recall: undefined, browser: undefined, web: undefined, onEvent: watch?.event, canAsk: false,
                     maxSteps: Math.min(8, this.config.maxSteps ?? 8) });
                 const child = { subject: 'delegate', callId, model: watch?.model ?? this.config.model };
                 await this.fire({ event: 'subagentStart', ...child }, signal);
@@ -1772,7 +1815,7 @@ export class StandaloneAgent {
             }
         } catch (error) { result = error instanceof HookDenied ? error.message : `Tool error: ${error instanceof Error ? error.message : String(error)}`; }
         // A desktop step that could not be done says so after [desktop]: what it did starts otherwise (Clicked, Window…)
-        const failed = tool.type !== 'background_command' && /^(?:Not a file|File too large|Binary file:|Denied:|Tool error:|Edit rejected:|Tool '|\[MCP tool error\]|Memory error:|\[team \w+\] ERROR|\[chat_command\] (?:ERROR|The user declined)|\[desktop\] |Stopped(?:$|\s)|\[\w+\] Refused by the project's)/.test(result);
+        const failed = tool.type !== 'background_command' && /^(?:Not a file|File too large|Binary file:|Denied:|Tool error:|Edit rejected:|Tool '|\[MCP tool error\]|Memory error:|\[team \w+\] ERROR|\[chat_command\] (?:ERROR|The user declined)|\[recall\] ERROR|\[desktop\] |Stopped(?:$|\s)|\[\w+\] Refused by the project's)/.test(result);
         const commandFailed = (tool.type === 'run_terminal' || tool.type === 'get_diagnostics') &&
             (!/^(?:Exit code: 0(?:\s|$)|Started in the background as )/.test(result) || /^Exit code: .*\((?:timed out|stopped)\)/.test(result));
         const ok = !failed && !commandFailed && !endedBadly;
@@ -1835,6 +1878,7 @@ export function toolArgument(tool: ToolCall): string {
     if (tool.type === 'debug') { return debugLabel(tool); }
     if (tool.type === 'browser_expect') { return tool.selector ? `${tool.selector}${tool.text !== undefined ? ` "${tool.text.slice(0, 60)}"` : tool.state ? ` ${tool.state}` : ''}` : `"${(tool.text ?? '').slice(0, 60)}"`; }
     if (tool.type === 'chat_command') { return tool.command; }
+    if (tool.type === 'recall') { return tool.action === 'read' ? `read ${tool.id ?? ''}` : `${tool.words ?? ''}${tool.everywhere ? ' · in every folder' : ''}`; }
     if (tool.type === 'run_terminal' && tool.background) { return `${tool.command.split(/\r?\n/)[0].slice(0, 400)} · in the background`; }
     if (tool.type === 'background_command') { return `${tool.action}${tool.id ? ` ${tool.id}` : ''}${tool.until ? ` until "${tool.until.slice(0, 60)}"` : ''}`; }
     if (tool.type === 'desktop' && tool.action === 'wait') { return `wait ${tool.gone ? 'until gone: ' : ''}${tool.text ? `"${tool.text.slice(0, 60)}" · ` : ''}${tool.window ?? ''}`; }

@@ -11,6 +11,8 @@ export { ProjectContext } from './projectContext';
 export { StdioMcp, loadMcpConfig } from './mcp';
 export { KNOWN_REMOTES, knownRemote } from './mcpKnown';
 export { mcpOffer } from './mcpOffer';
+export { Recall, rank, exchangesOf } from './recall';
+export { rememberInWorkspace, keptNotes, forgetNote } from './memory';
 export { openAssistantFolder, startsHow, readsFreely, assistantPrompt } from './assistant';
 export { Outlook, OUTLOOK_TOOLS, freeTimes } from './outlook';
 export { Documents, isDocument, betterFormat } from './documents';

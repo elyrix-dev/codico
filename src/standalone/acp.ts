@@ -19,6 +19,8 @@ import { ProjectContext } from './projectContext';
 import { StdioMcp, type StdioServerConfig, loadMcpConfig } from './mcp';
 import { AcpTurn, promptParts } from './acpTurn';
 import { BackgroundCommands } from './backgroundCommands';
+import { Recall } from './recall';
+import { assistantFolder } from './assistant';
 import { accoOptimizer } from './acco';
 import { PLAN_PROMPT } from '../agentPrompts';
 
@@ -33,6 +35,8 @@ interface Session {
     agent?: StandaloneAgent;
     /** Commands that run on from one prompt to the next. */
     background: BackgroundCommands;
+    /** What was said in earlier conversations; none when they are not kept. */
+    recall?: Recall;
     turn?: AcpTurn;
     running?: { controller: AbortController; done: Promise<ACP.PromptResponse> };
     cost: number;
@@ -112,6 +116,7 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
         const plugins = new PluginHost(store.workspace);
         const lifecycle = new Lifecycle(() => [plugins], text => process.stderr.write(text + '\n'));
         const session: Session = { store, saved, lifecycle, opened: Promise.resolve(), mode: initial, servers, cost: 0, background: new BackgroundCommands(true) };
+        if (!opts.noSession) { session.recall = new Recall({ cwd: saved.workspace, current: () => saved.id, ask: async text => session.turn?.approve('command', text) ?? false, personal: assistantFolder() }); }
         const seen = new Set<string>();
         for (const option of params.configOptions ?? []) {
             if (seen.has(option.configId)) { return invalid('Duplicate config option'); }
@@ -182,7 +187,7 @@ export async function runAcp(opts: CliOptions, config: UserConfig, version: stri
                     if (result.decision === 'deny') { return { approved: false, reason: result.reason }; }
                     return { approved: await turn.approve(kind, text, request), asked: true };
                 },
-                onEvent: event => turn.event(event), apps: previous?.workspace.apps, debugging: previous?.workspace.debugging, background: session.background,
+                onEvent: event => turn.event(event), apps: previous?.workspace.apps, debugging: previous?.workspace.debugging, background: session.background, recall: session.recall,
                 maxSteps: opts.maxSteps, effort: opts.effort, ollamaUrl: opts.ollamaUrl, commandTimeoutSeconds: opts.commandTimeoutSeconds,
                 extraInstructions: [opts.system, mode === 'plan' ? PLAN_PROMPT : ''].filter(Boolean).join('\n'),
                 compaction: opts.compaction, summaryModel: config.summaryModel,

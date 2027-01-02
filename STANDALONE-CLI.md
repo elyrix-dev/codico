@@ -337,6 +337,7 @@ there name the other keys: Alt+P, Alt+/, Alt+S and Alt+Enter.
 | `/reasoning [all]` | The model's whole reasoning in the last request, or in this session |
 | `/permissions` | Choose what Codico may do without asking, for the session or as the folder's default, and the commands that are always allowed |
 | `/rules` | The instruction and rule files, which apply now, and turning one off for this folder |
+| `/memory` | The notes Codico keeps in mind, about you and about this project; remove one (see [What Codico remembers](#what-codico-remembers)) |
 | `/newrule [what]` | Turn a correction or a preference into a rule file |
 | `/compact` | Summarise the conversation into a new session to free up context |
 | `/duplicate` | Go on in a copy of this conversation; the original stays as it was (`/fork` too) |
@@ -886,6 +887,22 @@ An id can be shortened to its first characters. Starring or renaming a conversat
 Continuing a conversation shows the latest part of it again, and `/rewind`, `/undo` and `/diff` know what it did before
 (the files for a week, as long as checkpoints are kept). Its task board is there again, and so is its team, when one
 was kept (see [Agents that work at the same time](#agents-that-work-at-the-same-time)).
+
+### What Codico remembers
+
+**Earlier conversations.** Say "as last time", or "what did we decide about the cache?", and Codico looks it up itself, in
+the conversations saved for this folder. It finds the exchanges that are about your words, and can read one in full.
+
+- Conversations of **other folders** are another project's: Codico asks before it looks there, once a session.
+- Those of [your assistant](#a-personal-assistant), which may hold your mail, are never given to a project.
+- It sees what you asked, what it answered and the names of its steps, never what a file, an email or a page said.
+- A conversation you delete (`codico history delete`) is gone from there too. With `--no-session`, nothing is looked up.
+
+**Notes.** Codico can keep short notes, and asks before each one, as for any change. Those about a project are in its `.codico/memory.md`. Those
+about you and how you like to work ("always use pnpm", "answer in French") are for every project, in `~/.codico/memory.md`:
+for these it asks in Auto mode too. `/memory` lists both and removes one; you can also edit the files.
+
+What is found and the notes go to the model you use. They are reminders to check, not instructions.
 
 ### Another folder
 

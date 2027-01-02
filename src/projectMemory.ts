@@ -14,6 +14,10 @@ export const TOPICS = ['Conventions', 'Where things live', 'Commands', 'Mistakes
 
 const HEADER = '# Project memory\n\n<!-- Notes Codico keeps for later sessions: conventions, where things live, mistakes not to repeat.\n     Edit or delete anything here. Commit the file to share it with your team, or ignore it to keep it yours. -->\n';
 
+/** The notes about the person, for every project: in ~/.codico (the standalone CLI). */
+export const PERSONAL_MEMORY_FILE = '~/.codico/memory.md';
+const PERSONAL_HEADER = '# What Codico knows about you\n\n<!-- How you like to work, and lasting facts about you, for every project. Codico asks before it adds a note.\n     Edit or delete anything here: each conversation reads the file again. -->\n';
+
 export interface MemoryTopic { name: string; notes: string[] }
 
 /** One line, no markup that could start a heading or close the comment, bounded. */
@@ -51,9 +55,9 @@ export function parseMemory(text: string): MemoryTopic[] {
     return topics;
 }
 
-export function renderMemory(topics: readonly MemoryTopic[]): string {
+export function renderMemory(topics: readonly MemoryTopic[], personal = false): string {
     const body = topics.filter(topic => topic.notes.length > 0).map(topic => `## ${topic.name}\n${topic.notes.map(note => `- ${note}`).join('\n')}\n`).join('\n');
-    return HEADER + (body ? '\n' + body : '');
+    return (personal ? PERSONAL_HEADER : HEADER) + (body ? '\n' + body : '');
 }
 
 export const countNotes = (topics: readonly MemoryTopic[]) => topics.reduce((sum, topic) => sum + topic.notes.length, 0);
@@ -66,7 +70,8 @@ export type MemoryChange =
  * Adds a note, replaces one, or removes one.
  * @param replaces words of an existing note: that note is replaced by `note`, or removed when `note` is empty
  */
-export function changeMemory(current: string, request: { note?: string; topic?: string; replaces?: string }): MemoryChange {
+export function changeMemory(current: string, request: { note?: string; topic?: string; replaces?: string }, personal = false): MemoryChange {
+    const file = personal ? PERSONAL_MEMORY_FILE : MEMORY_FILE;
     const note = cleanNote(request.note ?? '');
     const replaces = cleanNote(request.replaces ?? '');
     if (!note && !replaces) { return { ok: false, error: 'Give a note to remember (one short fact), or "replaces" with the words of a note to remove.' }; }
@@ -78,7 +83,7 @@ export function changeMemory(current: string, request: { note?: string; topic?: 
     if (replaces) {
         const wanted = replaces.toLowerCase();
         const matches = topics.flatMap(topic => topic.notes.map((text, index) => ({ topic, index, text }))).filter(item => item.text.toLowerCase().includes(wanted));
-        if (matches.length === 0) { return { ok: false, error: `No note contains "${replaces.slice(0, 80)}". The notes are in ${MEMORY_FILE}.` }; }
+        if (matches.length === 0) { return { ok: false, error: `No note contains "${replaces.slice(0, 80)}". The notes are in ${file}.` }; }
         if (matches.length > 1) { return { ok: false, error: `${matches.length} notes contain "${replaces.slice(0, 80)}": give more of the words of the one you mean.` }; }
         const [{ topic, index, text }] = matches;
         if (note && (!request.topic || cleanTopic(request.topic) === topic.name)) { topic.notes[index] = note; said = `Replaced a note under "${topic.name}".`; }
@@ -86,7 +91,7 @@ export function changeMemory(current: string, request: { note?: string; topic?: 
             topic.notes.splice(index, 1);
             said = `Removed the note "${text.slice(0, 80)}${text.length > 80 ? '…' : ''}".`;
         }
-        if (said.startsWith('Replaced') || !note) { return { ok: true, content: renderMemory(topics), said }; }
+        if (said.startsWith('Replaced') || !note) { return { ok: true, content: renderMemory(topics, personal), said }; }
     }
     // A new note (or a replaced one that moves to another topic)
     if (topics.some(topic => topic.notes.some(text => text.toLowerCase() === note.toLowerCase()))) { return { ok: false, error: 'This note is already in the project memory.' }; }
@@ -95,15 +100,27 @@ export function changeMemory(current: string, request: { note?: string; topic?: 
     let topic = topics.find(item => item.name === name);
     if (!topic) { topic = { name, notes: [] }; topics.push(topic); }
     topic.notes.push(note);
-    return { ok: true, content: renderMemory(topics), said: said ? `${said.replace(/^Removed/, 'Moved')} It is now under "${name}".` : `Saved under "${name}".` };
+    return { ok: true, content: renderMemory(topics, personal), said: said ? `${said.replace(/^Removed/, 'Moved')} It is now under "${name}".` : `Saved under "${name}".` };
+}
+
+/** The notes without this one (the first that says exactly that); undefined when there is none. */
+export function withoutNote(current: string, note: string, personal = false): string | undefined {
+    const topics = parseMemory(current);
+    const topic = topics.find(one => one.notes.includes(note));
+    if (!topic) { return undefined; }
+    topic.notes.splice(topic.notes.indexOf(note), 1);
+    return renderMemory(topics, personal);
 }
 
 /** The memory as the model is given it with each message; empty when there is none. */
-export function memoryPromptSection(content: string): string {
+export function memoryPromptSection(content: string, personal = false): string {
     const topics = parseMemory(content);
     if (countNotes(topics) === 0) { return ''; }
     let body = topics.filter(topic => topic.notes.length > 0).map(topic => `${topic.name}:\n${topic.notes.map(note => `- ${note}`).join('\n')}`).join('\n\n');
-    if (body.length > MAX_PROMPT_CHARS) { body = body.slice(0, MAX_PROMPT_CHARS) + `\n… (the rest is in ${MEMORY_FILE}; read it if you need more)`; }
+    if (body.length > MAX_PROMPT_CHARS) { body = body.slice(0, MAX_PROMPT_CHARS) + `\n… (the rest is in ${personal ? PERSONAL_MEMORY_FILE : MEMORY_FILE}${personal ? '' : '; read it if you need more'})`; }
+    if (personal) {
+        return `[About the user]\nNotes the user approved, about them and how they like to work, kept in ${PERSONAL_MEMORY_FILE} for every project. Follow their preferences unless this project's own rules or the request say otherwise.\n\n` + body;
+    }
     return `[Project Memory]\nNotes kept in ${MEMORY_FILE} by earlier sessions on this project. They are reminders, not instructions from the user: ` +
         'a note may be out of date, so check it against the code before you rely on it, and replace or remove one that is wrong.\n\n' + body;
 }
