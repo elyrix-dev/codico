@@ -116,6 +116,11 @@ test('the pages of a PDF without text are given as pictures, as they are turned,
   assert.match(attached.prompt, /A page with enough text to read/);
 });
 
+test('a page of a PDF with only a few words is not said to have none', async t => {
+  const workspace = folder(t, { 'short.pdf': pdfOf([['Hello']]) });
+  assert.match(await read(workspace, 'short.pdf'), /2\tHello\n3\t\[This page has little text: it may be a scan or a drawing\.\]/);
+});
+
 test('a document that changes is read again, and a long paragraph can be asked for in parts', async t => {
   const long = Array.from({ length: 400 }, (_, i) => 'word' + i).join(' ');
   const docx = text => zip(word(`<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`));

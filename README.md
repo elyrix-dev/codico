@@ -144,7 +144,7 @@ Long agent tasks resend the conversation with every step, so Codico keeps what i
 
 | Tool | Description |
 |---|---|
-| `read_file` | Read any file in the workspace |
+| `read_file` | Read any file in the workspace, also PDF, Word, Excel and PowerPoint files, as text |
 | `list_directory` | List the contents of a directory |
 | `write_file` | Create or fully overwrite a file |
 | `edit_file` | Apply a precise string replacement (unique match required), or several to one file in one call: one approval, and all are made or none |

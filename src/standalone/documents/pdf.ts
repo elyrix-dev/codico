@@ -78,7 +78,7 @@ export async function pdfText(data: Buffer, signal?: AbortSignal): Promise<Docum
             } catch (error) { signal?.throwIfAborted(); notes.push(`[This page cannot be read: ${(error as Error).message.slice(0, 200)}]`); }
             lines.push(...found, ...notes.map(note => note.replace(/\s*[\r\n]+\s*/g, ' ')));
             if (found.join('').replace(/\s/g, '').length < SCANNED && !notes.length) {
-                lines.push('[This page has no text: it is a scan, a drawing or empty.]');
+                lines.push(found.length ? '[This page has little text: it may be a scan or a drawing.]' : '[This page has no text: it is a scan, a drawing or empty.]');
                 scans.set(lines.length, number);
             }
             size += found.reduce((sum, line) => sum + line.length, 0);
