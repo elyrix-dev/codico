@@ -470,6 +470,10 @@ export interface StandaloneConfig {
     /** Names the chat keeps for its own commands (/diff, /undo…): a command file cannot have them. */
     reservedCommands?: readonly string[];
     mcp?: StdioMcp;
+    /** What the model is here, when it is not a coding agent on a project (assistant.ts). */
+    role?: string;
+    /** Servers that could be connected, as the model is told (mcpOffer.ts); asked for at each request. */
+    mcpOffer?: () => string;
     plugins?: PluginHost;
     browser?: CliBrowser;
     /** Apps started with the app tool, shared by the agents of a session (default: the agent's own). */
@@ -783,7 +787,7 @@ export class StandaloneAgent {
             }
         }
         const project = context?.preamble ?? '';
-        const mcp = this.config.mcp?.prompt ?? '';
+        const mcp = [this.config.mcp?.prompt, this.config.mcpOffer?.()].filter(Boolean).join('\n\n');
         const available = this.available();
         const enabled = [...available].join(', ');
         // Text-fallback examples must obey the same capability list as native tools.
@@ -801,7 +805,7 @@ export class StandaloneAgent {
         const background = available.has('background_command') ? BACKGROUND_PROMPT : '';
         const held = this.config.holdEdits && this.config.permissions !== 'read' ? EDITS_HELD_PROMPT : '';
         const folder = folderSection(this.workspace.cwd, !!this.config.chatCommand, this.config.movedFrom);
-        return [instructions, environmentSection(this.workspace.cwd), folder, 'Enabled tools for this session: ' + enabled, mode, held, this.config.team?.prompt ?? '', background, servers, desktop, browser, questions, project, mcp, this.config.plugins?.prompt ?? '', extra, this.schema?.instructions]
+        return [instructions, this.config.role, environmentSection(this.workspace.cwd), folder, 'Enabled tools for this session: ' + enabled, mode, held, this.config.team?.prompt ?? '', background, servers, desktop, browser, questions, project, mcp, this.config.plugins?.prompt ?? '', extra, this.schema?.instructions]
             .filter(Boolean).join('\n\n');
     }
 
@@ -1744,7 +1748,7 @@ export class StandaloneAgent {
             } else if (tool.type === 'delegate' && this.config.allowDelegation !== false) {
                 const watch = this.config.onHelper?.(tool.task);
                 const helper = new StandaloneAgent({ ...this.config, ...(watch ? { model: watch.model } : {}), permissions: 'read', approve: async () => false, review: undefined, hostTools: undefined, chatCommand: undefined, background: undefined, pause: undefined, commandFiles: false,
-                    outputSchema: undefined, schemaRetries: undefined, allowDelegation: false, team: undefined, onHelper: undefined, plugins: undefined, hooks: undefined, lifecycle: undefined, mcp: undefined, browser: undefined, web: undefined, onEvent: watch?.event, canAsk: false,
+                    outputSchema: undefined, schemaRetries: undefined, allowDelegation: false, team: undefined, onHelper: undefined, plugins: undefined, hooks: undefined, lifecycle: undefined, mcp: undefined, mcpOffer: undefined, browser: undefined, web: undefined, onEvent: watch?.event, canAsk: false,
                     maxSteps: Math.min(8, this.config.maxSteps ?? 8) });
                 const child = { subject: 'delegate', callId, model: watch?.model ?? this.config.model };
                 await this.fire({ event: 'subagentStart', ...child }, signal);
@@ -1785,9 +1789,14 @@ export class StandaloneAgent {
     }
 }
 
+/** Today where the person is: late in the evening it is another day in UTC. */
+function localDate(now = new Date()): string {
+    return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(part => String(part).padStart(2, '0')).join('-');
+}
+
 /** Where commands run, so the model writes commands for this system (not `ls`/`pwd` on Windows cmd). */
 export function environmentSection(cwd: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string {
-    const lines = [`Environment: ${platform === 'win32' ? 'Windows' : platform === 'darwin' ? 'macOS' : platform === 'linux' ? 'Linux' : platform}; workspace ${cwd}; today ${new Date().toISOString().slice(0, 10)}.`];
+    const lines = [`Environment: ${platform === 'win32' ? 'Windows' : platform === 'darwin' ? 'macOS' : platform === 'linux' ? 'Linux' : platform}; workspace ${cwd}; today ${localDate()}.`];
     if (platform === 'win32') {
         lines.push('run_terminal uses cmd.exe. Write cmd commands: dir (not ls), cd alone prints the folder (not pwd), type (not cat), del, copy, move, mkdir, findstr (not grep); join commands with &&. ' +
             'For PowerShell, run: powershell -NoProfile -Command "...". Do not use bash syntax (2>/dev/null, $(…), export, ~). ' +

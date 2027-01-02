@@ -31,7 +31,7 @@ const TOOLS = [
 ];
 
 /** A mail server like Google's. `scope`: what the consent page grants. */
-async function mailServer(t, { scope } = {}) {
+async function mailServer(t, { scope, id = 'mail' } = {}) {
   const seen = { calls: [], sent: [], methods: [], authorize: undefined, token: undefined };
   let base;
   const server = http.createServer((req, res) => {
@@ -77,7 +77,7 @@ async function mailServer(t, { scope } = {}) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.close(); server.closeAllConnections?.(); });
   base = `http://127.0.0.1:${server.address().port}`;
-  const known = { ...m.KNOWN_REMOTES.find(one => one.id === 'gmail'), id: 'mail', name: 'Mail', url: `${base}/mcp/v1` };
+  const known = { ...m.KNOWN_REMOTES.find(one => one.id === 'gmail'), id, name: id === 'mail' ? 'Mail' : id, url: `${base}/mcp/v1` };
   known.signIn = { ...known.signIn, scopes: ['mail.modify'] };
   m.KNOWN_REMOTES.push(known);
   t.after(() => { m.KNOWN_REMOTES.splice(m.KNOWN_REMOTES.indexOf(known), 1); });
@@ -94,6 +94,35 @@ function command(cwd, answers = {}) {
   const ui = { line: async label => { asked.push(label); return answers.id ?? CLIENT; }, hidden: async label => { asked.push(label); return 'the-secret'; }, open: url => { fetch(url).catch(() => undefined); } };
   return { run: args => m.mcpCommand(args, ctx, ui), text: () => text, asked };
 }
+
+test('Google\'s servers share the client ID: given for one, it is not asked again for the others, each with its own access', async t => {
+  isolatedHome(t);
+  const google = ['gmail', 'google-calendar', 'google-drive', 'google-contacts'].map(id => m.KNOWN_REMOTES.find(one => one.id === id));
+  assert.equal(new Set(google.map(one => one.signIn.client)).size, 1);
+  assert.equal(new Set(google.map(one => one.url)).size, 4);
+  for (const one of google) { assert.ok(one.signIn.scopes.every(scope => scope.startsWith('https://www.googleapis.com/auth/')), one.id); }
+  assert.ok(google.slice(1).flatMap(one => one.signIn.scopes).every(scope => !/\/(?:calendar|drive|contacts)$/.test(scope)), 'never the access to everything');
+  assert.match(google[1].note, /time zone of this computer: \S+\)/);
+
+  const mail = await mailServer(t), other = await mailServer(t, { id: 'agenda' });
+  const cwd = tempDir(t, 'codico-google-');
+  const first = command(cwd);
+  await first.run(['add', 'mail']);
+  await first.run(['login', 'mail']);
+  const second = command(cwd);
+  await second.run(['add', 'agenda']);
+  await second.run(['login', 'agenda']);
+  assert.deepEqual(second.asked, []);
+  assert.match(second.text(), /With the client ID you gave for Mail\./);
+  assert.equal(other.seen.authorize.client_id, CLIENT);
+  assert.equal(other.seen.token.client_secret, 'the-secret');
+  assert.notEqual(mail.url, other.url);
+  // One of its own goes first, and is not passed on to the one that has its own
+  await command(cwd, { id: '9-z.apps.googleusercontent.com' }).run(['login', 'agenda', '--new-client']);
+  assert.equal(m.storedClient(other.url).clientId, '9-z.apps.googleusercontent.com');
+  assert.equal(m.storedClient(mail.url).clientId, CLIENT);
+  assert.equal(m.storedClient('https://example.com/mcp'), undefined, 'nor to a server that is not Google\'s');
+});
 
 test('a mail server: added by name, signed in with the person\'s own client, and only the access it needs', async t => {
   const home = isolatedHome(t);
@@ -188,7 +217,7 @@ test('a question of the server in the middle of a call goes to the person, and t
 
   // Signed out meanwhile: said, and shown in /mcp.
   await command(cwd).run(['logout', 'mail']);
-  assert.match(await mcp.call('mail', 'search_threads', {}, signal), /needs the person to sign in \(again\): they type \/mcp/);
+  assert.match(await mcp.call('mail', 'search_threads', {}, signal), /needs the person to sign in \(again\): call chat_command with \/mcp mail if you have it, else they type \/mcp/);
   assert.equal(mcp.statuses[0].state, 'sign-in');
 });
 

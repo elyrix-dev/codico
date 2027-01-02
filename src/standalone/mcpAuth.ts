@@ -13,7 +13,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { AddressInfo } from 'node:net';
 import { codicoHome } from './projectContext';
-import { knownRemote } from './mcpKnown';
+import { KNOWN_REMOTES, knownRemote, type KnownRemote } from './mcpKnown';
 
 /** Raised when a server answers 401: it needs a sign-in (or a new one). */
 export class McpAuthRequired extends Error {
@@ -41,6 +41,7 @@ export interface StoredToken {
     tokenEndpoint: string;
     clientId: string;
     clientSecret?: string;
+    /** '' for a service that does not take it. */
     resource: string;
 }
 
@@ -74,10 +75,19 @@ function writePrivate(file: string, all: Record<string, unknown>): void {
 const readTokens = (): Record<string, StoredToken> => readPrivate<StoredToken>(tokenFile());
 const writeTokens = (all: Record<string, StoredToken>): void => writePrivate(tokenFile(), all);
 
-/** The person's own client for a server, from an earlier sign-in. Signing out keeps it. */
+/** The person's own client for a server, from an earlier sign-in, there or at another server that takes the same one. Signing out keeps it. */
 export function storedClient(url: string): OwnClient | undefined {
-    const client = readPrivate<OwnClient>(clientFile())[canonicalResource(url)];
+    const all = readPrivate<OwnClient>(clientFile());
+    const shared = clientFrom(url, all);
+    const client = all[canonicalResource(shared?.url ?? url)];
     return typeof client?.clientId === 'string' ? client : undefined;
+}
+
+/** The other server the client ID was given for, when this one has none of its own (all of Google's take the same). */
+export function clientFrom(url: string, all = readPrivate<OwnClient>(clientFile())): KnownRemote | undefined {
+    const wanted = knownRemote(url)?.signIn?.client;
+    if (!wanted || all[canonicalResource(url)]?.clientId) { return undefined; }
+    return KNOWN_REMOTES.find(one => one.signIn?.client === wanted && typeof all[canonicalResource(one.url)]?.clientId === 'string');
 }
 
 export function storedToken(url: string): StoredToken | undefined {
@@ -125,7 +135,7 @@ export async function refreshAccess(url: string, fetchImpl: Fetch = fetch): Prom
     if (!token?.refreshToken) { return undefined; }
     try {
         const fresh = await tokenRequest(token.tokenEndpoint, {
-            grant_type: 'refresh_token', refresh_token: token.refreshToken, client_id: token.clientId, resource: token.resource,
+            grant_type: 'refresh_token', refresh_token: token.refreshToken, client_id: token.clientId, ...(token.resource ? { resource: token.resource } : {}),
             ...(token.clientSecret ? { client_secret: token.clientSecret } : {}),
         }, fetchImpl);
         saveToken(url, { ...token, accessToken: fresh.access_token, refreshToken: fresh.refresh_token ?? token.refreshToken,
@@ -170,6 +180,8 @@ export interface Endpoints { authorization: string; token: string; registration?
 
 /** Where to sign in for this server: from its 401 challenge, its metadata, or the defaults of the first MCP auth spec. */
 export async function discover(serverUrl: string, challenge: string, fetchImpl: Fetch = fetch): Promise<Endpoints> {
+    const told = knownRemote(serverUrl)?.signIn;
+    if (told?.endpoints) { return { ...told.endpoints, resource: told.plain ? '' : canonicalResource(serverUrl) }; }
     const resource = canonicalResource(serverUrl);
     const { resourceMetadata, scope } = parseChallenge(challenge);
     const origin = new URL(serverUrl).origin;
@@ -235,7 +247,7 @@ export async function signIn(serverUrl: string, challenge: string, options: Sign
     const endpoints = await discover(serverUrl, challenge, fetchImpl);
     const known = knownRemote(serverUrl)?.signIn;
     const scope = known?.scopes.join(' ') ?? endpoints.scope;
-    const own = options.client ?? storedClient(serverUrl);
+    const own = options.client ?? storedClient(serverUrl) ?? (known?.clientId ? { clientId: known.clientId } : undefined);
     if (!own && !endpoints.registration) { throw new McpClientNeeded(); }
     const verifier = base64url(randomBytes(48));
     const state = base64url(randomBytes(24));
@@ -252,14 +264,14 @@ export async function signIn(serverUrl: string, challenge: string, options: Sign
         finish(code ? { code } : { error: url.searchParams.get('error_description') ?? error ?? 'no authorization code' });
     });
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-    const redirectUri = `http://127.0.0.1:${(server.address() as AddressInfo).port}/callback`;
+    const redirectUri = `http://${known?.plain ? 'localhost' : '127.0.0.1'}:${(server.address() as AddressInfo).port}/callback`;
     try {
         const { clientId, clientSecret } = own ?? await register(endpoints.registration!, redirectUri, fetchImpl);
         const authorize = new URL(endpoints.authorization);
         authorize.search = new URLSearchParams({
             response_type: 'code', client_id: clientId, redirect_uri: redirectUri, state,
             code_challenge: base64url(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256',
-            resource: endpoints.resource, ...(scope ? { scope } : {}), ...known?.authorize,
+            ...(endpoints.resource ? { resource: endpoints.resource } : {}), ...(scope ? { scope } : {}), ...known?.authorize,
         }).toString();
         options.onUrl?.(authorize.href);
         options.open(authorize.href);
@@ -274,11 +286,12 @@ export async function signIn(serverUrl: string, challenge: string, options: Sign
         if (!answer.code) { throw new Error('The sign-in did not finish: ' + (answer.error ?? 'no code').slice(0, 300)); }
         const token = await tokenRequest(endpoints.token, {
             grant_type: 'authorization_code', code: answer.code, redirect_uri: redirectUri, client_id: clientId,
-            code_verifier: verifier, resource: endpoints.resource, ...(clientSecret ? { client_secret: clientSecret } : {}),
+            code_verifier: verifier, ...(endpoints.resource ? { resource: endpoints.resource } : {}), ...(clientSecret ? { client_secret: clientSecret } : {}),
         }, fetchImpl);
         // A consent page where each access is ticked: signed in without it, every call would be refused.
         const granted = token.scope?.split(/\s+/);
-        if (known && granted && !known.scopes.every(one => granted.includes(one))) {
+        // (Microsoft gives all that was asked or nothing, and names it in other ways)
+        if (known && !known.plain && granted && !known.scopes.every(one => granted.includes(one))) {
             throw new Error('You signed in, but without giving the access Codico asked for. Sign in again, and tick it on the page.');
         }
         if (options.client) { writePrivate(clientFile(), { ...readPrivate<OwnClient>(clientFile()), [canonicalResource(serverUrl)]: options.client }); }

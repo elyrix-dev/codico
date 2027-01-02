@@ -131,7 +131,7 @@ test('the MCP catalog: listed, a server of it added by its name alone, and marke
   const rows = context(dir, { json: true });
   await m.mcpCommand(['catalog'], rows.ctx);
   assert.deepEqual(JSON.parse(rows.out.text()).filter(row => row.added).map(row => row.id), ['context7']);
-  await assert.rejects(m.mcpCommand(['add', 'nothing-like-it'], context(dir).ctx), /or the name of one of the catalog \(playwright, chrome-devtools, context7, memory, sequential-thinking, gmail\)/);
+  await assert.rejects(m.mcpCommand(['add', 'nothing-like-it'], context(dir).ctx), /or the name of one of the catalog \(playwright, chrome-devtools, context7, memory, sequential-thinking, gmail, google-calendar, google-drive, google-contacts, outlook\)/);
   assert.match(listed.out.text(), /^gmail {2}Gmail, by Google\n.+\n {2}https:\/\/gmailmcp\.googleapis\.com\/mcp\/v1 · 30 tools/m);
   const mail = context(dir);
   await m.mcpCommand(['add', 'gmail'], mail.ctx);

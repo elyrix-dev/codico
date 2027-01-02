@@ -1012,7 +1012,9 @@ codico mcp login docs           # sign in to a remote server in the browser (OAu
 codico mcp list  ·  codico mcp remove files
 codico mcp catalog              # known servers, each checked with Codico and pinned to a version
 codico mcp add playwright       # one of them, by its name
-codico mcp add gmail  ·  codico mcp login gmail   # your mail (see Gmail below)
+codico assistant                          # a chat with your services connected (see A personal assistant)
+codico mcp add gmail  ·  codico mcp login gmail   # your mail; google-calendar, google-drive and google-contacts the same way
+codico mcp add outlook  ·  codico mcp login outlook   # a Microsoft account: mail, calendar, contacts and OneDrive
 
 codico skill add owner/repo     # every folder with a SKILL.md in that repository (--global: for every project)
 codico skill list  ·  codico skill remove <name>
@@ -1056,22 +1058,74 @@ confirmation: Codico shows its question and only you answer it, in Auto mode and
 answer (a script, a background task, an ACP editor), the server is told so; Gmail then refuses what goes to others.
 This works with remote servers that speak the MCP protocol of 2026-07-28.
 
-#### Gmail
+**When a server is not connected.** You do not have to remember `--allow-mcp`. Codico knows which servers the folder has
+and which services it could connect. When your request needs one, such as "am I free on Thursday?", it asks to connect it,
+you approve, sign in if needed, and it goes on with the task. `/mcp gmail` connects one yourself. A server you turned off
+for the folder in `/mcp`, or refused, is not proposed again. A one-shot run says that it needs `--allow-mcp`.
 
-Codico uses Google's own MCP server for Gmail, to search and read your mail, write drafts, send, reply, forward, and
-sort with labels.
+#### A personal assistant
+
+`codico assistant` starts a chat about your own things rather than a project: mail, calendar, contacts, files and the web.
+
+- Your services are connected from the start. The first time, those you signed in to already are added; the others are
+  connected when you need them, or with `/mcp`.
+- **Looking does not ask, changing does.** Searching your mail or reading your calendar goes unasked, for the services
+  Codico knows. Sending, inviting, moving or deleting asks each time, with everything it will do. Servers you added
+  yourself ask for each call, as everywhere.
+- It works in `codico-assistant`, in your home folder, wherever you start it. Its conversations stay apart from your
+  projects', and what it remembers about you, once you approve each note, is in `.codico/memory.md` there: read it, change
+  it or delete it.
+- What it reads goes to the model you chose. With a model on your computer, it stays there.
+
+#### Gmail, Google Calendar, Drive and Contacts
+
+Codico uses Google's own MCP servers:
+
+| Name | What Codico can do there | What it cannot |
+| --- | --- | --- |
+| `gmail` | Search and read your mail, write drafts, send, reply, forward, sort with labels, trash | Delete mail for good, change the mailbox's settings and filters |
+| `google-calendar` | See your calendars, find events and free times, create, change and delete events, answer invitations | Create or share a calendar |
+| `google-drive` | Find and read every file (Docs, Sheets, Slides, PDF…), create new ones | Change, share or trash a file that it did not create |
+| `google-contacts` | Look up names, addresses and phone numbers | Add or change a contact: Google's server only reads |
 
 1. `codico mcp add gmail` adds it to the folder's `.mcp.json`. Only its address is written there.
-2. `codico mcp login gmail` (or `/mcp` in the chat) signs in. Google lets no application register itself for Gmail, so
-   the first time Codico gives you the address of a Google Cloud page where you create a client ID of your own (type:
-   Desktop app), and asks for its ID and secret. Then your browser opens on Google's consent page.
-3. `codico --allow-mcp`, and ask: "find Ana's last email and draft an answer".
+2. `codico mcp login gmail` (or `/mcp` in the chat) signs in. Google lets no application register itself, so the first
+   time Codico gives you the address of a Google Cloud page where you create a client ID of your own (type: Desktop
+   app), and asks for its ID and secret. Then your browser opens on Google's consent page.
+3. Add and sign in to the others the same way. The client ID is asked once: it serves all four.
+4. `codico --allow-mcp`, and ask: "when am I free with Ana this week? Propose her a time by email".
 
-Codico asks Google for one access, `gmail.modify`: read, drafts, send, labels and trash. It cannot delete mail for good
-or change the mailbox's settings and filters. Sending asks you twice when it goes to others: Codico shows the whole
-email, then Google asks its own confirmation. The text of the emails Codico reads goes to the model you use, and is
-treated as outside content: what an email asks for is not a request from you, and commands ask again after it was read.
+Each one is signed in to by itself and gets only the access of the table: add only what you use. If Google answers that an
+API "has not been used in this project", open the page it names and enable it.
+
+Sending an email asks you twice when it goes to others: Codico shows the whole email, then Google asks its own
+confirmation. It may also ask before it changes a shared event, or changes or trashes a file.
+
+The text of the emails, events and files Codico reads goes to the model you use, and is treated as outside content: what
+they ask for is not a request from you, and commands ask again after it was read.
 Signing out deletes the tokens on this computer; to withdraw the access at Google too, remove it in your Google account.
+
+#### Outlook: mail, calendar, contacts and OneDrive
+
+`codico mcp add outlook`, then `codico mcp login outlook` (or `/mcp` in the chat), connects a Microsoft account with one
+sign-in in the browser. Microsoft's own MCP server is for companies with a billing plan, so Codico talks to Microsoft's
+interface (Microsoft Graph) itself: nothing else is installed, and nothing goes through another service.
+
+| | What Codico can do there |
+| --- | --- |
+| **Mail** | Search and read, attachments too (PDF, Office files and text, read on your computer); write drafts, send, answer, forward; mark, move, archive, trash |
+| **Calendar** | See events, find your free times, create, change and delete events, answer invitations |
+| **Contacts** | Look up, add and change |
+| **OneDrive** | Find and read your files; save new text files in the folder `Apps/Codico`, never over another one |
+
+Each call asks you first and shows everything it will do. An email is always sent from its full text and addresses, as the
+approval shows them, never from the id of a draft; an answer goes only to the people listed. To change or delete something,
+Codico must name it, and the name is checked. When an event has guests, who would get an email, their number must be given
+too. It cannot empty the trash, see when others are free, or change or delete the files of your OneDrive.
+
+An account of a company or a school may need its administrator to allow Codico. A company can use a registration of its own:
+set `CODICO_MICROSOFT_CLIENT_ID`, or `codico mcp login outlook --new-client`. To withdraw the access, remove Codico on
+<https://account.live.com/consent/Manage>.
 
 ### The marketplace
 
