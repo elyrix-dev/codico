@@ -61,6 +61,7 @@ import { historyCommand } from './commands/history';
 import { clientProblem, configPath as mcpConfigPath, mcpCommand, MCP_CATALOG } from './commands/mcpCommand';
 import { authCommand, applyCredentials, PROVIDER_KEYS, SERVICE_KEYS } from './commands/auth';
 import { localCommand } from './commands/local';
+import { profileCommand } from './profiles';
 import { knowledgeCommand } from './commands/knowledge';
 import { skillCommand } from './commands/skills';
 import { DAEMON_HELP, daemonCommand } from './commands/daemon';
@@ -152,7 +153,8 @@ export const HELP = [
 '                                    Write the GitHub Actions workflow that runs codico automate on GitHub\'s events',
 '  codico local [list|recommend|bench|pull|rm|use]   Models on this computer (Ollama)',
 '  codico setup                      Choose how Codico runs: an API key, a local model, a login',
-'  codico learn on|off|list|show|approve|reject|rollback|forget   Review verified project procedures',
+'  codico profile list|create|show|run   Named identities with separate settings, notes and sessions',
+'  codico learn on|off|list|show|approve|reject|rollback|forget|lessons|clear-lessons   Review verified project procedures',
 '  codico memory list|search|add|replace|forget    Manage personal notes for every project',
 '  codico skill [list|add|remove]    Install skills from a git repository (owner/repo)',
 '  codico permissions --help         Manage risk rules and network domains for this workspace',
@@ -908,6 +910,24 @@ export function movedArgs(argv:readonly string[]):string[]{
 }
 
 export async function main(argv:string[]):Promise<number> {
+    if(argv[0]==='profile'){
+        try{
+            const selected=profileCommand(argv.slice(1));
+            if('output' in selected){stdout.write(selected.output+'\n');return 0;}
+            const previous=process.env.CODICO_CONFIG, priorHome=process.env.CODICO_PROFILE_HOME;
+            process.env.CODICO_CONFIG=selected.config;
+            process.env.CODICO_PROFILE_HOME=path.dirname(selected.config);
+            try{return await runCli(selected.args);}
+            finally{
+                if(previous===undefined){delete process.env.CODICO_CONFIG;}else{process.env.CODICO_CONFIG=previous;}
+                if(priorHome===undefined){delete process.env.CODICO_PROFILE_HOME;}else{process.env.CODICO_PROFILE_HOME=priorHome;}
+            }
+        }catch(error){stderr.write('codico: '+sanitize((error as Error).message)+'\n');return 64;}
+    }
+    return runCli(argv);
+}
+
+async function runCli(argv:string[]):Promise<number> {
     // A chat that the model moved here (chat_command /cd) goes on with its task. Not passed on to what it starts.
     const goOnHere=process.env.CODICO_GO_ON==='1';
     delete process.env.CODICO_GO_ON;
@@ -1719,7 +1739,7 @@ export async function main(argv:string[]):Promise<number> {
         if(e.type==='compacted'&&e.ok){for(const mark of marks){mark.history=undefined;}conversation.forgetPlaces();}
         if(e.type==='toolResult'&&e.items){todoItems=lastTasks=e.items;footer.render();}
         // What a window shows is as foreign as a web page: an email in it can carry instructions
-        if(e.type==='toolResult'&&(e.tool==='fetch_url'||e.tool==='web_search'||e.tool==='mcp_call'||e.tool==='plugin_call'||e.tool==='desktop'||/^browser_/.test(e.tool??''))){readOutside=true;}
+        if(e.type==='toolResult'&&(e.tool==='recall'||e.tool==='fetch_url'||e.tool==='web_search'||e.tool==='mcp_call'||e.tool==='plugin_call'||e.tool==='desktop'||/^browser_/.test(e.tool??''))){readOutside=true;}
         if(e.type==='toolResult'&&(e.tool==='write_file'||e.tool==='edit_file'||e.tool==='run_terminal'||e.tool==='background_command'||e.tool==='team'||(e.tool==='lsp'&&/^Rename /.test(e.text??'')))){turnChanges++;}
         if(e.type==='toolStart'&&e.tool==='run_terminal'&&notifyEnabled()){
             const command=e.text??'';
@@ -2121,7 +2141,8 @@ export async function main(argv:string[]):Promise<number> {
             return commandFilesRead.files;
         };
         /** Earlier conversations, for the model: none when this one is not to be kept either. */
-        const recall=opts.noSession?undefined:new Recall({cwd:opts.cwd,current:()=>session?.id,ask:text=>approve('command',text,true),personal:assistantFolder()});
+        const recall=opts.noSession?undefined:new Recall({cwd:opts.cwd,current:()=>session?.id,ask:text=>approve('command',text,true),personal:assistantFolder(),
+            model:()=>config.recallModel,url:()=>opts.ollamaUrl,automatic:()=>!!config.autoRecall,onAutomatic:()=>{readOutside=true;}});
         const makeAgent=(history:ChatMessage[]):StandaloneAgent=>{
             freeReading();
             const instance=new StandaloneAgent({
@@ -4012,7 +4033,7 @@ export async function main(argv:string[]):Promise<number> {
             explorerModel:config.explorerModel??'the main model',developerModel:config.developerModel??'the main model',testerModel:config.testerModel??'the main model',
             reviewerModel:config.reviewerModel??'the main model',writerModel:config.writerModel??'the main model',summaryModel:config.summaryModel??'the main model',accent:config.accent??'the theme\'s',
             marketplaceRegistry:config.marketplaceRegistry??'Codico\'s',
-            embeddingModel:config.embeddingModel??'one Ollama has',
+            embeddingModel:config.embeddingModel??'one Ollama has',recallModel:config.recallModel??'off',autoRecall:!!config.autoRecall,
             acco:!!config.acco,accoUrl:config.accoUrl??ACCO_URL,accoTimeoutMs:config.accoTimeoutMs??ACCO_TIMEOUT_MS,
             autoCommit:!!config.autoCommit,followUps:!!config.followUps,showReasoning:!!config.showReasoning,
         }[name]);
@@ -4023,8 +4044,8 @@ export async function main(argv:string[]):Promise<number> {
             if(name==='planModel'){await chooseModel('Which model should write plans?',true,'plan');return;}
             if(name==='theme'){await chooseTheme('');return;}
             if(name==='layout'){await chooseLayout('');return;}
-            if((/Model$/.test(name)&&name!=='embeddingModel')||name==='fallback'){await modelsMenu();return;}
-            const options={effort:['low','medium','high'],links:['vscode','file','off'],team:['ask','auto'],verbose:['true','false'],notify:['true','false'],mouse:['true','false'],sandbox:['unattended','always','off'],sandboxNetwork:['true','false'],acco:['true','false'],autoCommit:['true','false'],followUps:['true','false'],showReasoning:['true','false'],languageServers:['ask','auto','off'],autoReview:['on','off'],browserEngine:[...BROWSER_ENGINES],webSearch:['auto','duckduckgo','brave','searxng']}[name as string];
+            if((/Model$/.test(name)&&name!=='embeddingModel'&&name!=='recallModel')||name==='fallback'){await modelsMenu();return;}
+            const options={autoRecall:['true','false'],effort:['low','medium','high'],links:['vscode','file','off'],team:['ask','auto'],verbose:['true','false'],notify:['true','false'],mouse:['true','false'],sandbox:['unattended','always','off'],sandboxNetwork:['true','false'],acco:['true','false'],autoCommit:['true','false'],followUps:['true','false'],showReasoning:['true','false'],languageServers:['ask','auto','off'],autoReview:['on','off'],browserEngine:[...BROWSER_ENGINES],webSearch:['auto','duckduckgo','brave','searxng']}[name as string];
             const typed=options?await pick({title:name,quiet:true,footer:'enter to choose · esc leaves it',
                     choices:[...options.map(value=>({value,label:value,current:value===settingNow(name)})),{value:'default',label:'the usual one'}]})
                 :(await ask(p.gray(`  ${name} (now ${truncate(settingNow(name),40)}; empty leaves it, "default" is the usual one): `)))?.trim();

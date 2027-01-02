@@ -1,3 +1,4 @@
+import { Reflection } from './reflection';
 import { isDocumentationFile } from '../agentEfficiency';
 import { assessCheck, classifyCheck, type CheckKind, type CheckOutcome } from '../patchPassport';
 import type { ToolCall } from '../toolParser';
@@ -19,6 +20,7 @@ export function changedCode(tool: ToolCall, output: string): boolean {
  * output pasted into a file can mark a check as passed.
  */
 export class TurnChecks {
+    readonly reflection = new Reflection();
     private readonly files = new Set<string>();
     private readonly checks = new Map<string, CheckReport['checks'][number]>();
     private readonly failedCommands = new Set<string>();
@@ -67,6 +69,7 @@ export class TurnChecks {
         const exit = /^Exit code: (-?\d+)((?: \([a-z ]+\))*)\r?$/.exec(output.split('\n', 1)[0]);
         const finished = !!exit && !/\((?:timed out|stopped)\)/.test(exit[2]);
         const verdict = assessCheck(command, kind, finished ? Number(exit[1]) : null, output);
+        if (verdict.outcome !== 'unknown') { this.reflection.observe(command, kind, output, verdict.outcome === 'passed'); }
         if (verdict.outcome === 'failed') { this.needsRerun.set(command, kind); this.failedCommands.add(command); }
         if (verdict.outcome === 'passed') { this.needsRerun.delete(command); }
         this.checks.set(command, { kind, ...verdict });

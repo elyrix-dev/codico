@@ -918,6 +918,36 @@ codico memory forget "from the lockfile"
 The VS Code extension can read the same notes when you turn on `codico.personalMemory` in your user settings.
 It is off by default, requires `codico.memory` and only works in trusted workspaces. Use the CLI to change personal notes.
 
+### Semantic and automatic recall
+
+You can enable either feature separately. Both start off.
+
+```sh
+ollama pull nomic-embed-text
+codico config set recallModel ollama/nomic-embed-text
+codico config set autoRecall true
+```
+
+- **Semantic search** combines word matches with vector similarity. A search for "rendering performance" can find an earlier discussion of low FPS. The CLI sends the query and short excerpts from at most 48 authorized exchanges to the configured Ollama server on this computer. Use a trusted local server and model. Remote addresses and redirects are refused. The code index's `embeddingModel` is separate. If the embedding request fails or exceeds 2.2 seconds, word search still works. Up to 256 vectors stay in memory during the session.
+- **Automatic recall** includes up to two matching question and answer excerpts in the current turn. Those excerpts **go to your chat model**, which may be remote. They are marked as untrusted history and do not become permanent notes. The search covers only this folder, up to 40 recent session files and 8 MiB. It excludes the open session. Explicit recall can still search other folders after approval.
+- `--no-session` disables both kinds of recall. To turn them off independently, use `codico config set autoRecall false` and `codico config unset recallModel`.
+
+### Named profiles
+
+For different responsibilities, start a separate profile. These commands create a reviewer and launch it in the current project.
+
+```sh
+codico profile create reviewer
+codico profile list
+codico profile show reviewer
+codico profile run reviewer chat
+codico profile run reviewer agent "Review the staged changes"
+```
+
+Edit the files in the folder printed by `create` or `show`. Use `IDENTITY.md` for the agent's role, `SOUL.md` for how it works and communicates, and `USER.md` for your preferences. Each file can be up to 8 KiB. Up to 1,600 characters from each are sent to the model. Leave credentials out. Project rules and the current request take precedence.
+
+A profile uses its own Codico home under `~/.codico/profiles/<name>`, including its settings, saved sessions, assistant folder, personal notes and learned procedures. Use `codico profile run reviewer config set autoRecall true` to change the reviewer's settings. Running Codico normally still uses your default home. All profiles share the OS account, environment variables and project files, including project memory. Profiles grant no additional permissions.
+
 ### Learning from verified changes
 
 Run `codico learn on` in a project folder to start learning there. After a successful coding turn in Agent or Auto mode,
@@ -959,6 +989,25 @@ relative file paths, a narrow set of recognized check commands and version metad
 raw output or arbitrary shell commands are copied into the skill. File names and commands in a matched skill go
 to your model. A draft can contain up to eight files and eight checks. Each folder holds up to 64 skills with
 16 versions each. Remove obsolete skills with `forget` to make room.
+
+### Learning from failed checks
+
+With `codico learn on`, a failed check after a code edit can prompt Codico to try a more specific diagnostic step.
+For example, after a missing dependency error it checks the package declaration and working directory.
+If the same check fails again in the same category, Codico gets a reminder to change its approach or report a blocker.
+These are suggestions to the model. They never run a command, change an approval or remove a test.
+
+```sh
+codico learn lessons
+codico learn lessons --json
+codico learn clear-lessons
+```
+
+The folder keeps up to 64 lessons. Each records the primary file, a failure category and counts, without logs or commands.
+Only recognized checks from completed turns with a final pass or failure qualify. Each category counts once per turn.
+A recovery requires the failing checks in that category to pass again after the last edit and the final verification to pass.
+On later requests naming that file, up to two relevant lessons can inform the next attempt. `learn off` pauses this behavior.
+Clearing lessons leaves reviewed skill versions intact.
 
 ### Another folder
 

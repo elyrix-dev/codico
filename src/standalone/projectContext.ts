@@ -1,4 +1,5 @@
 /** Project instructions and custom agent/skill files without a VS Code dependency. */
+import { profilePrompt } from './profiles';
 import * as fs from 'node:fs';
 import { codicoHome, personalMemorySection } from '../personalMemory';
 export { codicoHome } from '../personalMemory';
@@ -129,6 +130,8 @@ export class ProjectContext {
         }
         this.extensions = collectUserExtensions(agents, skills);
         const sections: string[] = [];
+        const identity = profilePrompt();
+        if (identity) { sections.push(identity); }
         const globalAgents = regularFile(home, 'AGENTS.md');
         if (globalAgents?.trim()) {
             const off = disabled.has('~/.codico/AGENTS.md');

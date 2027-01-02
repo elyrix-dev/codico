@@ -6,6 +6,10 @@ All notable changes to Codico will be documented in this file.
 
 ### Added
 
+- **CLI recall.** Enable local Ollama embeddings with `recallModel` or let `autoRecall` include up to two relevant excerpts from earlier conversations in this folder. Both settings default to off.
+- **Failure reflection.** With project learning enabled, Codico recognizes repeated check failures and tracks verified recoveries. Inspect them with `codico learn lessons`.
+- **Named CLI profiles.** `codico profile create reviewer` makes a separate home with editable identity, personality and user preferences. Start it with `codico profile run reviewer chat`.
+
 - **Learned skills in the standalone CLI.** Turn on `codico learn on` per project to draft procedures from verified changes. Review, approve, reject or roll back versions and see the outcomes of later related checks.
 - **Personal memory controls.** Use `codico memory` to search, list, add, replace and forget shared preferences. The optional VS Code setting `codico.personalMemory` reads approved notes in trusted workspaces.
 

@@ -107,7 +107,7 @@ export async function embed(endpoint: EmbeddingEndpoint, texts: string[], signal
     const send = async (url: string): Promise<Reply> => {
         const request = limited(signal, 120_000);
         try {
-            const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ model: endpoint.model, input: texts }), signal: request.signal });
+            const response = await fetch(url, { method: 'POST', ...(endpoint.local ? { redirect: 'error' as const } : {}), headers, body: JSON.stringify({ model: endpoint.model, input: texts }), signal: request.signal });
             // The body is read while the time limit still applies
             return { status: response.status, ok: response.ok, text: await response.text() };
         } catch (error) {

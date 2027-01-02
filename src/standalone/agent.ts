@@ -616,6 +616,7 @@ export class StandaloneAgent {
     lastVerification?: CheckReport;
     private lesson?: ReturnType<typeof learningTurn>;
     private reviewOutstanding = false;
+    private remembered = '';
     /** Parsed answer of the last successful structured turn. A JSON null is a valid result. */
     lastStructuredOutput?: JsonValue;
     private readonly schema?: OutputSchema;
@@ -827,7 +828,7 @@ export class StandaloneAgent {
                 this.emit({ type: 'rule', text: rule.name, argument: rule.matched });
             }
         }
-        const project = [context?.preamble, this.lesson?.hint].filter(Boolean).join('\n\n');
+        const project = [context?.preamble, this.lesson?.hint, this.lesson && this.checks?.reflection.guidance, this.remembered].filter(Boolean).join('\n\n');
         const mcp = [this.config.mcp?.prompt, this.config.mcpOffer?.()].filter(Boolean).join('\n\n');
         const available = this.available();
         const enabled = [...available].join(', ');
@@ -1080,6 +1081,10 @@ export class StandaloneAgent {
                 this.limit = command.limit;
                 if (command.model) { this.config.model = command.model; }
             }
+            if (!command && this.config.recall && this.available().has('recall')) {
+                try { this.remembered = await this.config.recall.proactive(prompt, signal); }
+                catch { signal.throwIfAborted(); this.remembered = ''; }
+            }
             if (this.config.learning && !command && this.config.permissions === 'all' && !this.config.holdEdits) {
                 try { this.lesson = learningTurn(this.workspace.cwd, prompt); }
                 catch { this.emit({ type: 'thinking', text: 'Could not load learned skills. Check codico learn list.' }); }
@@ -1094,7 +1099,7 @@ export class StandaloneAgent {
             signal.throwIfAborted();
             if (this.lesson && this.lastVerification && !this.reviewOutstanding && this.changes) {
                 try {
-                    const notice = this.lesson.finish(this.lastVerification, this.checks?.passedCommands() ?? [], this.checks?.repairedCommands());
+                    const notice = this.lesson.finish(this.lastVerification, this.checks?.passedCommands() ?? [], this.checks?.repairedCommands(), this.checks?.reflection.incidentsSeen);
                     if (notice) { this.emit({ type: 'thinking', text: notice }); }
                 } catch { this.emit({ type: 'thinking', text: 'Could not save this learning result. Check codico learn list.' }); }
             }
@@ -1111,7 +1116,7 @@ export class StandaloneAgent {
             try {
                 await this.fire({ event: 'stop', subject: status, status, changes: this.changes, tokens: this.spent.tokens },
                     signal.aborted ? AbortSignal.timeout(2000) : signal);
-            } finally { this.lesson = undefined; this.turn = undefined; this.config.model = chosen; this.limit = undefined; }
+            } finally { this.checks = undefined; this.remembered = ''; this.lesson = undefined; this.turn = undefined; this.config.model = chosen; this.limit = undefined; }
         }
     }
 
@@ -1533,6 +1538,7 @@ export class StandaloneAgent {
             if (scheduler.stuck) { throw new Error('No tool could run in three consecutive steps. The task may be incomplete.'); }
             // Refresh the instructions after changes, or when new files bring rules that apply to them.
             if ((this.conditionalRules && this.touched.size > touchedBefore) ||
+                (this.lesson && requests.some(tool => typeof tool !== 'string' && tool.type === 'get_diagnostics')) ||
                 requests.some(tool => typeof tool !== 'string' && ['remember', 'write_file', 'edit_file', 'mcp_call', 'plugin_call', 'run_terminal', 'team'].includes(tool.type))) {
                 system = this.systemPrompt();
             }

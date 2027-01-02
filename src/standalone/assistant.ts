@@ -3,6 +3,7 @@
  * files) are connected from the start. It works in a folder of its own, so that it has its own conversations, its own list
  * of services and its own memory, which is about the person.
  */
+import { profileHome } from './profiles';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -10,7 +11,7 @@ import type { StdioServerConfig, StdioMcpTool } from './mcp';
 import { storedToken } from './mcpAuth';
 import { KNOWN_REMOTES, knownRemote } from './mcpKnown';
 
-export const assistantFolder = (home = os.homedir()): string => path.join(home, 'codico-assistant');
+export const assistantFolder = (home = profileHome() ?? os.homedir()): string => path.join(home, 'codico-assistant');
 
 /** Makes the folder; the first time, with the services the person signed in to already, for a project. Gives its path. */
 export function openAssistantFolder(home?: string): string {
