@@ -159,7 +159,9 @@ export class ProjectContext {
                 sections.push(`[${rule.paths ? 'Rule for the files being worked on' : 'Rule'}: ${rule.name}]\n${rule.text}`);
             }
         }
-        const memory = regularFile(this.workspace, '.codico/memory.md');
+        const personal = regularFile(codicoHome(), 'memory.md');
+        if (personal) { sections.push(memoryPromptSection(personal, true)); }
+        const memory = path.resolve(this.workspace, '.codico') === path.resolve(codicoHome()) ? undefined : regularFile(this.workspace, '.codico/memory.md');
         if (memory) { sections.push(memoryPromptSection(memory)); }
         const catalog = skillsPromptSection(this.extensions.skills);
         if (catalog) { sections.push(catalog); }

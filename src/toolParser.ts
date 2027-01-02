@@ -87,6 +87,21 @@ export interface RememberTool {
     topic?: string;
     /** Words of an existing note to replace or remove. */
     replaces?: string;
+    /** The standalone CLI: about the person and how they like to work, kept for every project. */
+    everywhere?: boolean;
+}
+
+/** Earlier conversations (the standalone CLI): look for words in them, or read one. */
+export interface RecallTool {
+    type: 'recall';
+    action: 'search' | 'read';
+    words?: string;
+    /** read: a conversation, or one exchange of it (1a2b3c4d#2). */
+    id?: string;
+    /** search: a date; only what came after it. */
+    since?: string;
+    /** search: in the conversations of every folder. */
+    everywhere?: boolean;
 }
 
 /** The CLI: how a dialog the step opens is answered (prompt, alert, confirm): text for a prompt, true to accept, false to dismiss. */
@@ -261,6 +276,7 @@ export type ToolCall =
     | DesktopTool
     | ChatCommandTool
     | BackgroundTool
+    | RecallTool
     | DebugGetVariablesTool
     | DebugGetCallstackTool
     | DebugListBreakpointsTool
@@ -285,7 +301,7 @@ export function toolFingerprint(tool: ToolCall): string {
     return `${tool.type}:${hash}`;
 }
 
-const TOOL_NAMES = 'write_file|read_file|list_directory|run_terminal|search_files|find_files|edit_file|get_diagnostics|fetch_url|web_search|remember|browser_navigate|browser_click|browser_type|browser_get_text|browser_screenshot|browser_close|mcp_call|plugin_call|lsp_symbol|lsp|desktop|chat_command|background_command|debug_get_variables|debug_get_callstack|debug_list_breakpoints|update_todo|delegate|search_code|team|app|browser_expect|acceptance|debug';
+const TOOL_NAMES = 'write_file|read_file|list_directory|run_terminal|search_files|find_files|edit_file|get_diagnostics|fetch_url|web_search|remember|browser_navigate|browser_click|browser_type|browser_get_text|browser_screenshot|browser_close|mcp_call|plugin_call|lsp_symbol|lsp|desktop|chat_command|background_command|recall|debug_get_variables|debug_get_callstack|debug_list_breakpoints|update_todo|delegate|search_code|team|app|browser_expect|acceptance|debug';
 const TOOL_FENCE_OPEN_RE = new RegExp('(`{3,})(' + TOOL_NAMES + ')[ \\t]*\\r?\\n', 'g');
 const FENCE_LINE_RE = /^ {0,3}(`{3,})(.*)$/;
 
@@ -451,7 +467,7 @@ export function parseToolBody(toolType: string, body: string): ToolCall[] {
         }
         case 'remember': {
             const note = extractField(body, 'note'); const topic = extractField(body, 'topic'); const replaces = extractField(body, 'replaces');
-            if (note || replaces) { tools.push({ type: 'remember', ...(note ? { note } : {}), ...(topic ? { topic } : {}), ...(replaces ? { replaces } : {}) }); }
+            if (note || replaces) { tools.push({ type: 'remember', ...(note ? { note } : {}), ...(topic ? { topic } : {}), ...(replaces ? { replaces } : {}), ...(/^true$/i.test(extractField(body, 'everywhere') ?? '') ? { everywhere: true } : {}) }); }
             break;
         }
         case 'search_code': {
@@ -555,6 +571,10 @@ export function parseToolBody(toolType: string, body: string): ToolCall[] {
             if (tool) { tools.push(tool); }
             break;
         }
+        case 'recall': {
+            tools.push(recallToolFromArgs({ action: extractField(body, 'action'), words: extractField(body, 'words'), id: extractField(body, 'id'), since: extractField(body, 'since'), everywhere: extractField(body, 'everywhere') }));
+            break;
+        }
         case 'background_command': {
             tools.push(backgroundToolFromArgs({ action: extractField(body, 'action'), id: extractField(body, 'id'), seconds: extractField(body, 'seconds'), until: extractField(body, 'until'), command: extractMultilineField(body, 'command') }));
             break;
@@ -628,6 +648,13 @@ export function chatCommandToolFromArgs(args: Record<string, unknown>): ChatComm
     if (!command.startsWith('/') || command.length > 2000) { return null; }
     const goOn = args.go_on ?? args.goOn;
     return { type: 'chat_command', command, ...(args.create === true ? { create: true } : {}), ...(goOn === false ? { goOn: false } : {}) };
+}
+
+/** A look in earlier conversations, from the model's arguments: an id without words is read, anything else is searched. */
+export function recallToolFromArgs(args: Record<string, unknown>): RecallTool {
+    const text = (value: unknown): string | undefined => typeof value === 'string' && value.trim() ? value.trim() : undefined;
+    const words = text(args.words) ?? text(args.query), id = text(args.id), since = text(args.since);
+    return { type: 'recall', action: args.action === 'read' || (id && !words) ? 'read' : 'search', ...(words ? { words } : {}), ...(id ? { id } : {}), ...(since ? { since } : {}), ...(args.everywhere === true || args.everywhere === 'true' ? { everywhere: true } : {}) };
 }
 
 /** The names models give the actions of background_command. */

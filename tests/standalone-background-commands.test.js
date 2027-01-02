@@ -153,9 +153,9 @@ test('a reply that ends while a command runs: the model is reminded once; withou
 test('only where commands may run; the rules of a command file hold; an editor that runs commands itself is not offered it', async t => {
   const cwd = project(t);
   const names = async config => { const { agent, requests } = await agentWith(t, cwd, [() => say('ok')], config); await agent.run('hi'); return requests[0].tools; };
-  const { agent, requests } = await agentWith(t, cwd, [() => say('ok')]);
-  await agent.run('hi');
-  assert.match(JSON.stringify(requests[0].messages[0].content), /```run_terminal\\ncommand: npm run watch\\nbackground: true/, 'an example, for models that write their calls');
+  const told = model => new m.StandaloneAgent({ cwd, model, permissions: 'all', approve: async () => true }).systemPrompt();
+  assert.match(told('claude-code/opus'), /```run_terminal\ncommand: npm run watch\nbackground: true/, 'an example, for models that write their calls');
+  assert.doesNotMatch(told('ollama/test-model'), /npm run watch/, 'the others have the definition');
   assert.equal((await names({ permissions: 'edits' })).some(tool => tool.function.name === 'background_command'), false);
   const hosted = await names({ hostTools: { names: ['run_terminal'], run: async () => '' } });
   assert.equal(hosted.some(tool => tool.function.name === 'background_command'), false);

@@ -10,7 +10,7 @@ import { isReadOnlyCommand } from './permissions';
 
 /** Calls whose result the next steps are made from. */
 const LOOKS = new Set<ToolCall['type']>(['read_file', 'list_directory', 'find_files', 'search_files', 'search_code', 'get_diagnostics', 'lsp_symbol',
-    'fetch_url', 'web_search', 'delegate', 'browser_navigate', 'browser_get_text', 'browser_screenshot']);
+    'fetch_url', 'web_search', 'delegate', 'recall', 'browser_navigate', 'browser_get_text', 'browser_screenshot']);
 
 /** What the model knows before the reply. */
 export interface Known {
