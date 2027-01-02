@@ -20,6 +20,7 @@ All notable changes to Codico will be documented in this file.
 
 ### Fixed
 
+- **Codico no longer acts on results it has not seen.** A model used through a Claude Code login, or any model that writes its calls as text, could ask to read a file, make up what it holds, and change files or run commands from that in the same reply. Codico now stops reading such a reply there: the reads run, and the model goes on from the real results. With native tool calls, a file is not overwritten in the reply that first reads it. This is in the CLI and in the extension's default agent engine.
 - **Calls to MCP tools from a model that writes them as text**, as with a Claude Code login: arguments given as `args: {…}` reached the server inside an extra `args`, and it refused them. Arguments that are not valid JSON now go back to the model with the reason. In the extension too.
 - Standalone CLI: a failed MCP call shows what the server said, not only `[MCP tool error]`.
 
