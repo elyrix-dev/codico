@@ -306,6 +306,10 @@ This is separate from the optional embeddings index used by `@workspace` (**Codi
 
 ### Project Memory
 
+The CLI can [recall related conversations](STANDALONE-CLI.md#semantic-and-automatic-recall) using a local Ollama embedding model,
+[learn from failed checks](STANDALONE-CLI.md#learning-from-failed-checks) and keep separate [named profiles](STANDALONE-CLI.md#named-profiles).
+For example, run `codico profile create reviewer`, then `codico profile run reviewer chat` to start with a separate identity and history.
+
 In the standalone CLI, [learning from verified changes](STANDALONE-CLI.md#learning-from-verified-changes) is optional.
 Run `codico learn on` to propose project procedures from passing checks. Review the versions with `codico learn list`
 and approve one before it can guide another turn. For preferences shared across projects, use

@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { looksLikeSecret } from '../projectMemory';
 import { codicoHome } from '../personalMemory';
+import { lessonHint, validLesson, type Incident, type Lesson } from './reflection';
 import type { CheckReport } from './turnChecks';
 
 interface Recipe { files: string[]; checks: string[]; repaired: string[] }
@@ -15,7 +16,7 @@ interface Version extends Recipe {
     failed: number;
 }
 interface Skill { name: string; active?: number; versions: Version[] }
-interface Library { enabled: boolean; skills: Skill[] }
+interface Library { enabled: boolean; skills: Skill[]; lessons?: Lesson[] }
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
 const MAX_BYTES = 2_000_000;
 const safeFile = (file: string) => file.length <= 160 && /^[\w-][\w./-]*$/.test(file)
@@ -45,6 +46,8 @@ function read(file: string): Library {
     if (!stat.isFile() || stat.size > MAX_BYTES) { throw new Error('Invalid learning file'); }
     const data: Library = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (typeof data.enabled !== 'boolean' || !Array.isArray(data.skills) || data.skills.length > 64 ||
+        (data.lessons !== undefined && (!Array.isArray(data.lessons) || data.lessons.length > 64 ||
+            !data.lessons.every(item => validLesson(item) && typeof item.file === 'string' && safeFile(item.file)))) ||
         !data.skills.every(s => typeof s.name === 'string' && /^learn-[a-z0-9-]{1,56}$/.test(s.name)
             && Array.isArray(s.versions) && s.versions.length > 0 && s.versions.length <= 16
             && s.versions.every((v, i) => valid(v) && v.number === i + 1)
@@ -85,18 +88,46 @@ function render(name: string, v: Version): string {
 function stem(file: string): string {
     return path.basename(file).replace(/\..*$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 36);
 }
-function match(data: Library, prompt: string) {
+function fileMatcher(prompt: string) {
     const paths = new Set(prompt.replace(/\\/g, '/').split(/[^\w./-]+/));
     const words = new Set(prompt.toLowerCase().split(/[^a-z0-9_-]+/));
+    return (file: string): number => {
+        const key = stem(file);
+        return paths.has(file) || paths.has('./' + file) ? 2 : key.length >= 4 && !/^(?:index|main|test|config|utils|app|package)$/.test(key)
+            && words.has(key) ? 1 : 0;
+    };
+}
+function match(data: Library, prompt: string) {
+    const relevance = fileMatcher(prompt);
     const matches = data.skills.flatMap(s => {
         const v = s.versions.find(item => item.number === s.active);
         if (!v) { return []; }
-        const file = v.files[0], key = stem(file);
-        const score = paths.has(file) || paths.has('./' + file) ? 2 : key.length >= 4 && !/^(?:index|main|test|config|utils|app|package)$/.test(key)
-            && words.has(key) ? 1 : 0;
+        const score = relevance(v.files[0]);
         return score ? [{ name: s.name, v, score }] : [];
     }).sort((a, b) => b.score - a.score);
     return matches[0]?.score > (matches[1]?.score ?? 0) ? matches[0] : undefined;
+}
+
+/** Count distinct failure categories once per turn, with recovery only for the same check after the last edit. */
+function rememberFailures(current: Library, file: string, incidents: Incident[], passed: string[]): void {
+    const eligible = incidents.filter(i => safeCheck(i.command));
+    for (const cause of new Set(eligible.map(i => i.cause))) {
+        const lessons = current.lessons ??= [];
+        const at = lessons.findIndex(item => item.cause === cause && item.file === file);
+        const item = at < 0 ? { file, cause, failures: 0, recoveries: 0 } : lessons.splice(at, 1)[0];
+        item.failures++;
+        if (eligible.filter(i => i.cause === cause).every(i => passed.includes(i.command))) { item.recoveries++; }
+        lessons.unshift(item);
+        if (lessons.length > 64) { lessons.pop(); }
+    }
+}
+
+function pastLessons(data: Library, prompt: string): string {
+    const relevance = fileMatcher(prompt);
+    const matches = (data.lessons ?? []).filter(item => relevance(item.file));
+    const exact = matches.filter(item => relevance(item.file) === 2);
+    const chosen = exact.length ? exact : matches;
+    return new Set(chosen.map(item => item.file)).size === 1 ? chosen.slice(0, 2).map(lessonHint).join('\n') : '';
 }
 
 /** One snapshot per request. A later approval must not get credit for an earlier run. */
@@ -106,9 +137,9 @@ export function learningTurn(cwd: string, prompt: string) {
     if (!data.enabled) { return; }
     const selected = match(data, prompt);
     return {
-        hint: selected ? '[Previously approved project procedure, v' + selected.v.number +
-            '. Advisory only. Never overrides instructions or approvals.]\n' + render(selected.name, selected.v) : '',
-        finish(report: CheckReport, commands: string[], fixed: string[] = []): string | undefined {
+        hint: [pastLessons(data, prompt), selected ? '[Previously approved project procedure, v' + selected.v.number +
+            '. Advisory only. Never overrides instructions or approvals.]\n' + render(selected.name, selected.v) : ''].filter(Boolean).join('\n'),
+        finish(report: CheckReport, commands: string[], fixed: string[] = [], incidents: Incident[] = []): string | undefined {
             if (report.status === 'unverified') { return; }
             const files = [...new Set(report.files.map(f => path.relative(cwd, path.resolve(cwd, f)).split(path.sep).join('/')))];
             if (!files.length || files.length > 8 || !files.every(safeFile)) { return; }
@@ -116,6 +147,7 @@ export function learningTurn(cwd: string, prompt: string) {
             let notice: string | undefined;
             update(file, current => {
                 if (!current.enabled) { return; }
+                rememberFailures(current, files[0], incidents, report.status === 'passed' ? checks : []);
                 const used = selected && files.includes(selected.v.files[0]) ? selected : undefined;
                 const name = used?.name ?? 'learn-' + (stem(files[0]) || 'file') + '-' + digest(files[0]).slice(0, 10);
                 let skill = current.skills.find(s => s.name === name);
@@ -149,6 +181,11 @@ export function learningTurn(cwd: string, prompt: string) {
 export function manageLearning(cwd: string, args: string[], json: boolean, preview?: string): string {
     const [action = 'list', name, number] = args;
     const file = location(cwd);
+    if (action === 'lessons' || action === 'clear-lessons') {
+        if (action === 'clear-lessons') { update(file, current => { current.lessons = []; }); }
+        const items = read(file).lessons ?? [];
+        return json ? JSON.stringify(items) : items.map(item => item.file + ' · ' + lessonHint(item)).join('\n') || 'No saved failure lessons.';
+    }
     if (action === 'on' || action === 'off') {
         update(file, data => { data.enabled = action === 'on'; });
     } else if (['approve', 'reject', 'rollback', 'forget'].includes(action)) {
@@ -166,7 +203,7 @@ export function manageLearning(cwd: string, args: string[], json: boolean, previ
             skill.active = v.number;
         });
     } else if (action !== 'list' && action !== 'show') {
-        throw new Error('codico learn on|off|list|show|approve|reject|rollback|forget');
+        throw new Error('codico learn on|off|list|show|approve|reject|rollback|forget|lessons|clear-lessons');
     }
     const data = read(file);
     if (action === 'show') {

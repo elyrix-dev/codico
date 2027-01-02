@@ -5,6 +5,8 @@
  * It looks in the conversations of this folder. Those of other folders are another project's, and may be another client's:
  * the person is asked first, once a session. The assistant's (assistant.ts) are about the person, and stay with it.
  */
+import { RecallVectors } from './recallVectors';
+import { looksLikeSecret } from '../projectMemory';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { RecallTool } from '../toolParser';
@@ -40,7 +42,7 @@ export function exchangesOf(session: SavedSession): Exchange[] {
     const said = (text: string): void => { const now = last(), plain = spoken(text); if (now && plain) { now.answered += (now.answered ? '\n\n' : '') + plain; now.last = plain; } };
     if (session.timeline?.some(entry => entry.kind === 'you')) {
         for (const entry of session.timeline) {
-            if (entry.kind === 'you') { found.push({ asked: entry.text, answered: '', last: '', steps: [], at: entry.at }); }
+            if (entry.kind === 'you') { found.push({ asked: entry.text.split(/\n\n\[(?:Piped input|Attached by the user)/)[0], answered: '', last: '', steps: [], at: entry.at }); }
             else if (entry.kind === 'codico') { said(entry.text); }
             else if (entry.kind === 'step') { last()?.steps.push(`${entry.title}${entry.failed ? ' (failed)' : ''}`); }
         }
@@ -78,6 +80,10 @@ export interface RecallOptions {
     /** The assistant's folder: its conversations are never given to a project. */
     personal?: string;
     baseDir?: string;
+    automatic?: () => boolean;
+    model?: () => string | undefined;
+    url?: () => string;
+    onAutomatic?: () => void;
 }
 
 export class Recall {
@@ -86,6 +92,61 @@ export class Recall {
     private readonly read = new Map<string, { stamp: string; talk: Talk | undefined }>();
 
     constructor(private readonly options: RecallOptions) {}
+
+    private readonly vectors = new RecallVectors();
+
+    private async search(talks: Talk[], query: string, signal?: AbortSignal) {
+        const lexical = rank(talks, query);
+        const model = this.options.model?.();
+        if (!model) { return once(lexical); }
+        const key = (hit: { talk: Talk; index: number }) => hit.talk.id + '#' + hit.index;
+        // Reserve room for recent conversations with no matching words.
+        const pool = new Map(lexical.slice(0, 12).map(hit => [key(hit), hit]));
+        for (const talk of talks) {
+            for (let index = talk.exchanges.length - 1; index >= 0 && pool.size < 48; index--) {
+                const hit = { talk, index, score: 0 };
+                if (!pool.has(key(hit))) { pool.set(key(hit), hit); }
+            }
+            if (pool.size >= 48) { break; }
+        }
+        const scores = await this.vectors.scores(model, this.options.url?.() ?? 'http://127.0.0.1:11434', query,
+            [...pool].map(([key, { talk, index }]) => ({ key, ...talk.exchanges[index] })), signal);
+        if (!scores.size) { return once(lexical); }
+        const all = new Map(lexical.map(hit => [key(hit), hit]));
+        for (const [id, hit] of pool) {
+            if ((scores.get(id) ?? 0) >= 0.65 && !all.has(id)) { all.set(id, hit); }
+        }
+        const best = lexical[0]?.score || 1;
+        const blended = [...all].map(([id, hit]) => {
+            const similarity = scores.get(id) ?? 0;
+            return { ...hit, similarity, score: 0.45 * hit.score / best + 0.55 * Math.max(0, similarity) };
+        });
+        return once(blended.sort((a, b) => b.score - a.score));
+    }
+
+    /** At most two relevant snippets for this turn, never another folder, even after an explicit global search. */
+    async proactive(prompt: string, signal?: AbortSignal): Promise<string> {
+        if (!this.options.automatic?.()) { return ''; }
+        const query = prompt.split(/\n\n\[(?:Piped input|Attached by the user)/)[0].trim().slice(0, 600);
+        const wanted = [...new Set(wordsOf(query).filter(w => !COMMON.has(w)))];
+        if (wanted.length < 2 || looksLikeSecret(query)) { return ''; }
+        const hits = await this.search(this.talks(false, signal, true), query, signal);
+        const shown: string[] = [];
+        for (const hit of hits) {
+            const item = hit.talk.exchanges[hit.index];
+            if (!item.last || looksLikeSecret(item.asked) || looksLikeSecret(item.last)) { continue; }
+            const words = new Set(wordsOf(item.asked + ' ' + item.last.slice(0, 1500)));
+            const matches = wanted.filter(w => words.has(w)).length;
+            const semantic = 'similarity' in hit && Number(hit.similarity) >= 0.78;
+            if (!semantic && matches < Math.max(2, Math.ceil(wanted.length / 2))) { continue; }
+            shown.push(hit.talk.id.slice(0, 8) + '#' + (hit.index + 1) + ' · ' + day(item.at || hit.talk.at) +
+                '\nAsked: ' + clip(item.asked, 160) + '\nAnswer: ' + clip(item.last, 340));
+            if (shown.length === 2) { break; }
+        }
+        if (!shown.length) { return ''; }
+        this.options.onAutomatic?.();
+        return this.given(shown.join('\n\n'), '', '');
+    }
 
     async run(tool: RecallTool, signal?: AbortSignal): Promise<string> {
         if (tool.action === 'read') { return this.show(tool); }
@@ -97,7 +158,7 @@ export class Recall {
         const since = tool.since ? Date.parse(tool.since) : undefined;
         if (since !== undefined && Number.isNaN(since)) { return '[recall] ERROR: since is a date, such as 2027-01-05'; }
         const talks = this.talks(!!tool.everywhere, signal).filter(talk => since === undefined || talk.at >= since);
-        const found = once(rank(talks, tool.words));
+        const found = await this.search(talks, tool.words, signal);
         if (!found.length) { return `[recall] No earlier conversation ${tool.everywhere ? 'in any folder' : 'in this folder'} is about that${tool.everywhere ? '' : '. With everywhere: true, those of other folders are looked in (the user is asked)'}. Try other words for it.`; }
         const shown = found.slice(0, FOUND).map(({ talk, index }) => {
             const one = talk.exchanges[index];
@@ -124,16 +185,24 @@ export class Recall {
     }
 
     /** The conversations there are, the newest first. */
-    private talks(everywhere: boolean, signal?: AbortSignal): Talk[] {
+    private talks(everywhere: boolean, signal?: AbortSignal, automatic = false): Talk[] {
         const base = this.options.baseDir ?? sessionsRoot();
         let own: string;
-        try { own = new SessionStore(this.options.cwd, base).root; } catch { return []; }
+        try {
+            if (!fs.lstatSync(base).isDirectory()) { return []; }
+            own = new SessionStore(this.options.cwd, base).root;
+        } catch { return []; }
         let folders = [own];
         if (everywhere) { try { folders = [...new Set([own, ...fs.readdirSync(base).map(name => path.join(base, name))])]; } catch { /* only this one */ } }
         const files = folders.flatMap(folder => {
-            try { return fs.readdirSync(folder).filter(name => /^[0-9a-f-]{36}\.json$/i.test(name)).map(name => { const file = path.join(folder, name), stat = fs.statSync(file); return { file, size: stat.size, at: stat.mtimeMs, stamp: `${stat.mtimeMs}:${stat.size}` }; }); }
-            catch { return []; }
-        }).sort((a, b) => b.at - a.at).slice(0, MOST_FILES);
+            try {
+                if (!fs.lstatSync(folder).isDirectory()) { return []; }
+                return fs.readdirSync(folder).filter(name => /^[0-9a-f-]{36}\.json$/i.test(name)).flatMap(name => {
+                    const file = path.join(folder, name), stat = fs.lstatSync(file, { throwIfNoEntry: false });
+                    return stat?.isFile() ? [{ file, size: stat.size, at: stat.mtimeMs, stamp: `${stat.mtimeMs}:${stat.size}` }] : [];
+                });
+            } catch { return []; }
+        }).sort((a, b) => b.at - a.at).slice(0, automatic ? 40 : MOST_FILES);
         const current = this.options.current?.();
         const personal = this.options.personal && canonical(this.options.personal);
         const here = canonical(this.options.cwd);
@@ -142,11 +211,11 @@ export class Recall {
         for (const file of files) {
             signal?.throwIfAborted();
             bytes += file.size;
-            if (bytes > MOST_BYTES) { break; }
+            if (bytes > (automatic ? 8 * 1024 * 1024 : MOST_BYTES)) { break; }
             let known = this.read.get(file.file);
             if (known?.stamp !== file.stamp) { known = { stamp: file.stamp, talk: this.talk(file.file) }; this.read.set(file.file, known); }
             const talk = known.talk;
-            if (!talk || talk.id === current) { continue; }
+            if (!talk || talk.id === current || (!everywhere && canonical(talk.folder) !== here)) { continue; }
             if (personal && personal !== here && canonical(talk.folder) === personal) { continue; }
             found.push(talk);
         }
@@ -156,7 +225,7 @@ export class Recall {
     private talk(file: string): Talk | undefined {
         try {
             const head = JSON.parse(fs.readFileSync(file, 'utf8')) as SavedSession;
-            if (head.version !== 1 || typeof head.workspace !== 'string' || !Array.isArray(head.history)) { return undefined; }
+            if (head.version !== 1 || head.id !== path.basename(file, '.json') || typeof head.workspace !== 'string' || !Array.isArray(head.history)) { return undefined; }
             const exchanges = exchangesOf(head).filter(one => one.asked.trim());
             return exchanges.length ? { id: head.id, folder: head.workspace, title: summarize(head).title, at: Date.parse(head.updatedAt) || 0, exchanges } : undefined;
         } catch { return undefined; }

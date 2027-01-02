@@ -73,6 +73,8 @@ export interface UserConfig {
     marketplaceRegistry?: string;
     /** The model that embeds the project for its semantic index (codico index): ollama/<name>, direct:openai/<name>, … */
     embeddingModel?: string;
+    recallModel?: string;
+    autoRecall?: boolean;
     /** Requests to OpenRouter and to providers of one's own key go first through ACCO, a local service that makes them smaller (fail-open). */
     acco?: boolean;
     /** ACCO's address, on this computer only (default http://127.0.0.1:8770). */
@@ -125,6 +127,8 @@ export const CONFIG_KEYS: Record<keyof UserConfig, string> = {
     accent: 'An accent colour of your own, as #rrggbb',
     favoriteModels: 'Favourite models, with commas between them (tab in /model marks one)',
     marketplaceRegistry: 'The marketplace\'s registry, an index.json address (https), such as your company\'s own (default: Codico\'s)',
+    recallModel: 'Optional local Ollama embedding model for earlier conversations, e.g. ollama/nomic-embed-text (default off)',
+    autoRecall: 'Automatically send up to two relevant earlier answers from this folder to the chat model (true/false, default false)',
     embeddingModel: 'The model that embeds the project for codico index: ollama/nomic-embed-text (on this computer), direct:openai/text-embedding-3-small, direct:mistral/…, direct:google/… or an OpenRouter id (default: one Ollama has)',
     acco: 'Send each request to OpenRouter or to a provider of your own key through ACCO first, a local service that makes it smaller; it goes out as it was when ACCO does not answer (true/false; start ACCO with: acco sdk-serve .)',
     accoUrl: 'ACCO\'s address, on this computer (default http://127.0.0.1:8770)',
@@ -167,6 +171,9 @@ function validate(key: string, value: unknown): unknown {
             if (!Number.isInteger(n) || n < 100 || n > 60_000) { throw new Error('accoTimeoutMs must be a whole number of milliseconds from 100 to 60000'); }
             return n;
         }
+        case 'recallModel':
+            if (typeof value === 'string' && /^ollama\/[\w.-]+(?:\/[\w.-]+)?(?::[\w.-]+)?$/.test(value)) { return value; }
+            throw new Error('recallModel requires a local ollama/<name> model');
         case 'embeddingModel': {
             const id = String(value).trim();
             if (!/^(?:ollama\/\S+|direct:(?:openai|mistral|google)\/\S+|(?:openrouter\/)?[\w.-]+\/[\w.:-]+)$/.test(id)) { throw new Error('embeddingModel must be ollama/<name>, direct:openai/<name>, direct:mistral/<name>, direct:google/<name> or an OpenRouter id'); }
@@ -250,7 +257,7 @@ function validate(key: string, value: unknown): unknown {
         case 'effort':
             if (value === 'low' || value === 'medium' || value === 'high') { return value; }
             throw new Error('effort must be low, medium or high');
-        case 'verbose': case 'notify': case 'mouse': case 'sandboxNetwork': case 'acco': case 'autoCommit': case 'followUps': case 'showReasoning':
+        case 'autoRecall': case 'verbose': case 'notify': case 'mouse': case 'sandboxNetwork': case 'acco': case 'autoCommit': case 'followUps': case 'showReasoning':
             if (typeof value === 'boolean') { return value; }
             if (value === 'true' || value === 'false') { return value === 'true'; }
             throw new Error(`${key} must be true or false`);
